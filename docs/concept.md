@@ -145,7 +145,7 @@ flowchart LR
 | `proxmox-vm` | `discard=on` on a thin-capable storage (LVM-thin or RBD). Guest `fstrim` |
 | `proxmox-lxc` | Host-side `pct fstrim` on the CT volume |
 | `tart` (Linux) | Guest `fstrim` through Virtualization.framework onto an APFS sparse file. **Verified, `reclaim=true`** ([spike P4 Tart](spikes/2026-11-18-p4-tart/RESULTS.md) F-P4T-1) |
-| `tart` (macOS) | macOS deletion/UNMAP path. **Measured, `reclaim=false`**: 98.9 % of a deleted file's blocks zeroed, but stale blocks remain and the next generation grew 147 MB ([spike P4 Tart](spikes/2026-11-18-p4-tart/RESULTS.md) F-P4T-2, F-P4T-3) |
+| `tart` (macOS) | macOS deletion/UNMAP path. **Measured, `reclaim=false`**: in two runs the next generation grew 147–151 MB, and the deleted file's blocks read zero in one run but 2,986 stayed nonzero in the other ([spike P4 Tart](spikes/2026-11-18-p4-tart/RESULTS.md) F-P4T-2, F-P4T-3) |
 
 ### 5.3 One stored copy, many runtime formats
 
@@ -179,10 +179,10 @@ The round trip therefore never loses the boot partition.
 |---|---|---|
 | Hardware model | Preserved | Preserved; the target node must report it as supported (`capabilities().platform`) |
 | NVRAM/EFI variable store (auxiliary storage) | Preserved | Copied from the source generation; it is bound to the hardware model, which is unchanged |
-| Machine identifier (macOS ECID; Tart Linux stores none and gets a new DMI UUID every boot, so its identity is in-disk) | Preserved (macOS) | Regenerated |
+| Machine identifier (macOS ECID; Tart Linux stores none and its DMI UUID differed on every observed boot, so its identity is in-disk) | Preserved (macOS) | Regenerated |
 | MAC address (stored in the platform bundle, §5.1) | Preserved | Regenerated |
 
-A macOS guest boots with a regenerated machine identifier plus copied auxiliary storage: measured in [spike P2 Tart](spikes/2026-11-18-p2-tart/RESULTS.md) (F-P2T-1, F-P2T-2). Guest agents address member disks by a stable label, never by enumeration order (F-P2T-3).
+A macOS guest boots with a regenerated machine identifier plus copied auxiliary storage: measured in [spike P2 Tart](spikes/2026-11-18-p2-tart/RESULTS.md) (F-P2T-2). A Tart Linux guest showed a different DMI UUID on every observed boot (F-P2T-1). Guest agents address member disks by a stable label, never by enumeration order (F-P2T-3, a design rule).
 
 **Placement compatibility:** a generation can branch onto a provider only if the architecture matches, the boot mode is supported and, for Tart, the hardware model is supported on the target node. x86_64 Linux runs on `firecracker`, `proxmox-vm` and `proxmox-lxc`. arm64 Linux runs on `tart`. macOS runs only on `tart`. Converting between architectures is out of scope.
 
@@ -332,7 +332,7 @@ Session leases are issued by the holder of the machine lease, or directly by the
 | Object-store compromise | Confidentiality and integrity are detected through authenticated encryption. **Not** protected: availability, deletion, or rollback to older valid objects. Mitigation is a second copy (Q8) |
 | Shared-machine sessions | **Invariant (every guest OS):** each session is its own OS user, and on release or expiry no process of that user survives, its credentials are revoked and its streams are closed. **Linux:** the user's processes run in its own systemd scope (cgroup); the guest agent kills the scope, escalating to SIGKILL after 10 s. **macOS:** the guest agent runs `launchctl bootout user/<uid>`, then SIGKILLs any remaining process of the uid; this is unverified, so the Tart macOS provider declares session teardown unsupported and **shared sessions on macOS are refused** until P7 passes there. The agent checks that no process of the uid remains and replays pending teardowns after its own restart. Sessions on one machine are declared mutually trusting; a session with root could recreate access, so **shared sessions never get root** |
 | Branch from snapshot | The clone boots **quarantined**: no network except the management path, no lease. Before networking or services start, trusted first-boot provisioning resets the SSH host keys, machine-id, hostname, MAC and cloud-init instance-id, removes the source's session users and agent credentials, and pins the new management identity. The lease is issued only after the node verifies the new host key and that the source credentials are refused. VMGenID only signals the clone; it scrubs nothing |
-| Snapshot contents | A snapshot carries every secret on its disk; sanitation covers only the management identity. Sharing or publishing a snapshot as a template needs the owner's explicit approval, with the retained-secrets warning shown, and is audited. Deleting a file inside the guest does not remove it from snapshots: on `reclaim=false` providers stale blocks persist even in later generations (P4 Tart macOS, F-P4T-3); only expiring every generation that holds it does |
+| Snapshot contents | A snapshot carries every secret on its disk; sanitation covers only the management identity. Sharing or publishing a snapshot as a template needs the owner's explicit approval, with the retained-secrets warning shown, and is audited. Deleting a guest file is not secure erasure: deleted data may remain in older generations and, on `reclaim=false` providers, in later ones too (P4 Tart macOS, F-P4T-3). Removing Castellan's copies needs every referencing generation expired, then prune and backend reclaim to complete (§5.6); independent copies are out of reach |
 | Guest compromise | Guest output is untrusted: bounded I/O, strict pinned host keys, no guest-initiated control. A guest cannot raise a snapshot's consistency level or influence placement |
 | Network | A per-provider fence is applied **before boot**. Default deny. Allowed: management channels **initiated by the node agent** toward the guest (table below), return traffic for them only, the egress proxy address and port, and constrained DNS. Connections initiated by the guest toward the node, the control plane or a hypervisor API are denied. IPv6 is filtered the same way or disabled. Blocked: other guests on the same or other nodes, node and control-plane hosts, the hypervisor API, S3, metadata, private and overlay ranges, and direct public IPs. On Tart, Softnet runs with explicit block-all plus allow rules; its defaults allow public IPv4 and are not used. The nested Firecracker host VM has its own fence. `fence_verify` with known-live controls must pass before the machine is handed to a client. The fence is enforced **outside** the guest, so guest root changing routes or addresses does not widen it. If the fence's process or ruleset is missing (for example Softnet exits), the node stops the machine and the lease fails closed |
 
@@ -383,7 +383,7 @@ Each fence is re-verified against §6 before reuse. PBS-backed named disks are *
 
 ## 9. Spike plan
 
-Status: **P1 passed** ([spike P1 2026-11-18](spikes/2026-11-18-p1-library/RESULTS.md); findings F-P1-1 to F-P1-4). **P2 passed for Tart Linux and Tart macOS** ([spike P2 Tart](spikes/2026-11-18-p2-tart/RESULTS.md); F-P2T-1 to F-P2T-5); **P4 run for Tart** ([spike P4 Tart](spikes/2026-11-18-p4-tart/RESULTS.md)): Linux `reclaim=true`, macOS `reclaim=false`. P2 and P4 for proxmox-vm, proxmox-lxc and firecracker need homelab approval. P3, P5–P8 are planned.
+Status: **P1 passed** ([spike P1 2026-11-18](spikes/2026-11-18-p1-library/RESULTS.md); findings F-P1-1 to F-P1-4). **P2 passed for Tart Linux and Tart macOS**, including a coordinator restart that reconciles from the persisted catalog ([spike P2 Tart](spikes/2026-11-18-p2-tart/RESULTS.md); F-P2T-1 to F-P2T-5; review [spikes P1/P2/P4](reviews/2026-11-18-spikes-review-p1-p2-p4.md) applied); **P4 run for Tart** ([spike P4 Tart](spikes/2026-11-18-p4-tart/RESULTS.md)): Linux `reclaim=true`, macOS `reclaim=false`. P2 and P4 for proxmox-vm, proxmox-lxc and firecracker need homelab approval. P3, P5–P8 are planned.
 
 | Step | Pass criterion |
 |---|---|
@@ -478,3 +478,18 @@ Firecracker hosts run as nested VMs on the existing Proxmox cluster. The Mac pro
 | R4-05 11 blobs, not 12; 4,031,546 B source | MINOR | RESULTS S9 and L5: 11 blobs; 4,031,546 B cited as a live-payload subtraction, S7's 4.4 MiB reported separately |
 
 Per the review loop, the reviewer's clearance was conditional on exactly these edits, so no further review round is required for them. The concept is approved to drive the planned spikes P1–P8 (concept stage, not a production release).
+
+**Spike review (P1, P2 Tart, P4 Tart)** ([report](reviews/2026-11-18-spikes-review-p1-p2-p4.md): HOLD, 2 MAJOR, 8 MINOR). The two MAJOR findings were fixed in the harnesses and the P2/P4 Tart lanes rerun; the MINOR findings were applied as wording, provenance logging or new oracles.
+
+| Finding | Severity | Closure |
+|---|---|---|
+| S-01 restart reconciliation untested | MAJOR | P2 harness: persisted `catalog.json`, coordinator as its own process group killed with SIGKILL mid-upload, a new process reconciles; rerun on Linux and macOS |
+| S-02 cleanup beyond own resources | MAJOR | Per-run `mkdtemp` workspace is the only deleted directory; disks created exclusively; `test_harness.py` sentinel check; probe script flagged not reusable |
+| S-03 wrappers exit 0 | MINOR | P1/P2 wrappers exit with the child rc; P1 not rerun (log `exit=` is authoritative) |
+| S-04 L12 overclaim | MINOR | P1 RESULTS and storage L12: det1/det2 counts only, "plausible, inferred" |
+| S-05 provenance | MINOR | run.sh logs rustc, source and platform-file sizes; P1 unlogged facts marked narrated |
+| S-06 units and scaling | MINOR | P2 F-P2T-5 uses exact KiB/GB and marks scaling inferred |
+| S-07 prune membership | MINOR | P2/P4 report prune by counts; exact sets only claimed for P1 |
+| S-08 stale-content oracle | MINOR | P4 now compares former blocks with original digests; rerun found 0 stale on both OSes |
+| S-09 mechanism claims | MINOR | Hole punching, encryption, "every boot" and disk-numbering wording marked inferred/narrated |
+| S-10 erasure wording | MINOR | §6 snapshot-contents row distinguishes expiry, prune and backend reclaim |

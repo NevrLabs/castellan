@@ -13,4 +13,5 @@ with open(os.path.expanduser("~/.cache/hermes-verification.lock")) as l:
             out.write(f"rc={rc}\n"); out.flush()
             if rc: break
         out.write(f"exit={rc}\n")
+    raise SystemExit(rc)
 EOF

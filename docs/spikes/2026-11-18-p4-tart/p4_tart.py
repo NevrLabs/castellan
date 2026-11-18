@@ -12,7 +12,7 @@ The file is an AES-128-CTR keystream (openssl, fixed key), so the host can locat
 262,144 4 KiB blocks in the raw disk image of g1 without any guest filesystem tooling.
 Usage: p4_tart.py linux|macos ; uses p2_tart.py helpers (same directory).
 """
-import hashlib, json, os, re, shutil, subprocess, sys, time
+import hashlib, os, shutil, subprocess, sys, time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "2026-11-18-p2-tart"))
 import p2_tart as h  # noqa: E402  (on the Mac both scripts share ~/castellan-p2)
@@ -26,14 +26,6 @@ KEY, IV = "6361737465 6c6c616e2d7034000000".replace(" ", ""), "0" * 32
 STREAM = f"openssl enc -aes-128-ctr -K {KEY} -iv {IV} -in /dev/zero 2>/dev/null | head -c {FILE_BYTES}"
 GFILE = {"linux": "/root/p4-big", "macos": "/var/root/p4-big"}[OS]
 log, ok, check = h.log, h.ok, h.check
-
-
-def senv():
-    home = h.HOME
-    s3 = json.load(open(f"{home}/castellan-storage-spike/s3.json"))["identities"][0]["credentials"][0]
-    pw = re.search(r'^password\s*=\s*"([^"]*)"', open(f"{home}/castellan-storage-spike/rustic-t1.toml").read(), re.M).group(1)
-    return dict(os.environ, P2_ENDPOINT="http://127.0.0.1:18333", P2_BUCKET="castellan", P2_S3_KEY=s3["accessKey"],
-                P2_S3_SECRET=s3["secretKey"], P2_PASSWORD=pw, RUST_LOG="warn")
 
 
 def stream_index():
@@ -80,6 +72,18 @@ def zero_check(img, offsets):
     return nz
 
 
+def same_as_file(img, found, idx):
+    """Count former file blocks whose bytes still equal the original keystream block (stale content)."""
+    by_block = {v[0]: v[1] for v in idx.values()}
+    same = 0
+    with open(img, "rb") as f:
+        for n, o in found.items():
+            f.seek(o)
+            if hashlib.blake2b(f.read(BLK), digest_size=16).digest() == by_block[n]:
+                same += 1
+    return same
+
+
 def extents(offsets):
     ex, s = [], None
     for o in offsets:
@@ -109,8 +113,7 @@ def cycle(script, label):
 
 def main():
     global DATA
-    h.SENV = senv()
-    log(f"tart {h.tart('--version').strip()}; image {h.IMAGE}; os {OS}")
+    log(f"tart {h.tart('--version').strip()}; image {h.IMAGE}; os {OS}; workspace {h.W}")
     check(not os.path.exists(h.vm_dir(NAME)), f"{NAME} exists; refusing to adopt it")
     t = time.time()
     idx = stream_index()
@@ -119,16 +122,14 @@ def main():
     h.tart("clone", h.IMAGE, NAME, timeout=600)
     h.OWNED.append(NAME)
     h.tart("set", NAME, "--cpu", "2", "--memory", "2048" if OS == "linux" else "4096")
-    DATA = f"{h.P}/node/{NAME}-data.raw"  # tart run needs no data disk, but boot() attaches one; keep it tiny
-    os.makedirs(os.path.dirname(DATA), exist_ok=True)
-    with open(DATA, "wb") as f:
-        f.truncate(1 << 30)
+    DATA = f"{h.W}/{NAME}-data.raw"  # boot() attaches a data disk; this one is unused
+    h.new_disk(DATA, 1 << 30)
 
     log("\n=== P4-0 g0 at rest")
     cycle("command -v openssl; openssl version", "guest openssl")
     g0 = backup("g0")
 
-    log("\n=== P4-1 write 1 GiB keystream file, fsync -> g1")
+    log("\n=== P4-1 write 1 GiB keystream file, sync, clean shutdown -> g1")
     cycle(f"set -e; {STREAM} > {GFILE}; sync; ls -l {GFILE}; {h.G['sha']} {GFILE} | cut -c1-64", "write")
     g1 = backup("g1")
     check(g1["data_added_packed"] >= FILE_BYTES, f"g1 added {g1['data_added_packed']} B packed < 1 GiB")
@@ -154,21 +155,24 @@ def main():
     if OS == "macos":  # APFS trims free space at mount; give it one more mount cycle before the capture
         cycle("sleep 20; echo remounted", "mount cycle")
     nz_local = zero_check(img, offs)
-    log(f"local image after delete+trim: {nz_local}/{len(offs)} former file blocks non-zero")
+    log(f"local image after delete+trim: {nz_local}/{len(offs)} former file blocks non-zero, "
+        f"{same_as_file(img, found, idx)} of them still hold the original file block")
     sha_local = h.sha(img)
     g2 = backup("g2")
 
     log("\n=== P4-3 raw export of g2 from S3")
-    files = h.restore_member(g2["id"], f"{h.P}/restore-p4")
+    files = h.restore_member(g2["id"], f"{h.W}/restore-p4")
     check(len(files) == 1, f"restored files {files}")
     rp = next(iter(files.values()))
     check(h.sha(rp) == sha_local, "restored g2 differs from the captured image")
     ok("g2 restored from S3 byte-identical to the captured image")
     nz = zero_check(rp, offs)
-    shutil.rmtree(f"{h.P}/restore-p4", ignore_errors=True)
+    stale = same_as_file(rp, found, idx)
+    shutil.rmtree(f"{h.W}/restore-p4")
     zero_ok = located and nz == 0
     small_ok = g2["data_added_packed"] < 50 << 20
-    log(f"g2 export: {nz}/{len(offs)} former file blocks non-zero; g2 added {g2['data_added_packed']:,} B packed")
+    log(f"g2 export: {nz}/{len(offs)} former file blocks non-zero, {stale} still hold the original file block; "
+        f"g2 added {g2['data_added_packed']:,} B packed")
     reclaim = zero_ok and small_ok
     log(f"RESULT reclaim={'true' if reclaim else 'false'} (zero={zero_ok}, g2_added<50MiB={small_ok})")
 
@@ -189,25 +193,21 @@ def main():
     check(not c["findings"], f"check findings {c['findings']}")
     ok("check (read all data) clean")
     for gen, s in (("g0", g0), ("g2", g2)):
-        files = h.restore_member(s["id"], f"{h.P}/restore-p4")
+        files = h.restore_member(s["id"], f"{h.W}/restore-p4")
         check(len(files) == 1, f"{gen} restore files {files}")
-        shutil.rmtree(f"{h.P}/restore-p4", ignore_errors=True)
+        shutil.rmtree(f"{h.W}/restore-p4")
     ok("g0 and g2 still restore after the prune")
     log(f"\n=== DONE P4 tart-{OS}: reclaim={'true' if reclaim else 'false'}")
 
 
 if __name__ == "__main__":
+    h.SENV = h.senv()
     rc = 1
     try:
+        h.begin()
         main()
         rc = 0
     except SystemExit as e:
         log(str(e))
     finally:
-        for n in list(h.OWNED):
-            subprocess.run([h.TART, "stop", n], capture_output=True, env=h.TENV, timeout=120)
-            r = subprocess.run([h.TART, "delete", n], capture_output=True, env=h.TENV, timeout=120)
-            log(f"cleanup: tart delete {n} rc={r.returncode}")
-        shutil.rmtree(f"{h.P}/node", ignore_errors=True)
-        shutil.rmtree(f"{h.P}/restore-p4", ignore_errors=True)
-    sys.exit(rc)
+        h.finish(rc)

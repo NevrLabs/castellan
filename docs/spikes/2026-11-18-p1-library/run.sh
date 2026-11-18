@@ -15,7 +15,7 @@ with open(os.path.expanduser("~/.cache/hermes-verification.lock")) as l:
     out = open(f"{P}/p1.log", "w")
     def log(s): out.write(s + "\n"); out.flush()
     if subprocess.call(["pgrep", "-f", f"bin/weed server -dir={S}/sw"], stdout=subprocess.DEVNULL) == 0:
-        log("FAIL: a SeaweedFS from the storage spike is still running"); log("exit=3"); raise SystemExit
+        log("FAIL: a SeaweedFS from the storage spike is still running"); log("exit=3"); raise SystemExit(3)
     sw = f"{P}/sw"; shutil.rmtree(sw, ignore_errors=True); os.makedirs(sw)
     weed = subprocess.Popen([f"{S}/bin/weed", "server", f"-dir={sw}", "-ip=127.0.0.1", "-master.port=19333",
         "-master.volumeSizeLimitMB=1024", "-volume.port=18080", "-volume.max=30", "-filer.port=18888", "-s3",
@@ -31,7 +31,7 @@ with open(os.path.expanduser("~/.cache/hermes-verification.lock")) as l:
         r = subprocess.run([f"{S}/bin/weed", "shell", "-master=127.0.0.1:19333"], input=b"s3.bucket.create -name castellan\n", capture_output=True)
         ok = b"created bucket castellan" in r.stdout
         log(f"bucket create: {'ok' if ok else r.stdout[-200:]!r}")
-        if not ok: log("exit=4"); raise SystemExit
+        if not ok: log("exit=4"); raise SystemExit(4)
         log(f"binary sha256: {subprocess.check_output(['shasum','-a','256',f'{P}/target/release/castellan-p1']).decode().split()[0]}")
         rc = subprocess.call([f"{P}/target/release/castellan-p1", f"{S}/img/disk.raw", f"{P}/work"],
                              stdout=out, stderr=subprocess.STDOUT, env=env)
@@ -39,4 +39,5 @@ with open(os.path.expanduser("~/.cache/hermes-verification.lock")) as l:
     finally:
         weed.terminate(); weed.wait(30)
         shutil.rmtree(f"{P}/work", ignore_errors=True)
+    raise SystemExit(rc)
 EOF

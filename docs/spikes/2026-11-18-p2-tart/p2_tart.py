@@ -2,6 +2,12 @@
 """Castellan spike P2, provider `tart` (Linux and macOS guests), on the MacBook.
 
 Usage: p2_tart.py linux|macos
+       p2_tart.py <os> coordinator <workdir> <gen>   capture one generation, commit it to <workdir>/catalog.json
+       p2_tart.py <os> reconcile <workdir>           fresh process: forget snapshots the persisted catalog lacks
+
+Every run works in a fresh exclusive directory ~/castellan-p2/run-*/ and removes only that directory.
+The catalog stand-in is a JSON file in it (outside the VM and the node's disks), so a coordinator restart
+is a real new process reading persisted state.
 
 Concept §9 P2 for one provider, with a machine of TWO disks (root disk + data disk):
   create -> exec -> capture (stopped) -> commit one machine generation (all members + platform bundle)
@@ -15,7 +21,7 @@ Every check raises on failure; the run log ends with exit=<rc> (written by the c
 Fence: every boot uses Softnet deny-all (block 0.0.0.0/0, allow only host->guest tcp/22); `tart exec`
 talks to the guest agent over the VM control socket, not the network.
 """
-import hashlib, json, os, shutil, signal, subprocess, sys, time
+import hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, time
 
 HOME = os.path.expanduser("~")
 P = f"{HOME}/castellan-p2"
@@ -51,7 +57,8 @@ G = {
     },
 }[OS]
 TENV = dict(os.environ, PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin", TART_NO_AUTO_PRUNE="1")
-OWNED = []  # tart VM names this run created; only these are ever deleted
+OWNED = []  # tart VM names this run created (appended only after a successful clone/install); only these are deleted
+W = None  # this run's exclusive workspace; the only directory the harness deletes
 
 
 def log(*a):
@@ -72,6 +79,34 @@ def run(cmd, timeout=900, env=None):
     if r.returncode != 0:
         raise SystemExit(f"FAIL rc={r.returncode}: {' '.join(cmd)}\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}")
     return r.stdout
+
+
+def senv():
+    s3 = json.load(open(f"{HOME}/castellan-storage-spike/s3.json"))["identities"][0]["credentials"][0]
+    pw = re.search(r'^password\s*=\s*"([^"]*)"', open(f"{HOME}/castellan-storage-spike/rustic-t1.toml").read(), re.M).group(1)
+    return dict(os.environ, P2_ENDPOINT="http://127.0.0.1:18333", P2_BUCKET="castellan", P2_S3_KEY=s3["accessKey"],
+                P2_S3_SECRET=s3["secretKey"], P2_PASSWORD=pw, RUST_LOG="warn")
+
+
+def new_disk(path, size):
+    """Create a sparse disk file; refuse to touch an existing path."""
+    with open(path, "xb") as f:
+        f.truncate(size)
+
+
+def load_catalog():
+    with open(f"{W}/catalog.json") as f:
+        return json.load(f)
+
+
+def commit(rec):
+    """Publish a machine generation: atomic rewrite of the persisted catalog."""
+    cat = load_catalog() + [rec]
+    with open(f"{W}/catalog.json.tmp", "w") as f:
+        json.dump(cat, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(f"{W}/catalog.json.tmp", f"{W}/catalog.json")
 
 
 def snap(*args):
@@ -104,7 +139,7 @@ def vm_dir(name):
 
 def boot(name, data_disk):
     """Start the VM fenced (Softnet deny-all) with the data disk attached; wait for the guest agent."""
-    logf = open(f"{P}/run-{name}.log", "a")
+    logf = open(f"{W}/tart-run-{name}.log", "a")
     proc = subprocess.Popen(
         [TART, "run", "--no-graphics", "--no-audio", "--no-clipboard",
          "--net-softnet-block", "0.0.0.0/0", "--net-softnet-allow", "in proto tcp @host port 22",
@@ -141,11 +176,11 @@ def guest_mac(name):
     return macs[0].lower()
 
 
-def capture(name, data_disk, gen, kill_member=None):
-    """Back up every member of a STOPPED machine. Returns the generation record, or None if a member failed."""
+def capture(name, data_disk, gen):
+    """Back up every member of a STOPPED machine and return the generation record (not yet committed)."""
     d = vm_dir(name)
     members = {"root": f"{d}/disk.img", "data": data_disk}
-    plat = f"{P}/stage/platform"
+    plat = f"{W}/stage/platform"
     shutil.rmtree(plat, ignore_errors=True)
     os.makedirs(plat)
     for f in ("config.json", "nvram.bin"):
@@ -153,21 +188,13 @@ def capture(name, data_disk, gen, kill_member=None):
     rec = {"machine": name, "generation": gen, "members": {}, "hashes": {}}
     for m, path in members.items():
         rec["hashes"][m] = sha(path)
-        if m == kill_member:
-            p = subprocess.Popen([f"{P}/snap/target/release/snap", "backup", ROOT, path, f"disk-{name}-{m}", f"gen={gen}"],
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=SENV)
-            time.sleep(1.0)
-            check(p.poll() is None, f"member {m} upload finished before the kill (rc={p.returncode}); nothing was interrupted")
-            p.send_signal(signal.SIGKILL)
-            p.wait()
-            check(p.returncode == -signal.SIGKILL, f"member {m} upload not killed (rc={p.returncode})")
-            log(f"capture gen={gen}: member {m} upload killed mid-flight (rc={p.returncode})")
-            return None
+        log(f"capture gen={gen} {m}: start")
         s = snap("backup", ROOT, path, f"disk-{name}-{m}", f"gen={gen}")
         rec["members"][m] = s["id"]
         log(f"capture gen={gen} {m}: {s}")
-    rec["hashes"]["platform/config.json"] = sha(f"{plat}/config.json")
-    rec["hashes"]["platform/nvram.bin"] = sha(f"{plat}/nvram.bin")
+    for f in ("config.json", "nvram.bin"):
+        rec["hashes"][f"platform/{f}"] = sha(f"{plat}/{f}")
+        log(f"platform bundle {f}: {os.path.getsize(f'{plat}/{f}')} B")
     s = snap("backup", ROOT, plat, f"disk-{name}-platform", f"gen={gen}")
     rec["members"]["platform"] = s["id"]
     log(f"capture gen={gen} platform: {s}")
@@ -187,7 +214,7 @@ def restore_member(sid, outdir):
 
 def restore_generation(rec, tag):
     """Restore every member of a generation from S3 alone; verify hashes BEFORE anything boots."""
-    base = f"{P}/restore-{tag}"
+    base = f"{W}/restore-{tag}"
     root = restore_member(rec["members"]["root"], f"{base}/root")
     data = restore_member(rec["members"]["data"], f"{base}/data")
     plat = restore_member(rec["members"]["platform"], f"{base}/platform")
@@ -214,26 +241,20 @@ def install_vm(name, rp, cfg, nv):
 
 
 def main():
-    global SENV
-    s3 = json.load(open(f"{HOME}/castellan-storage-spike/s3.json"))["identities"][0]["credentials"][0]
-    import re
-    pw = re.search(r'^password\s*=\s*"([^"]*)"', open(f"{HOME}/castellan-storage-spike/rustic-t1.toml").read(), re.M).group(1)
-    SENV = dict(os.environ, P2_ENDPOINT="http://127.0.0.1:18333", P2_BUCKET="castellan", P2_S3_KEY=s3["accessKey"],
-                P2_S3_SECRET=s3["secretKey"], P2_PASSWORD=pw, RUST_LOG="warn")
-    log(f"tart {tart('--version').strip()}; image {IMAGE}")
+    log(f"tart {tart('--version').strip()}; image {IMAGE}; workspace {W}")
     for n in ("castellan-p2-a", "castellan-p2-b"):
         check(not os.path.exists(vm_dir(n)), f"{n} already exists; refusing to adopt it")
     snap("init", ROOT)
-    catalog = []  # stand-in for the control-plane catalog (Postgres); lives outside node state
+    with open(f"{W}/catalog.json", "x") as f:  # stand-in for the control-plane catalog (Postgres)
+        json.dump([], f)
 
     log("\n=== P2-1 create, exec")
-    tart("clone", IMAGE, "castellan-p2-a", timeout=600)
+    tart("clone", IMAGE, "castellan-p2-a", timeout=600)  # raises on failure, so OWNED never names a VM we did not make
     OWNED.append("castellan-p2-a")
     tart("set", "castellan-p2-a", "--cpu", "2", "--memory", "2048" if OS == "linux" else "4096")
-    data = f"{P}/node/castellan-p2-a-data.raw"
-    os.makedirs(os.path.dirname(data), exist_ok=True)
-    with open(data, "wb") as f:
-        f.truncate(1 << 30)  # 1 GiB sparse data disk
+    data = f"{W}/node/castellan-p2-a-data.raw"
+    os.makedirs(os.path.dirname(data))
+    new_disk(data, 1 << 30)  # 1 GiB sparse data disk
     proc = boot("castellan-p2-a", data)
     mac_a = guest_mac("castellan-p2-a")
     cfg_mac = json.load(open(f"{vm_dir('castellan-p2-a')}/config.json"))["macAddress"].lower()
@@ -262,7 +283,7 @@ def main():
     gen1_ecid = ecid("castellan-p2-a")
     t = time.time()
     gen1 = capture("castellan-p2-a", data, 1)
-    catalog.append(gen1)
+    commit(gen1)
     log(f"generation 1 committed in {time.time() - t:.1f} s: {gen1['members']}")
 
     log("\n=== P2-3 failure case: kill one member's upload")
@@ -275,25 +296,52 @@ def main():
         f.flush()
         os.fsync(f.fileno())
     before = {"root": sha(f"{vm_dir('castellan-p2-a')}/disk.img"), "data": sha(data)}
-    rec = capture("castellan-p2-a", data, 2, kill_member="data")
-    check(rec is None, "generation 2 was published despite a killed member")
+    # The coordinator is its own process (own process group). Kill the whole group while the data member uploads.
+    coord = subprocess.Popen([sys.executable, "-u", os.path.abspath(__file__), OS, "coordinator", W, "2"],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    seen = []
+    for line in coord.stdout:
+        seen.append(line.rstrip())
+        log(f"  coordinator| {line.rstrip()}")
+        if "capture gen=2 data: start" in line:
+            break
+    check(any("capture gen=2 data: start" in s for s in seen), f"coordinator never reached the data member: {seen[-5:]}")
+    time.sleep(1.0)
+    check(coord.poll() is None, f"coordinator finished before the kill (rc={coord.returncode}); nothing was interrupted")
+    snaps = subprocess.run(["pgrep", "-g", str(coord.pid), "-f", "snap/target/release/snap backup"],
+                           capture_output=True, text=True).stdout.split()
+    check(len(snaps) == 1, f"expected one running snap backup in the coordinator's group, got {snaps}")
+    os.killpg(coord.pid, signal.SIGKILL)
+    coord.wait()
+    check(coord.returncode == -signal.SIGKILL, f"coordinator not killed (rc={coord.returncode})")
+    for _ in range(50):
+        if subprocess.run(["pgrep", "-g", str(coord.pid)], capture_output=True).returncode == 1:
+            break
+        time.sleep(0.1)
+    check(subprocess.run(["pgrep", "-g", str(coord.pid)], capture_output=True).returncode == 1,
+          "processes of the killed coordinator group survive")
+    log(f"coordinator pid {coord.pid} and its snap upload (pid {snaps[0]}) killed mid-upload with SIGKILL")
+    check(len(load_catalog()) == 1, "generation 2 reached the persisted catalog despite the kill")
     after = {"root": sha(f"{vm_dir('castellan-p2-a')}/disk.img"), "data": sha(data)}
     check(before == after, "local disks changed after a failed capture")
-    ok("killed member: no generation 2 published, both local disks intact")
-    referenced = {sid for g in catalog for sid in g["members"].values()}
-    orphans = [s["id"] for s in snap("list", ROOT) if s["id"] not in referenced]
-    log(f"reconcile: {len(orphans)} orphan snapshot(s) not in the catalog: {orphans}")
-    check(len(orphans) == 1, f"expected exactly 1 orphan (the completed root member), got {orphans}")
-    snap("forget", ROOT, *orphans)
+    ok("killed coordinator: no generation 2 in the persisted catalog, both local disks intact")
+    r = subprocess.run([sys.executable, "-u", os.path.abspath(__file__), OS, "reconcile", W],
+                       capture_output=True, text=True, timeout=600)
+    for line in r.stdout.splitlines():
+        log(f"  reconciler| {line}")
+    check(r.returncode == 0, f"restarted reconciler failed rc={r.returncode}: {r.stdout[-800:]} {r.stderr[-800:]}")
+    res = json.loads(r.stdout.strip().splitlines()[-1])
+    check(len(res["forgotten"]) == 1, f"expected exactly 1 orphan (the completed root member), got {res['forgotten']}")
+    referenced = {sid for g in load_catalog() for sid in g["members"].values()}
     left = [s["id"] for s in snap("list", ROOT)]
     check(sorted(left) == sorted(referenced), f"after reconcile {left} != catalog {referenced}")
-    ok("reconcile forgot the orphan by exact ID; repository equals the catalog")
+    ok("restarted coordinator (new process, persisted catalog) forgot the orphan by exact ID; repository equals the catalog")
 
     log("\n=== P2-4 destroy ALL local state")
     tart("delete", "castellan-p2-a")
     OWNED.remove("castellan-p2-a")
     os.remove(data)
-    shutil.rmtree(f"{P}/stage", ignore_errors=True)
+    shutil.rmtree(f"{W}/stage")
     check(not os.path.exists(vm_dir("castellan-p2-a")) and not os.path.exists(data), "local state remains")
     check("castellan-p2-a" not in tart("list"), "tart still lists castellan-p2-a")
     ok("VM dir (disk, config.json with MAC, nvram.bin) and data disk deleted")
@@ -303,7 +351,8 @@ def main():
     rp, dp, cfg, nv = restore_generation(gen1, "wake")
     log(f"restore of 4 members took {time.time() - t:.1f} s")
     install_vm("castellan-p2-a", rp, cfg, nv)
-    wake_data = f"{P}/node/castellan-p2-a-data.raw"
+    check(not os.path.exists(f"{W}/node/castellan-p2-a-data.raw"), "wake data path exists")
+    wake_data = f"{W}/node/castellan-p2-a-data.raw"
     shutil.move(dp, wake_data)
     proc = boot("castellan-p2-a", wake_data)
     got = gexec("castellan-p2-a", readback).split()
@@ -330,7 +379,7 @@ def main():
         check(ecid("castellan-p2-b") != gen1_ecid, "branch config kept the source ECID")
     mac_cfg_b = json.load(open(f"{vm_dir('castellan-p2-b')}/config.json"))["macAddress"].lower()
     check(mac_cfg_b != mac_a, "branch config kept the source MAC")
-    br_data = f"{P}/node/castellan-p2-b-data.raw"
+    br_data = f"{W}/node/castellan-p2-b-data.raw"
     shutil.move(dp, br_data)
     proc = boot("castellan-p2-b", br_data)
     mac_b = guest_mac("castellan-p2-b")
@@ -361,23 +410,57 @@ def main():
     c = snap("check", ROOT)
     check(not c["findings"], f"findings after prune: {c['findings']}")
     ok(f"two-phase prune removed the {len(unref)} unreferenced pack(s) of the killed upload; check is clean")
-    log("\n=== DONE all P2 tart-linux assertions passed")
+    log(f"\n=== DONE all P2 tart-{OS} assertions passed")
 
 
+def coordinator(gen):
+    """Capture generation <gen> of castellan-p2-a and commit it (killed mid-upload by the test)."""
+    data = f"{W}/node/castellan-p2-a-data.raw"
+    rec = capture("castellan-p2-a", data, int(gen))
+    commit(rec)
+    log(f"committed generation {gen}")
+
+
+def reconcile():
+    """Coordinator start-up step: forget every snapshot that no committed generation references."""
+    referenced = {sid for g in load_catalog() for sid in g["members"].values()}
+    orphans = [s["id"] for s in snap("list", ROOT) if s["id"] not in referenced]
+    if orphans:
+        snap("forget", ROOT, *orphans)
+    print(json.dumps({"forgotten": orphans}), flush=True)
+
+
+def begin():
+    """Create this run's exclusive workspace (never reused, never pre-existing)."""
+    global W
+    W = tempfile.mkdtemp(prefix="run-", dir=P)
+    return W
+
+
+def finish(rc):
+    for n in list(OWNED):
+        subprocess.run([TART, "stop", n], capture_output=True, env=TENV, timeout=120)
+        r = subprocess.run([TART, "delete", n], capture_output=True, env=TENV, timeout=120)
+        log(f"cleanup: tart delete {n} rc={r.returncode}")
+    if W:
+        shutil.rmtree(W, ignore_errors=True)
+        log(f"cleanup: removed workspace {W}")
+    sys.exit(rc)
+
+
+SENV = None
 if __name__ == "__main__":
+    SENV = senv()
+    if len(sys.argv) > 2:  # child roles: share the parent's workspace, never clean it
+        W = sys.argv[3]
+        {"coordinator": lambda: coordinator(sys.argv[4]), "reconcile": reconcile}[sys.argv[2]]()
+        sys.exit(0)
     rc = 1
     try:
+        begin()
         main()
         rc = 0
     except SystemExit as e:
         log(str(e))
     finally:
-        for n in list(OWNED):
-            subprocess.run([TART, "stop", n], capture_output=True, env=TENV, timeout=120)
-            r = subprocess.run([TART, "delete", n], capture_output=True, env=TENV, timeout=120)
-            log(f"cleanup: tart delete {n} rc={r.returncode}")
-        shutil.rmtree(f"{P}/node", ignore_errors=True)
-        for d in os.listdir(P):
-            if d.startswith("restore-") or d == "stage":
-                shutil.rmtree(f"{P}/{d}", ignore_errors=True)
-    sys.exit(rc)
+        finish(rc)
