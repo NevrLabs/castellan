@@ -8,6 +8,7 @@
 //!   snap forget <root> <id>...                 exact IDs only
 //!   snap check <root>                          read all data
 //!   snap prune <root> <keep_marked_hours>       two-phase prune; 0 only with no concurrent access
+//!   snap stats <root>                          live packed bytes in the index (data + tree)
 //!
 //! Credentials come from P2_ENDPOINT, P2_BUCKET, P2_S3_KEY, P2_S3_SECRET, P2_PASSWORD.
 use std::{collections::BTreeMap, path::PathBuf};
@@ -153,6 +154,10 @@ fn main() -> Result<()> {
                 "{}",
                 json!({"prune_keep_marked_h": h, "packs_unref_before": unref, "pack_files_after": packs})
             );
+        }
+        "stats" => {
+            let live: u64 = repo.infos_index()?.blobs.iter().map(|b| b.size).sum();
+            println!("{}", json!({"live_packed": live}));
         }
         _ => bail!("unknown command {cmd}"),
     }

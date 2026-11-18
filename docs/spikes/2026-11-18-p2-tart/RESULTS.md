@@ -18,7 +18,7 @@ Also tested:
 | File | What |
 |---|---|
 | [p2_tart.py](p2_tart.py) | The harness. Every check raises; it deletes only the Tart VMs it created; Python 3.9 stdlib |
-| [snap/](snap/) | `snap`, a minimal node-agent storage CLI on `rustic_core =0.14.0` / `rustic_backend =0.8.0` (no rustic CLI). Fixed 1 MiB chunks, fixed 32 MiB packs, restores with no cache and sparse by content, exact-ID forget, two-phase prune. Binary SHA-256 `6d6dfc36…00f5e710` (both logs `:9`) |
+| [snap/](snap/) | `snap`, a minimal node-agent storage CLI on `rustic_core =0.14.0` / `rustic_backend =0.8.0` (no rustic CLI). Fixed 1 MiB chunks, fixed 32 MiB packs, restores with no cache and sparse by content, exact-ID forget, two-phase prune. Binary SHA-256 `6d6dfc36…00f5e710` (both logs `:9`). These logs came from the source at commit `831391c`; the later `stats` subcommand (added for P4) changes no code path used here |
 | [run.sh](run.sh) | Takes `~/.cache/hermes-verification.lock`, runs `cargo fmt`, `build --release` and `clippy -D warnings` (all rc=0), starts a fresh loopback SeaweedFS 4.54 and runs the harness |
 | [p2-macos.log](p2-macos.log), [p2-linux.log](p2-linux.log) | The final runs on the MacBook, 2026-11-18, macOS first. Script, run.sh and snap sources hashed equal on the Mac and in the repo |
 | (log quirk) | The closing line reads `DONE all P2 tart-linux assertions passed` in both logs, because the string is hard-coded. In `p2-macos.log` it ends the macOS run (image digest on `:11`) |

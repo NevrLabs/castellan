@@ -144,8 +144,8 @@ flowchart LR
 | `firecracker` | Firecracker ≥ v1.17 with discard enabled on a writable **Sync** drive. The file backend punches holes. Guest `fstrim` |
 | `proxmox-vm` | `discard=on` on a thin-capable storage (LVM-thin or RBD). Guest `fstrim` |
 | `proxmox-lxc` | Host-side `pct fstrim` on the CT volume |
-| `tart` (Linux) | Guest `fstrim` through Virtualization.framework onto an APFS sparse file |
-| `tart` (macOS) | macOS deletion/UNMAP path; unverified, `reclaim=false` until proven |
+| `tart` (Linux) | Guest `fstrim` through Virtualization.framework onto an APFS sparse file. **Verified, `reclaim=true`** ([spike P4 Tart](spikes/2026-11-18-p4-tart/RESULTS.md) F-P4T-1) |
+| `tart` (macOS) | macOS deletion/UNMAP path. **Measured, `reclaim=false`**: 98.9 % of a deleted file's blocks zeroed, but stale blocks remain and the next generation grew 147 MB ([spike P4 Tart](spikes/2026-11-18-p4-tart/RESULTS.md) F-P4T-2, F-P4T-3) |
 
 ### 5.3 One stored copy, many runtime formats
 
@@ -383,7 +383,7 @@ Each fence is re-verified against §6 before reuse. PBS-backed named disks are *
 
 ## 9. Spike plan
 
-Status: **P1 passed** ([spike P1 2026-11-18](spikes/2026-11-18-p1-library/RESULTS.md); findings F-P1-1 to F-P1-4). **P2 passed for Tart Linux and Tart macOS** ([spike P2 Tart](spikes/2026-11-18-p2-tart/RESULTS.md); F-P2T-1 to F-P2T-5); P2 for proxmox-vm, proxmox-lxc and firecracker needs homelab approval. P3–P8 are planned.
+Status: **P1 passed** ([spike P1 2026-11-18](spikes/2026-11-18-p1-library/RESULTS.md); findings F-P1-1 to F-P1-4). **P2 passed for Tart Linux and Tart macOS** ([spike P2 Tart](spikes/2026-11-18-p2-tart/RESULTS.md); F-P2T-1 to F-P2T-5); **P4 run for Tart** ([spike P4 Tart](spikes/2026-11-18-p4-tart/RESULTS.md)): Linux `reclaim=true`, macOS `reclaim=false`. P2 and P4 for proxmox-vm, proxmox-lxc and firecracker need homelab approval. P3, P5–P8 are planned.
 
 | Step | Pass criterion |
 |---|---|

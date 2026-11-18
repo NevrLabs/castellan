@@ -1,0 +1,55 @@
++ cargo fmt
+rc=0
++ cargo build --release
+    Finished `release` profile [optimized] target(s) in 0.53s
+rc=0
++ cargo clippy --release -- -D warnings
+    Finished `release` profile [optimized] target(s) in 0.22s
+rc=0
+snap sha256 e91b43be5de07ee188a0ea9dd5bbca2f6ba445049c98b8aa78f107d7f99dc1a4
+bucket create: ok
+tart 2.41.1; image ghcr.io/cirruslabs/debian@sha256:e3dae8c6c653070318b620502abe84df9a90372a2bbd6026e0138b23045c411d; os linux
+host keystream index: 262144 blocks in 1.3 s
+
+=== P4-0 g0 at rest
+boot castellan-p4: guest agent ready in 7.5 s
+guest openssl: /usr/bin/openssl
+OpenSSL 3.5.7 9 Jun 2026 (Library: OpenSSL 3.5.7 9 Jun 2026)
+stop castellan-p4: tart run exited rc=0
+capture g0: {'data_added_packed': 366196729, 'data_blobs': 1285, 'id': '0d9330311aedde8a19c53c16e29a9005b3e93cb165c0fc210c2d68abb9093501', 'parent': None, 'total_bytes': 20000000000}
+
+=== P4-1 write 1 GiB keystream file, fsync -> g1
+boot castellan-p4: guest agent ready in 4.9 s
+write: -rw-r--r-- 1 root root 1073741824 Nov 18 16:40 /root/p4-big
+20e513de5b5a62eb5c86b2a140bfb455f5801dfb4f80f883e1a9daedf3666373
+stop castellan-p4: tart run exited rc=0
+capture g1: {'data_added_packed': 1076375176, 'data_blobs': 1060, 'id': '5895d84ffb20995a153ed7cbe4edf98f962c4b87810bc975268be9dbde0a28a9', 'parent': '0d9330311aedde8a19c53c16e29a9005b3e93cb165c0fc210c2d68abb9093501', 'total_bytes': 20000000000}
+ASSERT PASS: g1 adds 1,076,375,176 B packed (>= 1 GiB)
+located 262144/262144 file blocks in the g1 image in 10.2 s; 9 extent(s); first [(838860800, 33554432), (905969664, 109051904), (1023410176, 50331648)]
+ASSERT PASS: every 4 KiB block of the file located in the raw g1 image
+
+=== P4-2 delete + trim -> g2
+boot castellan-p4: guest agent ready in 5.4 s
+delete+trim: /: 16.8 GiB (18036441088 bytes) trimmed
+stop castellan-p4: tart run exited rc=0
+local image after delete+trim: 0/262144 former file blocks non-zero
+capture g2: {'data_added_packed': 10317627, 'data_blobs': 76, 'id': 'ebc4cf8f7b0557232aa22b0e545252f30c7e05a8cb16f33843f0caecc389776d', 'parent': '5895d84ffb20995a153ed7cbe4edf98f962c4b87810bc975268be9dbde0a28a9', 'total_bytes': 20000000000}
+
+=== P4-3 raw export of g2 from S3
+ASSERT PASS: g2 restored from S3 byte-identical to the captured image
+g2 export: 0/262144 former file blocks non-zero; g2 added 10,317,627 B packed
+RESULT reclaim=true (zero=True, g2_added<50MiB=True)
+
+=== P4-4 expire g1 + two-phase prune
+prune phase 1: {'pack_files_after': 49, 'packs_unref_before': 0, 'prune_keep_marked_h': 23}
+prune phase 2: {'pack_files_after': 19, 'packs_unref_before': 0, 'prune_keep_marked_h': 0}
+live packed 1,452,889,532 -> 372,812,863 B; freed 1,080,076,669 B
+ASSERT PASS: expire g1 + prune frees >= 1 GiB packed
+ASSERT PASS: check (read all data) clean
+ASSERT PASS: g0 and g2 still restore after the prune
+
+=== DONE P4 tart-linux: reclaim=true
+cleanup: tart delete castellan-p4 rc=0
+InternetSharing plist sha256 before=['d1b7af76d001b6eaebfb53b1532bea8d88bc9d87a9432bf88c9262d00ef06c79'] after=['d1b7af76d001b6eaebfb53b1532bea8d88bc9d87a9432bf88c9262d00ef06c79'] (Softnet rewrites bootpd lease time; same values each run)
+exit=0
+tart vms left: 

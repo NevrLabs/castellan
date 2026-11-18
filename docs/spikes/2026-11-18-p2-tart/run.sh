@@ -1,14 +1,14 @@
 #!/bin/bash
-# P2 tart on the MacBook: build snap, start a fresh loopback SeaweedFS, run p2_tart.py under the shared
-# verification lock. Log ends with exit=<rc>.
+# Tart spikes on the MacBook: build snap, start a fresh loopback SeaweedFS, run $P2_SCRIPT (default p2_tart.py)
+# for guest $P2_OS under the shared verification lock. Log <script prefix>-<os>.log ends with exit=<rc>.
 cd ~/castellan-p2 && exec python3 - <<'EOF'
 import fcntl, subprocess, os, shutil, time, urllib.request
 S = os.path.expanduser("~/castellan-storage-spike"); P = os.path.expanduser("~/castellan-p2")
 env = dict(os.environ, PATH=os.path.expanduser("~/.cargo/bin") + ":/opt/homebrew/bin:" + os.environ["PATH"])
 with open(os.path.expanduser("~/.cache/hermes-verification.lock")) as l:
     fcntl.flock(l, fcntl.LOCK_EX)
-    OS = os.environ.get("P2_OS", "linux")
-    out = open(f"{P}/p2-{OS}.log", "w")
+    OS = os.environ.get("P2_OS", "linux"); SCRIPT = os.environ.get("P2_SCRIPT", "p2_tart.py")
+    out = open(f"{P}/{SCRIPT.split('_')[0]}-{OS}.log", "w")
     def log(s): out.write(s + "\n"); out.flush()
     rc = 1
     for cmd in (["cargo", "fmt"], ["cargo", "build", "--release"], ["cargo", "clippy", "--release", "--", "-D", "warnings"]):
@@ -34,7 +34,7 @@ with open(os.path.expanduser("~/.cache/hermes-verification.lock")) as l:
         log("bucket create: ok")
         plist = "/Library/Preferences/SystemConfiguration/com.apple.InternetSharing.default.plist"
         h0 = subprocess.run(["shasum", "-a", "256", plist], capture_output=True, text=True).stdout.split()[:1]
-        rc = subprocess.call(["python3", "-u", f"{P}/p2_tart.py", OS], stdout=out, stderr=subprocess.STDOUT, env=env)
+        rc = subprocess.call(["python3", "-u", f"{P}/{SCRIPT}", OS], stdout=out, stderr=subprocess.STDOUT, env=env)
         h1 = subprocess.run(["shasum", "-a", "256", plist], capture_output=True, text=True).stdout.split()[:1]
         log(f"InternetSharing plist sha256 before={h0} after={h1} (Softnet rewrites bootpd lease time; same values each run)")
         log(f"exit={rc}")
