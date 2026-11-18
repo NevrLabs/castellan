@@ -1,0 +1,5 @@
++ rustic -P rustic-t1 --no-cache restore --sparse by-content 5f27c8d9e36a317ae4354c3f483861de00cb581bc38649680f1f91e4ac87efa9 rs
+Files:  1 to restore, 0 unchanged, 0 verified, 0 to modify, 0 additional
+Dirs:   1 to restore, 0 to modify, 0 additional
+restore done.
+rc=0

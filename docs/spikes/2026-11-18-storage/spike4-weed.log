@@ -1,0 +1,879 @@
+I1118 21:29:22.161099 master.go:517 current: 127.0.0.1:19333 peers:
+I1118 21:29:22.162015 file_util.go:29 Folder /Users/rpw/castellan-storage-spike/sw Permission: -rwxr-xr-x
+I1118 21:29:22.162184 file_util.go:29 Folder /Users/rpw/castellan-storage-spike/sw Permission: -rwxr-xr-x
+I1118 21:29:22.162244 master.go:517 current: 127.0.0.1:19333 peers:
+I1118 21:29:22.162464 master_server.go:221 Volume Size Limit is 1024 MB
+I1118 21:29:22.162596 collector.go:84 Reporting anonymous cluster statistics to https://telemetry.seaweedfs.com/api/collect every 24h0m0s once 10 GiB are stored, use -telemetry=false to opt out
+I1118 21:29:22.162790 master.go:242 Start Seaweed Master 30GB 4.54 5ef99c1d8dbbeb4a035c055e3b464620506aefac at 127.0.0.1:19333
+I1118 21:29:22.162862 raft_server.go:166 Starting RaftServer with 127.0.0.1:19333
+I1118 21:29:22.163207 volume_grpc_client_to_master.go:145 checkWithMaster 127.0.0.1:19333: get master 127.0.0.1:19333 configuration: rpc error: code = Unavailable desc = connection error: desc = "transport: Error while dialing: dial unix /tmp/seaweedfs-master-grpc-29333.sock: connect: no such file or directory"
+I1118 21:29:22.167149 raft_server.go:253 current cluster leader: 
+I1118 21:29:22.167160 master_server.go:352 [127.0.0.1:19333.29333]  - is the leader.
+I1118 21:29:22.167251 master.go:324 Start Seaweed Master 30GB 4.54 5ef99c1d8dbbeb4a035c055e3b464620506aefac grpc server at 127.0.0.1:29333
+I1118 21:29:22.167341 grpc_client_server.go:171 gRPC also listening on Unix socket /tmp/seaweedfs-master-grpc-29333.sock
+I1118 21:29:22.167389 master.go:345 bootstrap check in 1.740734191s (peer index 0 of 1)
+I1118 21:29:22.168066 masterclient.go:405 .master masterClient failed to receive from 127.0.0.1:19333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1118 21:29:23.163123 filer.go:411 Initialized credential manager: filer_etc
+I1118 21:29:23.164992 filer_server.go:295 default to create filer store dir in /Users/rpw/castellan-storage-spike/sw/filerldb2
+I1118 21:29:23.165223 filer_server.go:303 max_file_name_length 255
+I1118 21:29:23.168439 masterclient.go:791 .master masterClient reconnection attempt #1
+I1118 21:29:23.169586 masterclient.go:405 .master masterClient failed to receive from 127.0.0.1:19333: rpc error: code = Unknown desc = raft.Server: Not current leader
+I1118 21:29:23.171258 leveldb2_store.go:94 filer store leveldb2 dir: /Users/rpw/castellan-storage-spike/sw/filerldb2
+I1118 21:29:23.171345 file_util.go:29 Folder /Users/rpw/castellan-storage-spike/sw/filerldb2 Permission: -rwxr-xr-x
+I1118 21:29:23.286023 filer.go:435 create filer.store.id to 848297261
+I1118 21:29:23.286613 configuration.go:29 configured filer store to leveldb2
+I1118 21:29:23.286845 filer_server_tus_session.go:637 TUS session cleanup started with interval 1h0m0s
+I1118 21:29:23.287555 master_client.go:27 the cluster has 0 filers
+I1118 21:29:23.287601 filer_server.go:399 127.0.0.1:18888 bootstrap from peers []
+I1118 21:29:23.287631 filer.go:273 127.0.0.1:18888 aggregate from peers []
+I1118 21:29:23.290554 meta_aggregator.go:465 loopSubscribeToOneFiler read 127.0.0.1:18888 start from 2026-11-18 21:28:23.287594 +0700 WIB 1795012103287594000
+I1118 21:29:23.291036 meta_aggregator.go:481 subscribing remote 127.0.0.1:18888 meta change: connecting to peer filer 127.0.0.1:18888: rpc error: code = Unavailable desc = connection error: desc = "transport: Error while dialing: dial unix /tmp/seaweedfs-filer-grpc-28888.sock: connect: no such file or directory"
+I1118 21:29:23.291236 filer.go:495 Start Seaweed Filer 30GB 4.54 5ef99c1d8dbbeb4a035c055e3b464620506aefac at 127.0.0.1:18888
+W1118 21:29:23.291967 filer.go:530 IAM gRPC service on filer is UNAUTHENTICATED: anyone who can reach this port can create users and policies, and its OIDC provider and role RPCs are refused; set jwt.filer_signing.key in security.toml to require an admin Bearer token
+I1118 21:29:23.294069 grpc_client_server.go:171 gRPC also listening on Unix socket /tmp/seaweedfs-filer-grpc-28888.sock
+I1118 21:29:23.294602 master_client.go:27 the cluster has 0 filers
+I1118 21:29:23.910302 masterclient.go:824 No existing leader found!
+I1118 21:29:23.910528 raft_server.go:333 Initializing new cluster
+I1118 21:29:23.910702 master_server.go:317 leader change event:  => 127.0.0.1:19333.29333
+I1118 21:29:23.910811 master_server.go:320 [127.0.0.1:19333.29333] 127.0.0.1:19333.29333 becomes leader.
+I1118 21:29:23.931723 cluster_commands.go:54 TopologyId generated and applied on leader: 150baa4f-3ea2-4d83-9727-07f7142f8417
+I1118 21:29:23.939922 raft_common.go:66 TopologyId generated: 150baa4f-3ea2-4d83-9727-07f7142f8417
+I1118 21:29:23.946508 master_server.go:420 snapshot taken to persist TopologyId 150baa4f-3ea2-4d83-9727-07f7142f8417
+I1118 21:29:23.968408 volume_grpc_client_to_master.go:154 Volume server start with seed master nodes: [127.0.0.1:19333]
+I1118 21:29:23.968762 grpc_client_server.go:171 gRPC also listening on Unix socket /tmp/seaweedfs-volume-grpc-28080.sock
+I1118 21:29:23.968791 volume.go:702 Start Seaweed volume server 30GB 4.54 5ef99c1d8dbbeb4a035c055e3b464620506aefac at 127.0.0.1:18080
+I1118 21:29:23.969397 volume_grpc_client_to_master.go:286 Heartbeat to: 127.0.0.1:19333
+I1118 21:29:23.970572 node.go:539 topo adds child DefaultDataCenter
+I1118 21:29:23.970819 node.go:539 topo:DefaultDataCenter adds child DefaultRack
+I1118 21:29:23.970984 node.go:539 topo:DefaultDataCenter:DefaultRack adds child 127.0.0.1:18080
+I1118 21:29:23.971024 node.go:539 topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080 adds child 
+I1118 21:29:23.971037 master_grpc_server.go:269 added volume server 0: 127.0.0.1:18080 (id=127.0.0.1:18080, ip=127.0.0.1:18080) [31e441b7-c855-46dd-94b9-11549ba41236]
+I1118 21:29:23.971052 master_grpc_server.go:77 found new uuid:127.0.0.1:18080 [31e441b7-c855-46dd-94b9-11549ba41236] , map[127.0.0.1:18080:[31e441b7-c855-46dd-94b9-11549ba41236]]
+I1118 21:29:24.166160 s3.go:331 S3 read filer buckets dir: /buckets
+I1118 21:29:24.166284 s3.go:332 S3 read filer maxMB: 4
+I1118 21:29:24.166335 s3.go:334 S3 read master addresses for discovery: [127.0.0.1:19333]
+I1118 21:29:24.166383 s3.go:342 connected to filers [127.0.0.1:18888]
+I1118 21:29:24.166457 s3.go:364 Starting S3 API Server with standard IAM
+I1118 21:29:24.170001 masterclient.go:791 .master masterClient reconnection attempt #2
+I1118 21:29:24.171032 master_grpc_server.go:729 + client .master@127.0.0.1:19333.29333
+I1118 21:29:24.172130 masterclient.go:465 + master@127.0.0.1:19333 noticed .master 127.0.0.1:19333.29333
+I1118 21:29:24.173133 filer_client.go:180 FilerClient: started filer discovery for group '' (refresh interval: 5m0s)
+I1118 21:29:24.174445 master_grpc_server.go:729 + client .s3@127.0.0.1:28333
+W1118 21:29:24.174642 s3_sse_s3.go:868 SSE-S3 KeyManager: neither s3.sse.kek.passphrase nor WEED_S3_SSE_KEK_PASSPHRASE is set; the KEK will be stored on the filer in plaintext. Set one to enable encrypted-at-rest KEK storage.
+I1118 21:29:24.174669 masterclient.go:465 + master@127.0.0.1:19333 noticed .s3 127.0.0.1:28333
+I1118 21:29:24.175138 masterclient.go:465 + s3@127.0.0.1:28333 noticed .s3 127.0.0.1:28333
+I1118 21:29:24.175684 s3_sse_s3.go:566 SSE-S3 KeyManager: No KEK configured. SSE-S3 encryption is disabled. Set s3.sse.kek or s3.sse.key in security.toml to enable it.
+E1118 21:29:24.177994 s3api_server.go:422 Failed to load IAM configuration: no signing key found for STS service; please provide 'signingKey' in IAM config, configure 'jwt.filer_signing.key' in security.toml, or ensure SSE-S3 is initialized
+I1118 21:29:24.186932 s3.go:670 Start Iceberg REST Catalog Server at http://127.0.0.1:8181
+I1118 21:29:24.187298 filer_grpc_server_sub_meta.go:1725 + local listener s3@ clientId -1206479668 clientEpoch 2
+I1118 21:29:24.187393 filer_grpc_server_sub_meta.go:1117  + s3@ local subscribe /etc/ from {Time:2026-11-18 14:29:24.166993 +0000 UTC Offset:-7 IsOffsetBased:false} clientId:-1206479668
+I1118 21:29:24.191012 s3.go:719 Start Lance Namespace Server at http://127.0.0.1:9101
+I1118 21:29:24.191796 grpc_client_server.go:171 gRPC also listening on Unix socket /tmp/seaweedfs-s3-grpc-28333.sock
+I1118 21:29:24.191833 s3.go:589 Start Seaweed S3 API Server 30GB 4.54 5ef99c1d8dbbeb4a035c055e3b464620506aefac at http port 18333
+I1118 21:29:24.193413 s3api_bucket_owner_index.go:277 bucket owner index ready
+I1118 21:29:24.296745 master_client.go:27 the cluster has 0 filers
+I1118 21:29:24.345820 master_client.go:27 the cluster has 0 filers
+I1118 21:29:25.024686 meta_aggregator.go:465 loopSubscribeToOneFiler read 127.0.0.1:18888 start from 2026-11-18 21:28:23.287594 +0700 WIB 1795012103287594000
+I1118 21:29:25.025773 meta_aggregator.go:647 subscribing remote 127.0.0.1:18888 meta change: 2026-11-18 21:28:23.287594 +0700 WIB, clientId:1536704767
+I1118 21:29:25.027580 filer_grpc_server_sub_meta.go:1725 + local listener filer:127.0.0.1:18888.28888@ clientId -1536704767 clientEpoch 1
+I1118 21:29:25.027728 filer_grpc_server_sub_meta.go:1117  + filer:127.0.0.1:18888.28888@ local subscribe / from {Time:2026-11-18 14:28:23.287594 +0000 UTC Offset:-7 IsOffsetBased:false} clientId:-1536704767
+I1118 21:29:25.299490 master_client.go:27 the cluster has 0 filers
+I1118 21:29:26.301521 master_client.go:27 the cluster has 0 filers
+I1118 21:29:27.303943 master_client.go:27 the cluster has 0 filers
+I1118 21:29:27.304673 master_client.go:27 the cluster has 0 filers
+I1118 21:29:27.304812 filer_server.go:634 127.0.0.1:18888 embedded master minted a fresh topology id; shortening the empty-scan confirm
+I1118 21:29:28.307921 master_client.go:27 the cluster has 0 filers
+I1118 21:29:29.308942 master_client.go:27 the cluster has 0 filers
+I1118 21:29:29.362317 master_grpc_server.go:729 + client .adminShell@d165725f-73fe-4bd3-a337-76b166bd45f6
+I1118 21:29:30.310122 master_client.go:27 the cluster has 0 filers
+I1118 21:29:31.312387 master_client.go:27 the cluster has 0 filers
+I1118 21:29:31.312860 master_client.go:27 the cluster has 0 filers
+I1118 21:29:31.313105 master_grpc_server.go:729 + client .filer@127.0.0.1:18888.28888
+I1118 21:29:31.313462 masterclient.go:465 + s3@127.0.0.1:28333 noticed .filer 127.0.0.1:18888.28888
+I1118 21:29:31.313581 masterclient.go:465 + filer@127.0.0.1:18888 noticed .filer 127.0.0.1:18888.28888
+I1118 21:29:31.313697 masterclient.go:465 + filer@127.0.0.1:18888 noticed .filer 127.0.0.1:18888.28888
+I1118 21:29:31.313499 masterclient.go:465 + master@127.0.0.1:19333 noticed .filer 127.0.0.1:18888.28888
+I1118 21:29:31.313605 filer_client.go:526 FilerClient: discovered 1 new filer(s) in group '': [127.0.0.1:18888]
+I1118 21:29:31.446688 master_grpc_server.go:744 - client .adminShell@d165725f-73fe-4bd3-a337-76b166bd45f6
+I1118 21:29:31.608901 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/keys/ (contentType="", len=0)
+I1118 21:29:31.608973 filer_grpc_server_dlm.go:62 FILER LOCK: Error - name=s3.object.write:/buckets/castellan/t1/keys error=no lock server found
+I1118 21:29:32.314913 lock_ring_manager.go:158 LockRing: broadcasting ring update for group "" version 1795012172314829000: [127.0.0.1:18888.28888]
+I1118 21:29:32.315695 masterclient.go:480 LockRing: s3@127.0.0.1:28333 received ring update v1795012172314829000: [127.0.0.1:18888.28888]
+I1118 21:29:32.315703 masterclient.go:480 LockRing: filer@127.0.0.1:18888 received ring update v1795012172314829000: [127.0.0.1:18888.28888]
+I1118 21:29:32.317122 filer.go:295 LockRing: applying master ring update v1795012172314829000: [127.0.0.1:18888]
+I1118 21:29:32.619282 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/snapshots/ (contentType="", len=0)
+I1118 21:29:32.622167 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/index/ (contentType="", len=0)
+I1118 21:29:32.624799 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/ (contentType="", len=0)
+I1118 21:29:32.629141 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/00/ (contentType="", len=0)
+I1118 21:29:32.630996 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/0f/ (contentType="", len=0)
+I1118 21:29:32.630996 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/1f/ (contentType="", len=0)
+I1118 21:29:32.631417 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/7f/ (contentType="", len=0)
+I1118 21:29:32.631009 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/23/ (contentType="", len=0)
+I1118 21:29:32.631010 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/2f/ (contentType="", len=0)
+I1118 21:29:32.631169 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/ff/ (contentType="", len=0)
+I1118 21:29:32.631221 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/27/ (contentType="", len=0)
+I1118 21:29:32.631322 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/3f/ (contentType="", len=0)
+I1118 21:29:32.631335 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/bf/ (contentType="", len=0)
+I1118 21:29:32.631408 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/25/ (contentType="", len=0)
+I1118 21:29:32.633105 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/01/ (contentType="", len=0)
+I1118 21:29:32.634500 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/30/ (contentType="", len=0)
+I1118 21:29:32.634534 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/20/ (contentType="", len=0)
+I1118 21:29:32.634547 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/10/ (contentType="", len=0)
+I1118 21:29:32.634742 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/df/ (contentType="", len=0)
+I1118 21:29:32.634769 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/24/ (contentType="", len=0)
+I1118 21:29:32.634825 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/80/ (contentType="", len=0)
+I1118 21:29:32.634861 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/40/ (contentType="", len=0)
+I1118 21:29:32.634865 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/28/ (contentType="", len=0)
+I1118 21:29:32.635390 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/02/ (contentType="", len=0)
+I1118 21:29:32.635419 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/26/ (contentType="", len=0)
+I1118 21:29:32.635485 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/c0/ (contentType="", len=0)
+I1118 21:29:32.636786 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/e0/ (contentType="", len=0)
+I1118 21:29:32.636876 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/81/ (contentType="", len=0)
+I1118 21:29:32.636907 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/03/ (contentType="", len=0)
+I1118 21:29:32.636929 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/31/ (contentType="", len=0)
+I1118 21:29:32.637046 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/11/ (contentType="", len=0)
+I1118 21:29:32.637022 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/21/ (contentType="", len=0)
+I1118 21:29:32.637079 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/41/ (contentType="", len=0)
+I1118 21:29:32.637300 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/37/ (contentType="", len=0)
+I1118 21:29:32.637317 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/29/ (contentType="", len=0)
+I1118 21:29:32.637454 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/9f/ (contentType="", len=0)
+I1118 21:29:32.637714 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/c1/ (contentType="", len=0)
+I1118 21:29:32.639094 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/12/ (contentType="", len=0)
+I1118 21:29:32.639206 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/e1/ (contentType="", len=0)
+I1118 21:29:32.639095 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/82/ (contentType="", len=0)
+I1118 21:29:32.639102 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/04/ (contentType="", len=0)
+I1118 21:29:32.639106 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/32/ (contentType="", len=0)
+I1118 21:29:32.639223 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/42/ (contentType="", len=0)
+I1118 21:29:32.639251 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/38/ (contentType="", len=0)
+I1118 21:29:32.639305 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/a0/ (contentType="", len=0)
+I1118 21:29:32.639355 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/22/ (contentType="", len=0)
+I1118 21:29:32.639361 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/2a/ (contentType="", len=0)
+I1118 21:29:32.639913 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/c2/ (contentType="", len=0)
+I1118 21:29:32.641002 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/13/ (contentType="", len=0)
+I1118 21:29:32.641189 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/83/ (contentType="", len=0)
+I1118 21:29:32.641370 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/e2/ (contentType="", len=0)
+I1118 21:29:32.641575 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/43/ (contentType="", len=0)
+I1118 21:29:32.641587 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/33/ (contentType="", len=0)
+I1118 21:29:32.641619 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/05/ (contentType="", len=0)
+I1118 21:29:32.641681 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/39/ (contentType="", len=0)
+I1118 21:29:32.641711 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/a1/ (contentType="", len=0)
+I1118 21:29:32.641761 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/2b/ (contentType="", len=0)
+I1118 21:29:32.641775 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/8f/ (contentType="", len=0)
+I1118 21:29:32.641796 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/c3/ (contentType="", len=0)
+I1118 21:29:32.642214 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/14/ (contentType="", len=0)
+I1118 21:29:32.642371 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/84/ (contentType="", len=0)
+I1118 21:29:32.642487 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/e3/ (contentType="", len=0)
+I1118 21:29:32.642924 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/2c/ (contentType="", len=0)
+I1118 21:29:32.642942 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/3a/ (contentType="", len=0)
+I1118 21:29:32.642957 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/06/ (contentType="", len=0)
+I1118 21:29:32.642978 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/a2/ (contentType="", len=0)
+I1118 21:29:32.642995 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/34/ (contentType="", len=0)
+I1118 21:29:32.642957 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/44/ (contentType="", len=0)
+I1118 21:29:32.643084 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/c4/ (contentType="", len=0)
+I1118 21:29:32.643096 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/90/ (contentType="", len=0)
+I1118 21:29:32.643318 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/15/ (contentType="", len=0)
+I1118 21:29:32.643612 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/e4/ (contentType="", len=0)
+I1118 21:29:32.643629 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/85/ (contentType="", len=0)
+I1118 21:29:32.644092 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/07/ (contentType="", len=0)
+I1118 21:29:32.644152 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/2d/ (contentType="", len=0)
+I1118 21:29:32.644214 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/3b/ (contentType="", len=0)
+I1118 21:29:32.644233 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/45/ (contentType="", len=0)
+I1118 21:29:32.644236 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/c5/ (contentType="", len=0)
+I1118 21:29:32.644291 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/a3/ (contentType="", len=0)
+I1118 21:29:32.644316 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/91/ (contentType="", len=0)
+I1118 21:29:32.644585 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/16/ (contentType="", len=0)
+I1118 21:29:32.644805 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/e5/ (contentType="", len=0)
+I1118 21:29:32.644836 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/86/ (contentType="", len=0)
+I1118 21:29:32.644955 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/35/ (contentType="", len=0)
+I1118 21:29:32.645271 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/3c/ (contentType="", len=0)
+I1118 21:29:32.645283 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/08/ (contentType="", len=0)
+I1118 21:29:32.645297 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/2e/ (contentType="", len=0)
+I1118 21:29:32.645322 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/46/ (contentType="", len=0)
+I1118 21:29:32.645366 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/c6/ (contentType="", len=0)
+I1118 21:29:32.645411 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/92/ (contentType="", len=0)
+I1118 21:29:32.645423 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/a4/ (contentType="", len=0)
+I1118 21:29:32.645478 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/17/ (contentType="", len=0)
+I1118 21:29:32.645857 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/e6/ (contentType="", len=0)
+I1118 21:29:32.645901 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/87/ (contentType="", len=0)
+I1118 21:29:32.645999 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/36/ (contentType="", len=0)
+I1118 21:29:32.646174 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/09/ (contentType="", len=0)
+I1118 21:29:32.646187 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/3d/ (contentType="", len=0)
+I1118 21:29:32.646373 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/47/ (contentType="", len=0)
+I1118 21:29:32.646390 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/c7/ (contentType="", len=0)
+I1118 21:29:32.646417 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/93/ (contentType="", len=0)
+I1118 21:29:32.646394 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/cf/ (contentType="", len=0)
+I1118 21:29:32.646446 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/18/ (contentType="", len=0)
+I1118 21:29:32.646490 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/a5/ (contentType="", len=0)
+I1118 21:29:32.646694 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/e7/ (contentType="", len=0)
+I1118 21:29:32.646820 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/88/ (contentType="", len=0)
+I1118 21:29:32.646974 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/3e/ (contentType="", len=0)
+I1118 21:29:32.647384 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/8b/ (contentType="", len=0)
+I1118 21:29:32.647409 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/0a/ (contentType="", len=0)
+I1118 21:29:32.647458 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/c8/ (contentType="", len=0)
+I1118 21:29:32.647510 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/a6/ (contentType="", len=0)
+I1118 21:29:32.647526 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/94/ (contentType="", len=0)
+I1118 21:29:32.647558 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/d0/ (contentType="", len=0)
+I1118 21:29:32.647532 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/48/ (contentType="", len=0)
+I1118 21:29:32.647635 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/e8/ (contentType="", len=0)
+I1118 21:29:32.647640 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/19/ (contentType="", len=0)
+I1118 21:29:32.647675 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/89/ (contentType="", len=0)
+I1118 21:29:32.647960 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/97/ (contentType="", len=0)
+I1118 21:29:32.648496 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/a7/ (contentType="", len=0)
+I1118 21:29:32.648538 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/c9/ (contentType="", len=0)
+I1118 21:29:32.648543 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/0b/ (contentType="", len=0)
+I1118 21:29:32.648586 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/e9/ (contentType="", len=0)
+I1118 21:29:32.648644 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/49/ (contentType="", len=0)
+I1118 21:29:32.648548 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/8c/ (contentType="", len=0)
+I1118 21:29:32.648738 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/95/ (contentType="", len=0)
+I1118 21:29:32.648811 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/d1/ (contentType="", len=0)
+I1118 21:29:32.648824 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/8a/ (contentType="", len=0)
+I1118 21:29:32.648845 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/98/ (contentType="", len=0)
+I1118 21:29:32.648836 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/1a/ (contentType="", len=0)
+I1118 21:29:32.649503 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/0c/ (contentType="", len=0)
+I1118 21:29:32.649504 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/a8/ (contentType="", len=0)
+I1118 21:29:32.649569 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/ea/ (contentType="", len=0)
+I1118 21:29:32.649521 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/ca/ (contentType="", len=0)
+I1118 21:29:32.649629 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/4a/ (contentType="", len=0)
+I1118 21:29:32.649691 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/96/ (contentType="", len=0)
+I1118 21:29:32.649736 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/5f/ (contentType="", len=0)
+I1118 21:29:32.649746 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/1b/ (contentType="", len=0)
+I1118 21:29:32.649758 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/8d/ (contentType="", len=0)
+I1118 21:29:32.649859 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/d2/ (contentType="", len=0)
+I1118 21:29:32.649898 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/99/ (contentType="", len=0)
+I1118 21:29:32.650473 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/a9/ (contentType="", len=0)
+I1118 21:29:32.650555 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/cb/ (contentType="", len=0)
+I1118 21:29:32.650556 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/0d/ (contentType="", len=0)
+I1118 21:29:32.650643 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/1c/ (contentType="", len=0)
+I1118 21:29:32.650657 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/eb/ (contentType="", len=0)
+I1118 21:29:32.650770 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/8e/ (contentType="", len=0)
+I1118 21:29:32.650770 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/60/ (contentType="", len=0)
+I1118 21:29:32.650800 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/d3/ (contentType="", len=0)
+I1118 21:29:32.650798 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/4b/ (contentType="", len=0)
+I1118 21:29:32.650776 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/d7/ (contentType="", len=0)
+I1118 21:29:32.650859 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/9a/ (contentType="", len=0)
+I1118 21:29:32.651293 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/aa/ (contentType="", len=0)
+I1118 21:29:32.651467 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/0e/ (contentType="", len=0)
+I1118 21:29:32.651477 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/ec/ (contentType="", len=0)
+I1118 21:29:32.651496 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/cc/ (contentType="", len=0)
+I1118 21:29:32.651587 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/9b/ (contentType="", len=0)
+I1118 21:29:32.651602 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/61/ (contentType="", len=0)
+I1118 21:29:32.651659 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/d4/ (contentType="", len=0)
+I1118 21:29:32.651705 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/1d/ (contentType="", len=0)
+I1118 21:29:32.651725 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/4c/ (contentType="", len=0)
+I1118 21:29:32.651800 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/d8/ (contentType="", len=0)
+I1118 21:29:32.651820 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/6f/ (contentType="", len=0)
+I1118 21:29:32.652229 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/ab/ (contentType="", len=0)
+I1118 21:29:32.652339 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/ed/ (contentType="", len=0)
+I1118 21:29:32.652445 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/cd/ (contentType="", len=0)
+I1118 21:29:32.652478 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/9c/ (contentType="", len=0)
+I1118 21:29:32.652448 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/1e/ (contentType="", len=0)
+I1118 21:29:32.652483 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/62/ (contentType="", len=0)
+I1118 21:29:32.652546 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/db/ (contentType="", len=0)
+I1118 21:29:32.652571 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/d5/ (contentType="", len=0)
+I1118 21:29:32.652625 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/70/ (contentType="", len=0)
+I1118 21:29:32.652675 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/4d/ (contentType="", len=0)
+I1118 21:29:32.652695 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/d9/ (contentType="", len=0)
+I1118 21:29:32.653118 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/ac/ (contentType="", len=0)
+I1118 21:29:32.653121 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/ee/ (contentType="", len=0)
+I1118 21:29:32.653251 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/ce/ (contentType="", len=0)
+I1118 21:29:32.653363 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/dc/ (contentType="", len=0)
+I1118 21:29:32.653425 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/63/ (contentType="", len=0)
+I1118 21:29:32.653432 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/9d/ (contentType="", len=0)
+I1118 21:29:32.653444 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/67/ (contentType="", len=0)
+I1118 21:29:32.653491 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/d6/ (contentType="", len=0)
+I1118 21:29:32.653492 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/da/ (contentType="", len=0)
+I1118 21:29:32.653447 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/4e/ (contentType="", len=0)
+I1118 21:29:32.653446 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/71/ (contentType="", len=0)
+I1118 21:29:32.653993 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/ef/ (contentType="", len=0)
+I1118 21:29:32.654106 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/4f/ (contentType="", len=0)
+I1118 21:29:32.654171 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/ad/ (contentType="", len=0)
+I1118 21:29:32.654201 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/dd/ (contentType="", len=0)
+I1118 21:29:32.654235 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/64/ (contentType="", len=0)
+I1118 21:29:32.654329 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/9e/ (contentType="", len=0)
+I1118 21:29:32.654329 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/72/ (contentType="", len=0)
+I1118 21:29:32.654363 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/de/ (contentType="", len=0)
+I1118 21:29:32.654440 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/68/ (contentType="", len=0)
+I1118 21:29:32.654450 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/af/ (contentType="", len=0)
+I1118 21:29:32.654460 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/ae/ (contentType="", len=0)
+I1118 21:29:32.654812 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/f0/ (contentType="", len=0)
+I1118 21:29:32.654920 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/50/ (contentType="", len=0)
+I1118 21:29:32.654956 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/b7/ (contentType="", len=0)
+I1118 21:29:32.655005 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/65/ (contentType="", len=0)
+I1118 21:29:32.655099 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/66/ (contentType="", len=0)
+I1118 21:29:32.655169 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/77/ (contentType="", len=0)
+I1118 21:29:32.655195 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/f7/ (contentType="", len=0)
+I1118 21:29:32.655284 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/69/ (contentType="", len=0)
+I1118 21:29:32.655320 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/73/ (contentType="", len=0)
+I1118 21:29:32.655340 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/b0/ (contentType="", len=0)
+I1118 21:29:32.655452 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/f3/ (contentType="", len=0)
+I1118 21:29:32.655708 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/f1/ (contentType="", len=0)
+I1118 21:29:32.655733 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/b8/ (contentType="", len=0)
+I1118 21:29:32.655813 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/51/ (contentType="", len=0)
+I1118 21:29:32.655861 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/f8/ (contentType="", len=0)
+I1118 21:29:32.655889 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/75/ (contentType="", len=0)
+I1118 21:29:32.656000 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/78/ (contentType="", len=0)
+I1118 21:29:32.656013 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/b1/ (contentType="", len=0)
+I1118 21:29:32.656021 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/6a/ (contentType="", len=0)
+I1118 21:29:32.656063 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/f5/ (contentType="", len=0)
+I1118 21:29:32.656131 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/74/ (contentType="", len=0)
+I1118 21:29:32.656254 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/f4/ (contentType="", len=0)
+I1118 21:29:32.656614 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/f2/ (contentType="", len=0)
+I1118 21:29:32.656616 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/f9/ (contentType="", len=0)
+I1118 21:29:32.656672 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/76/ (contentType="", len=0)
+I1118 21:29:32.656673 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/b9/ (contentType="", len=0)
+I1118 21:29:32.656676 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/52/ (contentType="", len=0)
+I1118 21:29:32.656771 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/79/ (contentType="", len=0)
+I1118 21:29:32.656869 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/6b/ (contentType="", len=0)
+I1118 21:29:32.656874 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/b2/ (contentType="", len=0)
+I1118 21:29:32.656946 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/f6/ (contentType="", len=0)
+I1118 21:29:32.656996 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/57/ (contentType="", len=0)
+I1118 21:29:32.656997 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/b3/ (contentType="", len=0)
+I1118 21:29:32.657461 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/fa/ (contentType="", len=0)
+I1118 21:29:32.657483 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/fb/ (contentType="", len=0)
+I1118 21:29:32.657552 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/7b/ (contentType="", len=0)
+I1118 21:29:32.657554 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/ba/ (contentType="", len=0)
+I1118 21:29:32.657577 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/53/ (contentType="", len=0)
+I1118 21:29:32.657659 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/7a/ (contentType="", len=0)
+I1118 21:29:32.657797 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/6c/ (contentType="", len=0)
+I1118 21:29:32.657847 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/fd/ (contentType="", len=0)
+I1118 21:29:32.657890 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/58/ (contentType="", len=0)
+I1118 21:29:32.657897 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/b4/ (contentType="", len=0)
+I1118 21:29:32.657924 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/fc/ (contentType="", len=0)
+I1118 21:29:32.658310 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/bb/ (contentType="", len=0)
+I1118 21:29:32.658408 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/55/ (contentType="", len=0)
+I1118 21:29:32.658429 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/54/ (contentType="", len=0)
+I1118 21:29:32.658455 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/6d/ (contentType="", len=0)
+I1118 21:29:32.658459 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/7c/ (contentType="", len=0)
+I1118 21:29:32.658480 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/6e/ (contentType="", len=0)
+I1118 21:29:32.658684 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/fe/ (contentType="", len=0)
+I1118 21:29:32.658815 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/59/ (contentType="", len=0)
+I1118 21:29:32.658847 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/b6/ (contentType="", len=0)
+I1118 21:29:32.658852 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/b5/ (contentType="", len=0)
+I1118 21:29:32.658874 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/5b/ (contentType="", len=0)
+I1118 21:29:32.659341 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/56/ (contentType="", len=0)
+I1118 21:29:32.659383 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/7d/ (contentType="", len=0)
+I1118 21:29:32.659413 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/bc/ (contentType="", len=0)
+I1118 21:29:32.659416 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/bd/ (contentType="", len=0)
+I1118 21:29:32.659446 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/5c/ (contentType="", len=0)
+I1118 21:29:32.659450 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/5d/ (contentType="", len=0)
+I1118 21:29:32.659601 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/5a/ (contentType="", len=0)
+I1118 21:29:32.659646 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/7e/ (contentType="", len=0)
+I1118 21:29:32.659678 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/be/ (contentType="", len=0)
+I1118 21:29:32.659873 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t1/data/5e/ (contentType="", len=0)
+I1118 21:29:32.848516 master_grpc_server_volume.go:168 volume grow &{Option:{"collection":"castellan","replication":{},"ttl":{"Count":0,"Unit":0},"version":3} Count:0 Force:false Reason:grpc assign}
+I1118 21:29:32.866880 store.go:431 In dir /Users/rpw/castellan-storage-spike/sw (disk ID 0) adds volume:1 collection:castellan replicaPlacement:000 ttl:
+I1118 21:29:32.874110 store.go:436 add volume 1 on disk ID 0
+I1118 21:29:32.874370 volume_grpc_client_to_master.go:437 volume server 127.0.0.1:18080 adds volume 1
+I1118 21:29:32.874391 volume_growth.go:395 Created Volume 1 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:29:32.874409 volume_growth.go:408 Registered Volume 1 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:29:32.888265 store.go:431 In dir /Users/rpw/castellan-storage-spike/sw (disk ID 0) adds volume:2 collection:castellan replicaPlacement:000 ttl:
+I1118 21:29:32.894285 store.go:436 add volume 2 on disk ID 0
+I1118 21:29:32.894304 volume_grpc_client_to_master.go:437 volume server 127.0.0.1:18080 adds volume 2
+I1118 21:29:32.894317 volume_growth.go:395 Created Volume 2 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:29:32.894330 volume_growth.go:408 Registered Volume 2 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:29:32.909372 store.go:431 In dir /Users/rpw/castellan-storage-spike/sw (disk ID 0) adds volume:3 collection:castellan replicaPlacement:000 ttl:
+I1118 21:29:32.915292 store.go:436 add volume 3 on disk ID 0
+I1118 21:29:32.915314 volume_grpc_client_to_master.go:437 volume server 127.0.0.1:18080 adds volume 3
+I1118 21:29:32.915328 volume_growth.go:395 Created Volume 3 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:29:32.915340 volume_growth.go:408 Registered Volume 3 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:29:32.930261 store.go:431 In dir /Users/rpw/castellan-storage-spike/sw (disk ID 0) adds volume:4 collection:castellan replicaPlacement:000 ttl:
+I1118 21:29:32.937230 store.go:436 add volume 4 on disk ID 0
+I1118 21:29:32.937253 volume_grpc_client_to_master.go:437 volume server 127.0.0.1:18080 adds volume 4
+I1118 21:29:32.937270 volume_growth.go:395 Created Volume 4 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:29:32.937283 volume_growth.go:408 Registered Volume 4 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:29:32.950201 store.go:431 In dir /Users/rpw/castellan-storage-spike/sw (disk ID 0) adds volume:5 collection:castellan replicaPlacement:000 ttl:
+I1118 21:29:32.957332 store.go:436 add volume 5 on disk ID 0
+I1118 21:29:32.957357 volume_grpc_client_to_master.go:437 volume server 127.0.0.1:18080 adds volume 5
+I1118 21:29:32.957378 volume_growth.go:395 Created Volume 5 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:29:32.957397 volume_growth.go:408 Registered Volume 5 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:29:32.970369 store.go:431 In dir /Users/rpw/castellan-storage-spike/sw (disk ID 0) adds volume:6 collection:castellan replicaPlacement:000 ttl:
+I1118 21:29:32.976338 store.go:436 add volume 6 on disk ID 0
+I1118 21:29:32.976369 volume_grpc_client_to_master.go:437 volume server 127.0.0.1:18080 adds volume 6
+I1118 21:29:32.976391 volume_growth.go:395 Created Volume 6 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:29:32.976405 volume_growth.go:408 Registered Volume 6 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:29:32.992283 store.go:431 In dir /Users/rpw/castellan-storage-spike/sw (disk ID 0) adds volume:7 collection:castellan replicaPlacement:000 ttl:
+I1118 21:29:32.998355 store.go:436 add volume 7 on disk ID 0
+I1118 21:29:32.998384 volume_grpc_client_to_master.go:437 volume server 127.0.0.1:18080 adds volume 7
+I1118 21:29:32.998405 volume_growth.go:395 Created Volume 7 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:29:32.998420 volume_growth.go:408 Registered Volume 7 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:29:33.178452 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/keys/ (contentType="", len=0)
+I1118 21:29:33.178968 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/snapshots/ (contentType="", len=0)
+I1118 21:29:33.179382 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/index/ (contentType="", len=0)
+I1118 21:29:33.179725 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/ (contentType="", len=0)
+I1118 21:29:33.180322 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/7f/ (contentType="", len=0)
+I1118 21:29:33.180454 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/ff/ (contentType="", len=0)
+I1118 21:29:33.180464 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/9f/ (contentType="", len=0)
+I1118 21:29:33.180632 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/3f/ (contentType="", len=0)
+I1118 21:29:33.180659 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/8f/ (contentType="", len=0)
+I1118 21:29:33.180703 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/1f/ (contentType="", len=0)
+I1118 21:29:33.180756 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/4f/ (contentType="", len=0)
+I1118 21:29:33.180778 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/00/ (contentType="", len=0)
+I1118 21:29:33.180819 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/bf/ (contentType="", len=0)
+I1118 21:29:33.180863 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/5f/ (contentType="", len=0)
+I1118 21:29:33.180919 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/47/ (contentType="", len=0)
+I1118 21:29:33.180977 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/80/ (contentType="", len=0)
+I1118 21:29:33.181031 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/a0/ (contentType="", len=0)
+I1118 21:29:33.181119 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/4b/ (contentType="", len=0)
+I1118 21:29:33.181144 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/40/ (contentType="", len=0)
+I1118 21:29:33.181290 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/90/ (contentType="", len=0)
+I1118 21:29:33.181354 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/50/ (contentType="", len=0)
+I1118 21:29:33.181371 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/20/ (contentType="", len=0)
+I1118 21:29:33.181579 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/01/ (contentType="", len=0)
+I1118 21:29:33.181620 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/60/ (contentType="", len=0)
+I1118 21:29:33.181707 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/a1/ (contentType="", len=0)
+I1118 21:29:33.181710 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/48/ (contentType="", len=0)
+I1118 21:29:33.181729 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/81/ (contentType="", len=0)
+I1118 21:29:33.181758 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/c0/ (contentType="", len=0)
+I1118 21:29:33.181760 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/4c/ (contentType="", len=0)
+I1118 21:29:33.181936 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/51/ (contentType="", len=0)
+I1118 21:29:33.181940 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/91/ (contentType="", len=0)
+I1118 21:29:33.181970 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/21/ (contentType="", len=0)
+I1118 21:29:33.182010 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/41/ (contentType="", len=0)
+I1118 21:29:33.182333 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/02/ (contentType="", len=0)
+I1118 21:29:33.182392 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/49/ (contentType="", len=0)
+I1118 21:29:33.182411 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/a2/ (contentType="", len=0)
+I1118 21:29:33.182442 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/61/ (contentType="", len=0)
+I1118 21:29:33.182454 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/4d/ (contentType="", len=0)
+I1118 21:29:33.182543 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/82/ (contentType="", len=0)
+I1118 21:29:33.182577 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/52/ (contentType="", len=0)
+I1118 21:29:33.182680 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/c1/ (contentType="", len=0)
+I1118 21:29:33.182695 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/92/ (contentType="", len=0)
+I1118 21:29:33.182731 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/22/ (contentType="", len=0)
+I1118 21:29:33.182801 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/42/ (contentType="", len=0)
+I1118 21:29:33.182865 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/03/ (contentType="", len=0)
+I1118 21:29:33.183075 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/4a/ (contentType="", len=0)
+I1118 21:29:33.183304 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/4e/ (contentType="", len=0)
+I1118 21:29:33.183319 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/93/ (contentType="", len=0)
+I1118 21:29:33.183328 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/62/ (contentType="", len=0)
+I1118 21:29:33.183321 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/a3/ (contentType="", len=0)
+I1118 21:29:33.183397 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/c2/ (contentType="", len=0)
+I1118 21:29:33.183414 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/83/ (contentType="", len=0)
+I1118 21:29:33.183457 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/43/ (contentType="", len=0)
+I1118 21:29:33.183464 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/23/ (contentType="", len=0)
+I1118 21:29:33.183458 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/53/ (contentType="", len=0)
+I1118 21:29:33.183719 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/04/ (contentType="", len=0)
+I1118 21:29:33.183867 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/94/ (contentType="", len=0)
+I1118 21:29:33.183879 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/97/ (contentType="", len=0)
+I1118 21:29:33.183939 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/a4/ (contentType="", len=0)
+I1118 21:29:33.183866 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/87/ (contentType="", len=0)
+I1118 21:29:33.183883 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/63/ (contentType="", len=0)
+I1118 21:29:33.184026 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/44/ (contentType="", len=0)
+I1118 21:29:33.184042 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/84/ (contentType="", len=0)
+I1118 21:29:33.184046 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/c3/ (contentType="", len=0)
+I1118 21:29:33.184076 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/24/ (contentType="", len=0)
+I1118 21:29:33.184091 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/54/ (contentType="", len=0)
+I1118 21:29:33.184230 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/05/ (contentType="", len=0)
+I1118 21:29:33.184560 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/95/ (contentType="", len=0)
+I1118 21:29:33.184626 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/c4/ (contentType="", len=0)
+I1118 21:29:33.184634 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/64/ (contentType="", len=0)
+I1118 21:29:33.184647 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/98/ (contentType="", len=0)
+I1118 21:29:33.184656 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/a5/ (contentType="", len=0)
+I1118 21:29:33.184738 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/55/ (contentType="", len=0)
+I1118 21:29:33.184771 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/25/ (contentType="", len=0)
+I1118 21:29:33.184738 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/45/ (contentType="", len=0)
+I1118 21:29:33.184803 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/85/ (contentType="", len=0)
+I1118 21:29:33.184833 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/06/ (contentType="", len=0)
+I1118 21:29:33.184956 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/88/ (contentType="", len=0)
+I1118 21:29:33.185083 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/a6/ (contentType="", len=0)
+I1118 21:29:33.185228 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/26/ (contentType="", len=0)
+I1118 21:29:33.185258 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/96/ (contentType="", len=0)
+I1118 21:29:33.185259 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/99/ (contentType="", len=0)
+I1118 21:29:33.185284 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/65/ (contentType="", len=0)
+I1118 21:29:33.185287 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/c5/ (contentType="", len=0)
+I1118 21:29:33.185413 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/56/ (contentType="", len=0)
+I1118 21:29:33.185416 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/46/ (contentType="", len=0)
+I1118 21:29:33.185441 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/86/ (contentType="", len=0)
+I1118 21:29:33.185534 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/07/ (contentType="", len=0)
+I1118 21:29:33.185583 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/89/ (contentType="", len=0)
+I1118 21:29:33.185750 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/a7/ (contentType="", len=0)
+I1118 21:29:33.185788 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/66/ (contentType="", len=0)
+I1118 21:29:33.185829 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/27/ (contentType="", len=0)
+I1118 21:29:33.185928 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/9a/ (contentType="", len=0)
+I1118 21:29:33.185977 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/57/ (contentType="", len=0)
+I1118 21:29:33.186004 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/df/ (contentType="", len=0)
+I1118 21:29:33.186013 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/c6/ (contentType="", len=0)
+I1118 21:29:33.186073 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/cf/ (contentType="", len=0)
+I1118 21:29:33.186177 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/2f/ (contentType="", len=0)
+I1118 21:29:33.186262 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/08/ (contentType="", len=0)
+I1118 21:29:33.186335 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/8a/ (contentType="", len=0)
+I1118 21:29:33.186374 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/a8/ (contentType="", len=0)
+I1118 21:29:33.186407 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/67/ (contentType="", len=0)
+I1118 21:29:33.186513 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/28/ (contentType="", len=0)
+I1118 21:29:33.186608 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/e0/ (contentType="", len=0)
+I1118 21:29:33.186631 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/9b/ (contentType="", len=0)
+I1118 21:29:33.186686 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/58/ (contentType="", len=0)
+I1118 21:29:33.186736 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/d0/ (contentType="", len=0)
+I1118 21:29:33.186855 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/30/ (contentType="", len=0)
+I1118 21:29:33.186855 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/09/ (contentType="", len=0)
+I1118 21:29:33.186896 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/a9/ (contentType="", len=0)
+I1118 21:29:33.187030 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/68/ (contentType="", len=0)
+I1118 21:29:33.187048 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/8b/ (contentType="", len=0)
+I1118 21:29:33.187095 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/c7/ (contentType="", len=0)
+I1118 21:29:33.187161 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/e1/ (contentType="", len=0)
+I1118 21:29:33.187181 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/9c/ (contentType="", len=0)
+I1118 21:29:33.187195 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/29/ (contentType="", len=0)
+I1118 21:29:33.187307 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/59/ (contentType="", len=0)
+I1118 21:29:33.187531 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/aa/ (contentType="", len=0)
+I1118 21:29:33.187533 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/8c/ (contentType="", len=0)
+I1118 21:29:33.187565 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/31/ (contentType="", len=0)
+I1118 21:29:33.187566 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/d1/ (contentType="", len=0)
+I1118 21:29:33.187611 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/0a/ (contentType="", len=0)
+I1118 21:29:33.187664 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/c8/ (contentType="", len=0)
+I1118 21:29:33.187684 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/69/ (contentType="", len=0)
+I1118 21:29:33.187724 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/2a/ (contentType="", len=0)
+I1118 21:29:33.187770 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/9d/ (contentType="", len=0)
+I1118 21:29:33.187799 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/e2/ (contentType="", len=0)
+I1118 21:29:33.187889 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/5a/ (contentType="", len=0)
+I1118 21:29:33.188030 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/ab/ (contentType="", len=0)
+I1118 21:29:33.188032 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/8d/ (contentType="", len=0)
+I1118 21:29:33.188158 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/32/ (contentType="", len=0)
+I1118 21:29:33.188163 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/d2/ (contentType="", len=0)
+I1118 21:29:33.188322 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/0b/ (contentType="", len=0)
+I1118 21:29:33.188372 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/2b/ (contentType="", len=0)
+I1118 21:29:33.188394 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/e3/ (contentType="", len=0)
+I1118 21:29:33.188402 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/9e/ (contentType="", len=0)
+I1118 21:29:33.188442 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/5b/ (contentType="", len=0)
+I1118 21:29:33.188452 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/c9/ (contentType="", len=0)
+I1118 21:29:33.188458 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/6a/ (contentType="", len=0)
+I1118 21:29:33.188532 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/ac/ (contentType="", len=0)
+I1118 21:29:33.188647 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/d3/ (contentType="", len=0)
+I1118 21:29:33.188767 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/8e/ (contentType="", len=0)
+I1118 21:29:33.188857 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/33/ (contentType="", len=0)
+I1118 21:29:33.188866 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/2c/ (contentType="", len=0)
+I1118 21:29:33.188899 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/0c/ (contentType="", len=0)
+I1118 21:29:33.188943 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/ef/ (contentType="", len=0)
+I1118 21:29:33.189046 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/e4/ (contentType="", len=0)
+I1118 21:29:33.189052 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/5c/ (contentType="", len=0)
+I1118 21:29:33.189081 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/ad/ (contentType="", len=0)
+I1118 21:29:33.189166 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/d4/ (contentType="", len=0)
+I1118 21:29:33.189175 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/ca/ (contentType="", len=0)
+I1118 21:29:33.189188 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/6b/ (contentType="", len=0)
+I1118 21:29:33.189361 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/af/ (contentType="", len=0)
+I1118 21:29:33.189500 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/2d/ (contentType="", len=0)
+I1118 21:29:33.189502 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/34/ (contentType="", len=0)
+I1118 21:29:33.189585 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/f0/ (contentType="", len=0)
+I1118 21:29:33.189588 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/5d/ (contentType="", len=0)
+I1118 21:29:33.189611 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/0d/ (contentType="", len=0)
+I1118 21:29:33.189813 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/ae/ (contentType="", len=0)
+I1118 21:29:33.189843 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/d5/ (contentType="", len=0)
+I1118 21:29:33.189865 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/6c/ (contentType="", len=0)
+I1118 21:29:33.189896 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/e5/ (contentType="", len=0)
+I1118 21:29:33.189950 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/cb/ (contentType="", len=0)
+I1118 21:29:33.190046 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/b0/ (contentType="", len=0)
+I1118 21:29:33.190146 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/f1/ (contentType="", len=0)
+I1118 21:29:33.190282 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/5e/ (contentType="", len=0)
+I1118 21:29:33.190299 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/0e/ (contentType="", len=0)
+I1118 21:29:33.190368 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/2e/ (contentType="", len=0)
+I1118 21:29:33.190368 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/35/ (contentType="", len=0)
+I1118 21:29:33.190371 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/d6/ (contentType="", len=0)
+I1118 21:29:33.190381 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/6f/ (contentType="", len=0)
+I1118 21:29:33.190481 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/cc/ (contentType="", len=0)
+I1118 21:29:33.190587 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/6d/ (contentType="", len=0)
+I1118 21:29:33.190628 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/e6/ (contentType="", len=0)
+I1118 21:29:33.190645 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/f2/ (contentType="", len=0)
+I1118 21:29:33.190688 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/b1/ (contentType="", len=0)
+I1118 21:29:33.190873 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/0f/ (contentType="", len=0)
+I1118 21:29:33.190879 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/e7/ (contentType="", len=0)
+I1118 21:29:33.191004 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/77/ (contentType="", len=0)
+I1118 21:29:33.191009 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/70/ (contentType="", len=0)
+I1118 21:29:33.191011 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/36/ (contentType="", len=0)
+I1118 21:29:33.191079 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/d7/ (contentType="", len=0)
+I1118 21:29:33.191105 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/cd/ (contentType="", len=0)
+I1118 21:29:33.191172 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/6e/ (contentType="", len=0)
+I1118 21:29:33.191291 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/b2/ (contentType="", len=0)
+I1118 21:29:33.191311 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/db/ (contentType="", len=0)
+I1118 21:29:33.191330 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/f3/ (contentType="", len=0)
+I1118 21:29:33.191479 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/e8/ (contentType="", len=0)
+I1118 21:29:33.191621 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/78/ (contentType="", len=0)
+I1118 21:29:33.191638 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/d8/ (contentType="", len=0)
+I1118 21:29:33.191680 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/10/ (contentType="", len=0)
+I1118 21:29:33.191759 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/71/ (contentType="", len=0)
+I1118 21:29:33.191771 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/ce/ (contentType="", len=0)
+I1118 21:29:33.191838 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/37/ (contentType="", len=0)
+I1118 21:29:33.191851 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/f7/ (contentType="", len=0)
+I1118 21:29:33.191857 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/dc/ (contentType="", len=0)
+I1118 21:29:33.191880 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/b3/ (contentType="", len=0)
+I1118 21:29:33.191909 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/f4/ (contentType="", len=0)
+I1118 21:29:33.192021 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/e9/ (contentType="", len=0)
+I1118 21:29:33.192118 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/79/ (contentType="", len=0)
+I1118 21:29:33.192314 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/72/ (contentType="", len=0)
+I1118 21:29:33.192330 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/d9/ (contentType="", len=0)
+I1118 21:29:33.192347 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/11/ (contentType="", len=0)
+I1118 21:29:33.192389 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/f8/ (contentType="", len=0)
+I1118 21:29:33.192398 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/7b/ (contentType="", len=0)
+I1118 21:29:33.192468 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/f5/ (contentType="", len=0)
+I1118 21:29:33.192495 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/38/ (contentType="", len=0)
+I1118 21:29:33.192511 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/ea/ (contentType="", len=0)
+I1118 21:29:33.192511 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/b4/ (contentType="", len=0)
+I1118 21:29:33.192533 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/dd/ (contentType="", len=0)
+I1118 21:29:33.192728 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/7a/ (contentType="", len=0)
+I1118 21:29:33.192839 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/73/ (contentType="", len=0)
+I1118 21:29:33.192997 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/12/ (contentType="", len=0)
+I1118 21:29:33.192997 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/f9/ (contentType="", len=0)
+I1118 21:29:33.193000 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/da/ (contentType="", len=0)
+I1118 21:29:33.193022 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/f6/ (contentType="", len=0)
+I1118 21:29:33.193052 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/7c/ (contentType="", len=0)
+I1118 21:29:33.193131 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/eb/ (contentType="", len=0)
+I1118 21:29:33.193178 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/de/ (contentType="", len=0)
+I1118 21:29:33.193199 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/b5/ (contentType="", len=0)
+I1118 21:29:33.193426 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/ed/ (contentType="", len=0)
+I1118 21:29:33.193455 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/74/ (contentType="", len=0)
+I1118 21:29:33.193505 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/39/ (contentType="", len=0)
+I1118 21:29:33.193697 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/b6/ (contentType="", len=0)
+I1118 21:29:33.193702 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/13/ (contentType="", len=0)
+I1118 21:29:33.193708 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/fa/ (contentType="", len=0)
+I1118 21:29:33.193711 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/b7/ (contentType="", len=0)
+I1118 21:29:33.193734 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/7d/ (contentType="", len=0)
+I1118 21:29:33.193797 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/75/ (contentType="", len=0)
+I1118 21:29:33.193809 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/ec/ (contentType="", len=0)
+I1118 21:29:33.193831 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/76/ (contentType="", len=0)
+I1118 21:29:33.193919 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/ee/ (contentType="", len=0)
+I1118 21:29:33.194078 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/7e/ (contentType="", len=0)
+I1118 21:29:33.194083 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/3a/ (contentType="", len=0)
+I1118 21:29:33.194299 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/bb/ (contentType="", len=0)
+I1118 21:29:33.194407 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/fb/ (contentType="", len=0)
+I1118 21:29:33.194463 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/bd/ (contentType="", len=0)
+I1118 21:29:33.194485 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/bc/ (contentType="", len=0)
+I1118 21:29:33.194543 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/b9/ (contentType="", len=0)
+I1118 21:29:33.194550 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/fd/ (contentType="", len=0)
+I1118 21:29:33.194558 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/b8/ (contentType="", len=0)
+I1118 21:29:33.194575 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/ba/ (contentType="", len=0)
+I1118 21:29:33.194577 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/14/ (contentType="", len=0)
+I1118 21:29:33.194713 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/fc/ (contentType="", len=0)
+I1118 21:29:33.194739 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/fe/ (contentType="", len=0)
+I1118 21:29:33.194799 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/3b/ (contentType="", len=0)
+I1118 21:29:33.194908 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/3d/ (contentType="", len=0)
+I1118 21:29:33.195037 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/be/ (contentType="", len=0)
+I1118 21:29:33.195074 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/3c/ (contentType="", len=0)
+I1118 21:29:33.195128 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/3e/ (contentType="", len=0)
+I1118 21:29:33.195375 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/15/ (contentType="", len=0)
+I1118 21:29:33.195821 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/16/ (contentType="", len=0)
+I1118 21:29:33.196160 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/17/ (contentType="", len=0)
+I1118 21:29:33.196519 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/18/ (contentType="", len=0)
+I1118 21:29:33.196830 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/19/ (contentType="", len=0)
+I1118 21:29:33.197172 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/1a/ (contentType="", len=0)
+I1118 21:29:33.197513 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/1b/ (contentType="", len=0)
+I1118 21:29:33.197854 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/1c/ (contentType="", len=0)
+I1118 21:29:33.198201 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/1d/ (contentType="", len=0)
+I1118 21:29:33.198556 s3api_object_handlers_put.go:257 PutObjectHandler: explicit directory marker castellan/t2/data/1e/ (contentType="", len=0)
+E1118 21:30:00.232599 common.go:364 ProcessRangeRequest: ReadNeedleData write: write tcp 127.0.0.1:18080->127.0.0.1:52561: write: no buffer space available
+E1118 21:30:00.241395 s3api_object_handlers.go:1453 streamFromVolumeServers: streamFn failed after writing 3104040 bytes: write tcp 127.0.0.1:18333->127.0.0.1:52550: write: no buffer space available
+E1118 21:30:00.241423 s3api_object_handlers.go:1453 streamFromVolumeServers: streamFn failed after writing 262144 bytes: write tcp 127.0.0.1:18333->127.0.0.1:52546: write: no buffer space available
+E1118 21:30:00.241495 s3api_object_handlers.go:1150 GetObjectHandler: failed to stream castellan/t1/data/42/42a4fa74fb3c5e79443a94c404f70fc377f49165acbc524951fb358ed2160268 from volume servers: write tcp 127.0.0.1:18333->127.0.0.1:52546: write: no buffer space available
+E1118 21:30:00.241397 s3api_object_handlers.go:1453 streamFromVolumeServers: streamFn failed after writing 6815744 bytes: write tcp 127.0.0.1:18333->127.0.0.1:52543: write: no buffer space available
+E1118 21:30:00.241559 s3api_object_handlers.go:1150 GetObjectHandler: failed to stream castellan/t1/data/67/67f2c06a9b3043e8bbe15075b4c16d7e6ca1327a28870ed559a046d2db1e209d from volume servers: write tcp 127.0.0.1:18333->127.0.0.1:52543: write: no buffer space available
+E1118 21:30:00.241441 s3api_object_handlers.go:1150 GetObjectHandler: failed to stream castellan/t1/data/f0/f0071600630a04065dbc2d91e88b08d2591bf29cc94c60dd46274a65c1d4c6c0 from volume servers: write tcp 127.0.0.1:18333->127.0.0.1:52550: write: no buffer space available
+E1118 21:30:00.234731 common.go:364 ProcessRangeRequest: ReadNeedleData write: write tcp 127.0.0.1:18080->127.0.0.1:52539: write: no buffer space available
+I1118 21:30:00.242520 http_global_client_util.go:766 read http://127.0.0.1:18080/7,6ebaf74a96 failed, err: unexpected EOF
+I1118 21:30:00.243162 http_global_client_util.go:766 read http://127.0.0.1:18080/3,76e0f25079 failed, err: unexpected EOF
+I1118 21:30:00.243995 http_global_client_util.go:766 read http://127.0.0.1:18080/1,19154517c0 failed, err: unexpected EOF
+I1118 21:30:00.244768 http_global_client_util.go:766 read http://127.0.0.1:18080/3,4692028a67 failed, err: unexpected EOF
+E1118 21:30:00.234756 common.go:364 ProcessRangeRequest: ReadNeedleData write: write tcp 127.0.0.1:18080->127.0.0.1:52579: write: no buffer space available
+I1118 21:30:00.249548 http_global_client_util.go:775 retry reading in 1s
+I1118 21:30:00.254243 http_global_client_util.go:775 retry reading in 1s
+E1118 21:30:00.234702 common.go:364 ProcessRangeRequest: ReadNeedleData write: write tcp 127.0.0.1:18080->127.0.0.1:52567: write: no buffer space available
+I1118 21:30:00.254368 http_global_client_util.go:775 retry reading in 1s
+I1118 21:30:00.255155 http_global_client_util.go:775 retry reading in 1s
+I1118 21:30:02.316921 lock_ring_manager.go:158 LockRing: broadcasting ring update for group "" version 1795012202316912000: [127.0.0.1:18888.28888]
+I1118 21:30:02.317161 masterclient.go:480 LockRing: s3@127.0.0.1:28333 received ring update v1795012202316912000: [127.0.0.1:18888.28888]
+I1118 21:30:02.317163 masterclient.go:480 LockRing: filer@127.0.0.1:18888 received ring update v1795012202316912000: [127.0.0.1:18888.28888]
+I1118 21:30:02.317179 filer.go:295 LockRing: applying master ring update v1795012202316912000: [127.0.0.1:18888]
+I1118 21:30:04.186577 lock_client.go:291 Lock owner changed from  to 127.0.0.1:18888-s3-metrics
+I1118 21:30:23.171258 master_grpc_server_volume.go:168 volume grow &{Option:{"replication":{},"ttl":{"Count":0,"Unit":0},"version":3} Count:0 Force:false Reason:grpc assign}
+I1118 21:30:23.183490 store.go:431 In dir /Users/rpw/castellan-storage-spike/sw (disk ID 0) adds volume:8 collection: replicaPlacement:000 ttl:
+I1118 21:30:23.190346 store.go:436 add volume 8 on disk ID 0
+I1118 21:30:23.190372 volume_grpc_client_to_master.go:437 volume server 127.0.0.1:18080 adds volume 8
+I1118 21:30:23.190391 volume_growth.go:395 Created Volume 8 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:30:23.190411 volume_growth.go:408 Registered Volume 8 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:30:23.203344 store.go:431 In dir /Users/rpw/castellan-storage-spike/sw (disk ID 0) adds volume:9 collection: replicaPlacement:000 ttl:
+I1118 21:30:23.210359 store.go:436 add volume 9 on disk ID 0
+I1118 21:30:23.210379 volume_grpc_client_to_master.go:437 volume server 127.0.0.1:18080 adds volume 9
+I1118 21:30:23.210395 volume_growth.go:395 Created Volume 9 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:30:23.210413 volume_growth.go:408 Registered Volume 9 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:30:23.224340 store.go:431 In dir /Users/rpw/castellan-storage-spike/sw (disk ID 0) adds volume:10 collection: replicaPlacement:000 ttl:
+I1118 21:30:23.230411 store.go:436 add volume 10 on disk ID 0
+I1118 21:30:23.230435 volume_grpc_client_to_master.go:437 volume server 127.0.0.1:18080 adds volume 10
+I1118 21:30:23.230455 volume_growth.go:395 Created Volume 10 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:30:23.230467 volume_growth.go:408 Registered Volume 10 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:30:23.243019 store.go:431 In dir /Users/rpw/castellan-storage-spike/sw (disk ID 0) adds volume:11 collection: replicaPlacement:000 ttl:
+I1118 21:30:23.250434 store.go:436 add volume 11 on disk ID 0
+I1118 21:30:23.250455 volume_grpc_client_to_master.go:437 volume server 127.0.0.1:18080 adds volume 11
+I1118 21:30:23.250467 volume_growth.go:395 Created Volume 11 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:30:23.250480 volume_growth.go:408 Registered Volume 11 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:30:23.266375 store.go:431 In dir /Users/rpw/castellan-storage-spike/sw (disk ID 0) adds volume:12 collection: replicaPlacement:000 ttl:
+I1118 21:30:23.273400 store.go:436 add volume 12 on disk ID 0
+I1118 21:30:23.273420 volume_grpc_client_to_master.go:437 volume server 127.0.0.1:18080 adds volume 12
+I1118 21:30:23.273437 volume_growth.go:395 Created Volume 12 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:30:23.273451 volume_growth.go:408 Registered Volume 12 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:30:23.287371 store.go:431 In dir /Users/rpw/castellan-storage-spike/sw (disk ID 0) adds volume:13 collection: replicaPlacement:000 ttl:
+I1118 21:30:23.294329 store.go:436 add volume 13 on disk ID 0
+I1118 21:30:23.294353 volume_grpc_client_to_master.go:437 volume server 127.0.0.1:18080 adds volume 13
+I1118 21:30:23.294373 volume_growth.go:395 Created Volume 13 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:30:23.294386 volume_growth.go:408 Registered Volume 13 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:30:23.307372 store.go:431 In dir /Users/rpw/castellan-storage-spike/sw (disk ID 0) adds volume:14 collection: replicaPlacement:000 ttl:
+I1118 21:30:23.314331 store.go:436 add volume 14 on disk ID 0
+I1118 21:30:23.314355 volume_grpc_client_to_master.go:437 volume server 127.0.0.1:18080 adds volume 14
+I1118 21:30:23.314371 volume_growth.go:395 Created Volume 14 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:30:23.314385 volume_growth.go:408 Registered Volume 14 on topo:DefaultDataCenter:DefaultRack:127.0.0.1:18080
+I1118 21:30:23.615602 s3api_object_handlers_delete.go:227 DeleteObjectHandler castellan t1/index/d60b15c842f56b49aac06583cd759fc2cc4809ec179221d474c6055403f9b25a
+I1118 21:30:23.615632 s3api_object_handlers_delete.go:227 DeleteObjectHandler castellan t1/index/a52aaed5e58a218778d32057f41fbf1fd5ac34d1c5ef5afe2cd99bcdd02ceb00
+I1118 21:30:23.615645 s3api_object_handlers_delete.go:227 DeleteObjectHandler castellan t1/index/7659b5198fc747c31abf71164ef69a9d1492bd56b72d94c090dbd967317793a5
+I1118 21:30:32.318964 lock_ring_manager.go:158 LockRing: broadcasting ring update for group "" version 1795012232318954000: [127.0.0.1:18888.28888]
+I1118 21:30:32.319053 masterclient.go:480 LockRing: s3@127.0.0.1:28333 received ring update v1795012232318954000: [127.0.0.1:18888.28888]
+I1118 21:30:32.319053 masterclient.go:480 LockRing: filer@127.0.0.1:18888 received ring update v1795012232318954000: [127.0.0.1:18888.28888]
+I1118 21:30:32.319079 filer.go:295 LockRing: applying master ring update v1795012232318954000: [127.0.0.1:18888]
+I1118 21:31:02.319237 lock_ring_manager.go:158 LockRing: broadcasting ring update for group "" version 1795012262319224000: [127.0.0.1:18888.28888]
+I1118 21:31:02.320079 masterclient.go:480 LockRing: filer@127.0.0.1:18888 received ring update v1795012262319224000: [127.0.0.1:18888.28888]
+I1118 21:31:02.320097 filer.go:295 LockRing: applying master ring update v1795012262319224000: [127.0.0.1:18888]
+I1118 21:31:02.320085 masterclient.go:480 LockRing: s3@127.0.0.1:28333 received ring update v1795012262319224000: [127.0.0.1:18888.28888]
+I1118 21:31:21.008216 s3api_object_handlers_delete.go:227 DeleteObjectHandler castellan t1/snapshots/b850e253dfcbc5415c6486f51dcdf9c3ab4159e6c82a2480aedbcea287a19d73
+I1118 21:31:21.481280 s3api_object_handlers_delete.go:227 DeleteObjectHandler castellan t1/index/29da100b7cc07c7a031b3e43fcaeb4e8cc803930be6265c246ea1dedd74b5987
+I1118 21:31:21.481371 s3api_object_handlers_delete.go:227 DeleteObjectHandler castellan t1/index/692b832565eb50c342cb39fcd54a565a448f69b779473398d8c91f45c2594b36
+I1118 21:31:23.067943 s3api_object_handlers_delete.go:227 DeleteObjectHandler castellan t1/index/cdfa5974572aaae77154f74d43e430145d0796f018e12ebec999a4e4c8505b27
+I1118 21:31:23.068286 s3api_object_handlers_delete.go:227 DeleteObjectHandler castellan t1/data/b4/b47d1f3dff9e6529eeee42c7da58a98b72d424240edc10bb37d6de4a514c8bbb
+I1118 21:31:23.068301 s3api_object_handlers_delete.go:227 DeleteObjectHandler castellan t1/data/b7/b76b6692f1d7f76f4799162d34357018dd601355dfb97d66e010ee65bfdaf628
+I1118 21:31:23.068306 s3api_object_handlers_delete.go:227 DeleteObjectHandler castellan t1/data/ab/ab7138ec8550c8feada8b10ef4fcb3f317a3e6629b0009d41c0309befde0b6cb
+I1118 21:31:23.068307 s3api_object_handlers_delete.go:227 DeleteObjectHandler castellan t1/data/d1/d18bc143fd9d5cbed133720555fcd5f96a1b59e1dfa074bfb209ec7f47dc5720
+I1118 21:31:23.069067 s3api_object_handlers_delete.go:227 DeleteObjectHandler castellan t1/data/d6/d63c805afd95374151f05a26aa3c2cef6b5b1e1a1bfe3458b9dc73b8337ea0e2
+I1118 21:31:32.319520 lock_ring_manager.go:158 LockRing: broadcasting ring update for group "" version 1795012292319499000: [127.0.0.1:18888.28888]
+I1118 21:31:32.320067 masterclient.go:480 LockRing: s3@127.0.0.1:28333 received ring update v1795012292319499000: [127.0.0.1:18888.28888]
+I1118 21:31:32.320067 masterclient.go:480 LockRing: filer@127.0.0.1:18888 received ring update v1795012292319499000: [127.0.0.1:18888.28888]
+I1118 21:31:32.320098 filer.go:295 LockRing: applying master ring update v1795012292319499000: [127.0.0.1:18888]
+I1118 21:31:50.158087 master_grpc_server.go:729 + client .adminShell@2496aa9d-15a6-48c3-9905-2f2ed1455e82
+I1118 21:31:50.171991 volume_layout.go:1149 Volume 7 becomes unwritable
+I1118 21:31:50.172014 topology_vacuum.go:110 0 Start vacuuming 7 on 127.0.0.1:18080
+I1118 21:31:50.254165 needle_map_memory.go:122 loading idx from offset 0 for file: /Users/rpw/castellan-storage-spike/sw/castellan_7.cpx
+I1118 21:31:50.258329 topology_vacuum.go:138 Complete vacuuming 7 on 127.0.0.1:18080
+I1118 21:31:50.258349 topology_vacuum.go:162 Start Committing vacuum 7 on 127.0.0.1:18080
+I1118 21:31:50.258434 volume_vacuum.go:184 Committing volume 7 vacuuming...
+I1118 21:31:50.275542 topology_vacuum.go:184 Complete Committing vacuum 7 on 127.0.0.1:18080
+I1118 21:31:50.275628 volume_layout.go:1149 Volume 2 becomes unwritable
+I1118 21:31:50.275636 topology_vacuum.go:110 0 Start vacuuming 2 on 127.0.0.1:18080
+I1118 21:31:50.336158 topology_vacuum.go:129 0 vacuum 2 on 127.0.0.1:18080 processed 134227936 bytes, loadAvg 0.00%
+I1118 21:31:50.369468 needle_map_memory.go:122 loading idx from offset 0 for file: /Users/rpw/castellan-storage-spike/sw/castellan_2.cpx
+I1118 21:31:50.372214 topology_vacuum.go:138 Complete vacuuming 2 on 127.0.0.1:18080
+I1118 21:31:50.372226 topology_vacuum.go:162 Start Committing vacuum 2 on 127.0.0.1:18080
+I1118 21:31:50.372310 volume_vacuum.go:184 Committing volume 2 vacuuming...
+I1118 21:31:50.392945 topology_vacuum.go:184 Complete Committing vacuum 2 on 127.0.0.1:18080
+I1118 21:31:50.393070 volume_layout.go:1149 Volume 3 becomes unwritable
+I1118 21:31:50.393080 topology_vacuum.go:110 0 Start vacuuming 3 on 127.0.0.1:18080
+I1118 21:31:50.441866 topology_vacuum.go:129 0 vacuum 3 on 127.0.0.1:18080 processed 134583344 bytes, loadAvg 0.00%
+I1118 21:31:50.481735 needle_map_memory.go:122 loading idx from offset 0 for file: /Users/rpw/castellan-storage-spike/sw/castellan_3.cpx
+I1118 21:31:50.485256 topology_vacuum.go:138 Complete vacuuming 3 on 127.0.0.1:18080
+I1118 21:31:50.485496 topology_vacuum.go:162 Start Committing vacuum 3 on 127.0.0.1:18080
+I1118 21:31:50.485566 volume_vacuum.go:184 Committing volume 3 vacuuming...
+I1118 21:31:50.507331 topology_vacuum.go:184 Complete Committing vacuum 3 on 127.0.0.1:18080
+I1118 21:31:50.507423 volume_layout.go:1149 Volume 4 becomes unwritable
+I1118 21:31:50.507438 topology_vacuum.go:110 0 Start vacuuming 4 on 127.0.0.1:18080
+I1118 21:31:50.575118 needle_map_memory.go:122 loading idx from offset 0 for file: /Users/rpw/castellan-storage-spike/sw/castellan_4.cpx
+I1118 21:31:50.578353 topology_vacuum.go:138 Complete vacuuming 4 on 127.0.0.1:18080
+I1118 21:31:50.578365 topology_vacuum.go:162 Start Committing vacuum 4 on 127.0.0.1:18080
+I1118 21:31:50.578444 volume_vacuum.go:184 Committing volume 4 vacuuming...
+I1118 21:31:50.595439 topology_vacuum.go:184 Complete Committing vacuum 4 on 127.0.0.1:18080
+I1118 21:31:50.595525 volume_layout.go:1149 Volume 6 becomes unwritable
+I1118 21:31:50.595536 topology_vacuum.go:110 0 Start vacuuming 6 on 127.0.0.1:18080
+I1118 21:31:50.638174 topology_vacuum.go:129 0 vacuum 6 on 127.0.0.1:18080 processed 137775096 bytes, loadAvg 0.00%
+I1118 21:31:50.669069 needle_map_memory.go:122 loading idx from offset 0 for file: /Users/rpw/castellan-storage-spike/sw/castellan_6.cpx
+I1118 21:31:50.672408 topology_vacuum.go:138 Complete vacuuming 6 on 127.0.0.1:18080
+I1118 21:31:50.672423 topology_vacuum.go:162 Start Committing vacuum 6 on 127.0.0.1:18080
+I1118 21:31:50.672501 volume_vacuum.go:184 Committing volume 6 vacuuming...
+I1118 21:31:50.690398 topology_vacuum.go:184 Complete Committing vacuum 6 on 127.0.0.1:18080
+I1118 21:31:50.690488 volume_layout.go:1149 Volume 5 becomes unwritable
+I1118 21:31:50.690500 topology_vacuum.go:110 0 Start vacuuming 5 on 127.0.0.1:18080
+I1118 21:31:50.749215 needle_map_memory.go:122 loading idx from offset 0 for file: /Users/rpw/castellan-storage-spike/sw/castellan_5.cpx
+I1118 21:31:50.751282 topology_vacuum.go:138 Complete vacuuming 5 on 127.0.0.1:18080
+I1118 21:31:50.751297 topology_vacuum.go:162 Start Committing vacuum 5 on 127.0.0.1:18080
+I1118 21:31:50.751371 volume_vacuum.go:184 Committing volume 5 vacuuming...
+I1118 21:31:50.765183 topology_vacuum.go:184 Complete Committing vacuum 5 on 127.0.0.1:18080
+I1118 21:31:50.767861 master_grpc_server.go:744 - client .adminShell@2496aa9d-15a6-48c3-9905-2f2ed1455e82
+I1118 21:31:53.947696 shutdown.go:15 Gracefully stopping gRPC server
+I1118 21:31:53.948347 shutdown.go:23 gRPC server stopped gracefully
+I1118 21:31:53.948367 volume.go:515 volume server has been killed
+I1118 21:31:53.948377 volume_server.go:202 Stopping volume server...
+I1118 21:31:53.948479 data_node.go:159 Deleting volume id: 9
+I1118 21:31:53.948866 data_node.go:159 Deleting volume id: 10
+I1118 21:31:53.948872 data_node.go:159 Deleting volume id: 12
+I1118 21:31:53.948876 data_node.go:159 Deleting volume id: 3
+I1118 21:31:53.948879 data_node.go:159 Deleting volume id: 4
+I1118 21:31:53.948883 data_node.go:159 Deleting volume id: 7
+I1118 21:31:53.948885 data_node.go:159 Deleting volume id: 11
+I1118 21:31:53.948888 data_node.go:159 Deleting volume id: 13
+I1118 21:31:53.948891 data_node.go:159 Deleting volume id: 14
+I1118 21:31:53.948894 data_node.go:159 Deleting volume id: 1
+I1118 21:31:53.948896 data_node.go:159 Deleting volume id: 2
+I1118 21:31:53.948899 data_node.go:159 Deleting volume id: 5
+I1118 21:31:53.948902 data_node.go:159 Deleting volume id: 6
+I1118 21:31:53.948904 data_node.go:159 Deleting volume id: 8
+I1118 21:31:53.948909 topology.go:1124 removing volume info: Id:9, Size:8, ReplicaPlacement:000, Collection:, Version:3, Ttl:, FileCount:0, DeleteCount:0, DeletedByteCount:0, ReadOnly:false, ModifiedAtSecond:1795012223 from 127.0.0.1:18080
+I1118 21:31:53.948926 volume_layout.go:1149 Volume 9 becomes unwritable
+I1118 21:31:53.948930 volume_layout.go:477 volume 9 does not have enough copies
+I1118 21:31:53.948934 topology.go:1124 removing volume info: Id:10, Size:8, ReplicaPlacement:000, Collection:, Version:3, Ttl:, FileCount:0, DeleteCount:0, DeletedByteCount:0, ReadOnly:false, ModifiedAtSecond:1795012223 from 127.0.0.1:18080
+I1118 21:31:53.948939 volume_layout.go:1149 Volume 10 becomes unwritable
+I1118 21:31:53.948943 volume_layout.go:477 volume 10 does not have enough copies
+I1118 21:31:53.948946 topology.go:1124 removing volume info: Id:12, Size:34112, ReplicaPlacement:000, Collection:, Version:3, Ttl:, FileCount:1, DeleteCount:0, DeletedByteCount:0, ReadOnly:false, ModifiedAtSecond:1795012223 from 127.0.0.1:18080
+I1118 21:31:53.948950 volume_layout.go:1149 Volume 12 becomes unwritable
+I1118 21:31:53.948954 volume_layout.go:477 volume 12 does not have enough copies
+I1118 21:31:53.948957 topology.go:1124 removing volume info: Id:3, Size:176256744, ReplicaPlacement:000, Collection:castellan, Version:3, Ttl:, FileCount:52, DeleteCount:7, DeletedByteCount:16847330, ReadOnly:false, ModifiedAtSecond:1795012283 from 127.0.0.1:18080
+I1118 21:31:53.948961 volume_layout.go:1149 Volume 3 becomes unwritable
+I1118 21:31:53.948965 volume_layout.go:477 volume 3 does not have enough copies
+I1118 21:31:53.948976 topology.go:1124 removing volume info: Id:4, Size:121726120, ReplicaPlacement:000, Collection:castellan, Version:3, Ttl:, FileCount:35, DeleteCount:4, DeletedByteCount:8467637, ReadOnly:false, ModifiedAtSecond:1795012283 from 127.0.0.1:18080
+I1118 21:31:53.948981 volume_layout.go:1149 Volume 4 becomes unwritable
+I1118 21:31:53.948984 volume_layout.go:477 volume 4 does not have enough copies
+I1118 21:31:53.948987 topology.go:1124 removing volume info: Id:7, Size:126230752, ReplicaPlacement:000, Collection:castellan, Version:3, Ttl:, FileCount:37, DeleteCount:6, DeletedByteCount:16828135, ReadOnly:false, ModifiedAtSecond:1795012283 from 127.0.0.1:18080
+I1118 21:31:53.948990 volume_layout.go:1149 Volume 7 becomes unwritable
+I1118 21:31:53.948994 volume_layout.go:477 volume 7 does not have enough copies
+I1118 21:31:53.948997 topology.go:1124 removing volume info: Id:11, Size:8, ReplicaPlacement:000, Collection:, Version:3, Ttl:, FileCount:0, DeleteCount:0, DeletedByteCount:0, ReadOnly:false, ModifiedAtSecond:1795012223 from 127.0.0.1:18080
+I1118 21:31:53.949002 volume_layout.go:1149 Volume 11 becomes unwritable
+I1118 21:31:53.949006 volume_layout.go:477 volume 11 does not have enough copies
+I1118 21:31:53.949008 topology.go:1124 removing volume info: Id:13, Size:8, ReplicaPlacement:000, Collection:, Version:3, Ttl:, FileCount:0, DeleteCount:0, DeletedByteCount:0, ReadOnly:false, ModifiedAtSecond:1795012223 from 127.0.0.1:18080
+I1118 21:31:53.949013 volume_layout.go:1149 Volume 13 becomes unwritable
+I1118 21:31:53.949016 volume_layout.go:477 volume 13 does not have enough copies
+I1118 21:31:53.949019 topology.go:1124 removing volume info: Id:14, Size:12624, ReplicaPlacement:000, Collection:, Version:3, Ttl:, FileCount:1, DeleteCount:0, DeletedByteCount:0, ReadOnly:false, ModifiedAtSecond:1795012283 from 127.0.0.1:18080
+I1118 21:31:53.949023 volume_layout.go:1149 Volume 14 becomes unwritable
+I1118 21:31:53.949026 volume_layout.go:477 volume 14 does not have enough copies
+I1118 21:31:53.949030 topology.go:1124 removing volume info: Id:1, Size:126030440, ReplicaPlacement:000, Collection:castellan, Version:3, Ttl:, FileCount:33, DeleteCount:0, DeletedByteCount:0, ReadOnly:false, ModifiedAtSecond:1795012282 from 127.0.0.1:18080
+I1118 21:31:53.949034 volume_layout.go:1149 Volume 1 becomes unwritable
+I1118 21:31:53.949038 volume_layout.go:477 volume 1 does not have enough copies
+I1118 21:31:53.949042 topology.go:1124 removing volume info: Id:2, Size:163600448, ReplicaPlacement:000, Collection:castellan, Version:3, Ttl:, FileCount:42, DeleteCount:7, DeletedByteCount:20991436, ReadOnly:false, ModifiedAtSecond:1795012283 from 127.0.0.1:18080
+I1118 21:31:53.949046 volume_layout.go:1149 Volume 2 becomes unwritable
+I1118 21:31:53.949051 volume_layout.go:477 volume 2 does not have enough copies
+I1118 21:31:53.949054 topology.go:1124 removing volume info: Id:5, Size:105053352, ReplicaPlacement:000, Collection:castellan, Version:3, Ttl:, FileCount:34, DeleteCount:5, DeletedByteCount:12623045, ReadOnly:false, ModifiedAtSecond:1795012283 from 127.0.0.1:18080
+I1118 21:31:53.949059 volume_layout.go:1149 Volume 5 becomes unwritable
+I1118 21:31:53.949063 volume_layout.go:477 volume 5 does not have enough copies
+I1118 21:31:53.949067 topology.go:1124 removing volume info: Id:6, Size:159046968, ReplicaPlacement:000, Collection:castellan, Version:3, Ttl:, FileCount:50, DeleteCount:8, DeletedByteCount:29364448, ReadOnly:false, ModifiedAtSecond:1795012283 from 127.0.0.1:18080
+I1118 21:31:53.949073 volume_layout.go:1149 Volume 6 becomes unwritable
+I1118 21:31:53.949076 volume_layout.go:477 volume 6 does not have enough copies
+I1118 21:31:53.949080 topology.go:1124 removing volume info: Id:8, Size:8, ReplicaPlacement:000, Collection:, Version:3, Ttl:, FileCount:0, DeleteCount:0, DeletedByteCount:0, ReadOnly:false, ModifiedAtSecond:1795012223 from 127.0.0.1:18080
+I1118 21:31:53.949083 volume_layout.go:1149 Volume 8 becomes unwritable
+I1118 21:31:53.949087 volume_layout.go:477 volume 8 does not have enough copies
+I1118 21:31:53.949113 node.go:560 topo:DefaultDataCenter:DefaultRack removes 127.0.0.1:18080
+I1118 21:31:53.949122 master_grpc_server.go:182 unregister disconnected volume server 127.0.0.1:18080
+I1118 21:31:53.949129 master_grpc_server.go:86 remove volume server 127.0.0.1:18080, online volume server: map[]
+I1118 21:31:53.978159 volume.go:520 stop send heartbeat and wait 10 seconds until shutdown ...
+I1118 21:32:02.321540 lock_ring_manager.go:158 LockRing: broadcasting ring update for group "" version 1795012322321466000: [127.0.0.1:18888.28888]
+I1118 21:32:02.322112 masterclient.go:480 LockRing: s3@127.0.0.1:28333 received ring update v1795012322321466000: [127.0.0.1:18888.28888]
+I1118 21:32:02.322117 masterclient.go:480 LockRing: filer@127.0.0.1:18888 received ring update v1795012322321466000: [127.0.0.1:18888.28888]
+I1118 21:32:02.322346 filer.go:295 LockRing: applying master ring update v1795012322321466000: [127.0.0.1:18888]
+I1118 21:32:03.980950 volume.go:588 graceful stop cluster http server ... 
+I1118 21:32:03.984408 volume.go:593 graceful stop gRPC ...
+I1118 21:32:03.986878 volume_server.go:212 Shutting down volume server...
+I1118 21:32:04.040264 volume_server.go:214 Shut down successfully!
+I1118 21:32:04.041131 master_grpc_server.go:744 - client .filer@127.0.0.1:18888.28888
+I1118 21:32:04.041260 masterclient.go:467 - master@127.0.0.1:19333 noticed .filer 127.0.0.1:18888.28888
+I1118 21:32:04.041263 masterclient.go:467 - s3@127.0.0.1:28333 noticed .filer 127.0.0.1:18888.28888
+I1118 21:32:04.041440 filer_client.go:523 FilerClient: removed 1 filer(s) no longer in group '': [127.0.0.1:18888]
+I1118 21:32:04.041688 master_client.go:27 the cluster has 0 filers
+I1118 21:32:04.042134 shutdown.go:15 Gracefully stopping gRPC server
+I1118 21:32:04.208522 filer_grpc_server_sub_meta.go:1112 disconnect s3@ local subscriber /etc/ clientId:-1206479668
+I1118 21:32:04.208726 filer_grpc_server_sub_meta.go:1753 - local listener s3@ clientId -1206479668 clientEpoch 2
+I1118 21:32:04.208599 filer_grpc_server_sub_meta.go:1112 disconnect filer:127.0.0.1:18888.28888@ local subscriber / clientId:-1536704767
+I1118 21:32:04.208991 filer_grpc_server_sub_meta.go:1753 - local listener filer:127.0.0.1:18888.28888@ clientId -1536704767 clientEpoch 1
+I1118 21:32:04.209287 meta_aggregator.go:702 SubscribeLocalMetadata stream 127.0.0.1:18888: rpc error: code = Unavailable desc = filer is shutting down
+I1118 21:32:04.209380 shutdown.go:23 gRPC server stopped gracefully
+I1118 21:32:04.209476 retry.go:202 retry followIamChanges: err: subscribing filer meta change: rpc error: code = Unavailable desc = filer is shutting down
+I1118 21:32:04.209577 filer_server.go:492 Shutting down filer
+I1118 21:32:04.209803 filer_deletion.go:317 deletion processor shutting down
+I1118 21:32:04.209803 filer_deletion.go:543 retry processor shutting down, 0 items remaining in queue
+I1118 21:32:04.209594 meta_aggregator.go:481 subscribing remote 127.0.0.1:18888 meta change: rpc error: code = Unavailable desc = filer is shutting down
+I1118 21:32:04.209995 meta_aggregator.go:488 stop subscribing peer 127.0.0.1:18888 meta change
+I1118 21:32:04.217159 master_grpc_server.go:744 - client .master@127.0.0.1:19333.29333

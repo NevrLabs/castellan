@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Document | CAST-CONCEPT-001 r0.3 (draft; review rounds 1 and 2 applied, see §11) |
+| Document | CAST-CONCEPT-001 r0.4 (draft; review rounds 1–3 applied, see §11) |
 | Owner | NevrLabs |
 | Intended use | Agree the concept and the spike scope before implementation. Not an implementation spec |
-| Status | Draft. Storage engine evidenced by [spike 2026-11-18](spikes/2026-11-18-storage/RESULTS.md) (strict run v3, all assertions passed, one local sample); everything else is design intent |
+| Status | Draft. Storage engine evidenced by [spike 2026-11-18](spikes/2026-11-18-storage/RESULTS.md) (strict run v4, all assertions passed, one local sample); everything else is design intent |
 
 ## 1. What Castellan is
 
@@ -41,7 +41,7 @@ Stellarc and other clients use Castellan as **one compute provider**, through it
 | **Provider** | A way of running machines: `firecracker`, `proxmox-vm`, `proxmox-lxc`, `tart` |
 | **Node** | One host that runs a node agent and one or more providers |
 | **Park** | Stop a machine, snapshot its disk and drop its local copy. Wake = restore and start |
-| **Pin** | A "do not purge" mark on a disk or snapshot |
+| **Pin** | A "do not purge" mark on a machine, disk or machine generation; it always protects whole machine generations (§5.6) |
 
 ## 3. Architecture
 
@@ -123,6 +123,7 @@ flowchart LR
 - **Stored unit:** one file per disk per generation, `disk.raw`. It is backed up with the stable host field `disk-<disk-id>` and tags `machine=<id> gen=<n>`. The host field keeps rustic's parent detection stable per disk, never tied to a node hostname or path. A machine's disks are always captured, published, retained and restored together as one **machine generation** (§5.5). Retention is decided in the catalog per machine generation and executed as exact-ID `forget`s, never by rustic's own grouping.
 - **Platform bundle** stored once per machine generation, as a small file `platform.json`:
   - the disk descriptor of every member disk (§5.3);
+  - the machine's NIC identities (MAC address per NIC), for every provider;
   - for `tart`, the NVRAM/EFI variable store, hardware model and machine identifier.
 
   Restoring a generation needs nothing from the node that made it.
@@ -130,10 +131,10 @@ flowchart LR
 ### 5.2 Only needed data
 | Mechanism | Effect | Evidence |
 |---|---|---|
-| Full zero chunks dedup to **one** compressed/encrypted zero blob plus references | Unwritten space costs almost nothing | spike v3: 3 GiB disk with 1.19 GiB allocated stored 272 MB packed |
-| Incremental by content | gen2 with 200 MiB of incompressible changes stored 210 MB | spike v3 |
-| Branches share their parent's chunks | A branch with 100 MiB of its own changes stored 105 MB | spike v3 |
-| Sparse restore (`--sparse by-content`) | Restored file allocates only the non-zero data | spike v3 S5: restore without client cache byte-identical, 1.25 GiB allocated of 3 GiB apparent (source 1.19 GiB) |
+| Full zero chunks dedup to **one** compressed/encrypted zero blob plus references | Unwritten space costs almost nothing | spike v4: 3 GiB disk with 1.19 GiB allocated stored 273 MB packed |
+| Incremental by content | gen2 with 200 MiB of incompressible changes stored 210 MB | spike v4 |
+| Branches share their parent's chunks | A branch with 100 MiB of its own changes stored 105 MB | spike v4 |
+| Sparse restore (`--sparse by-content`) | Restored file allocates only the non-zero data | spike v4 S5: restore without client cache byte-identical, 1.25 GiB allocated of 3 GiB apparent (source 1.19 GiB) |
 | Discard/TRIM before a snapshot | Deleted files stop costing storage, **only where verified** | per-provider matrix below, P4 |
 
 **Discard matrix.** A provider advertises `discard` only after P4 has verified it on its pinned configuration. P4 checks that discarded ranges read back as zero from the raw export, and that the next snapshot's newly packed bytes drop. Unverified providers still work but are marked `reclaim=false`. Their snapshots grow until the disk is rewritten.
@@ -179,7 +180,7 @@ The round trip therefore never loses the boot partition.
 | Hardware model | Preserved | Preserved; the target node must report it as supported (`capabilities().platform`) |
 | NVRAM/EFI variable store (auxiliary storage) | Preserved | Copied from the source generation; it is bound to the hardware model, which is unchanged |
 | Machine identifier (macOS ECID / generic machine identifier) | Preserved | Regenerated |
-| MAC address | Preserved | Regenerated |
+| MAC address (stored in the platform bundle, §5.1) | Preserved | Regenerated |
 
 That a macOS guest boots with a regenerated machine identifier plus copied auxiliary storage is unmeasured; P2 must prove it.
 
@@ -206,7 +207,7 @@ The upload always reads the immutable captured view, so the freeze lasts only fo
 | On-demand | API/CLI |
 
 **Pooling (configurable).** Pooling works at three separate levels:
-1. **In-backup packing:** chunks travel in 32 MiB packs, so a snapshot's S3 PUTs track changed compressed bytes ÷ 32 MiB plus a few metadata objects (spike v3: 12/10/7 PUTs for 260/200/100 MiB packed, SeaweedFS).
+1. **In-backup packing:** chunks travel in 32 MiB packs, so a snapshot's S3 PUTs track changed compressed bytes ÷ 32 MiB plus a few metadata objects (spike v4: 12/10/7 PUTs for 260/200/100 MiB packed, SeaweedFS server metric).
 2. **Same-machine coalescing:** non-urgent triggers for one machine inside a batch window (default 5 min) collapse into one machine generation.
 3. **Node upload queue:** at most N concurrent uploads per node (default 2), with park, stop and on-demand jobs first.
 
@@ -219,25 +220,26 @@ Separate generations are never merged into shared packs. Request budgets are mea
   2. The control plane records the machine generation, with its member snapshot IDs, in one transaction, but only if the job's fencing token is still current.
   3. Only then may local disks be dropped (for park), and only all of them together.
 - **A failed member fails the generation.** No machine generation is published, every local disk is kept, and the member snapshots that did upload are orphans for reconciliation. Wake and branch always restore one complete machine generation; disks from different generations are never mixed.
-- **Per-machine writer lease** in Postgres (an orphaned disk has its own), with a monotonically increasing fencing token. A node whose lease expired must stop. If it still uploads, the catalog refuses its result and reconciliation forgets the orphan snapshots by exact ID.
+- **Per-machine writer lease** in Postgres, with a monotonically increasing fencing token. A node whose lease expired must stop. If it still uploads, the catalog refuses its result and reconciliation forgets the orphan snapshots by exact ID.
 - **Reconciliation** runs on start and periodically:
   - repository snapshots with no catalog record, older than the maximum job age, are forgotten by exact ID;
   - catalog records whose repository snapshot is missing are flagged `lost` and alerted, never silently dropped.
 - **Maintenance owner:** one fenced lease per tenant runs `forget` and `prune`. Nobody else deletes.
 
-### 5.6 Retention, purge and prune safety (configurable per tenant, disk or snapshot)
+### 5.6 Retention, purge and prune safety (configurable per tenant, machine or generation)
 
 | Policy | Default |
 |---|---|
-| Keep snapshots | last **7 daily + 4 weekly** machine generations per machine (an orphaned disk counts as its own machine) |
-| Idle purge | disks unused for **90 days** |
+| Keep snapshots | last **7 daily + 4 weekly** machine generations per machine |
+| Idle purge | machines (including detached ones, see `destroy` below) unused for **90 days** |
 | Warning | at day 76, to the tenant/owner |
 | Trash grace | **7 days**, fully restorable |
-| Pin | a pinned disk or snapshot is never purged and is exempt from keep rules |
+| Pin | a pinned machine, disk or machine generation is never purged and is exempt from keep rules. **The unit is always the whole machine generation:** pinning a disk pins every generation that contains it; pinning a generation keeps all its member snapshots and its platform bundle |
 
 **Lifecycle rules**
-- **Purge** is a catalog **tombstone only**. Every repository snapshot is kept, so **undo** restores visibility instantly for 7 days.
-- **Expire** happens after the grace, under the tenant maintenance lease. It rechecks pin, trash state and in-flight readers (restores, branches, uploads), then `forget`s the exact snapshot IDs.
+- **The recovery unit is the machine generation** (§5.5). Retention, pin, purge, trash, undo and expire all act on whole machine generations; no operation ever removes one member snapshot while another member of the same generation is kept.
+- **Purge** is a catalog **tombstone only**, for a whole machine. Every repository snapshot is kept, so **undo** restores visibility instantly for 7 days.
+- **Expire** happens after the grace, under the tenant maintenance lease. In one catalog transaction it computes the set of machine generations to remove, drops any generation that is pinned, not in trash or has an in-flight reader (restore, branch, upload), and only then `forget`s the exact member snapshot IDs of the generations left in the set.
 - **Prune** is two-phase:
   1. Unused packs are marked.
   2. They are deleted only after `keep_marked` (rustic default **23 h**).
@@ -280,11 +282,11 @@ stateDiagram-v2
 | capture or upload failed | Stays `Stopped` with every local disk intact |
 | wake | Admission check (§5.7), restore the whole machine generation, verify hashes, then start |
 | restore or start failed | Stays `Parked`. Partial local restores are removed; the repository copy is untouched |
-| purge | Unused for 90 days and not pinned: catalog tombstone only |
+| purge | Whole machine unused for 90 days with no pinned generation: catalog tombstone only. Pinned generations stay visible and the machine stays out of trash |
 | undo | Within 7 days: visible again, no data movement |
-| expire | Recheck pins and readers, `forget` exact IDs, two-phase prune |
+| expire | Recheck pins and readers per generation, `forget` the exact member IDs of whole generations only, two-phase prune |
 
-`destroy` deletes the machine. Its disks become **orphaned disks** that follow the idle purge clock, unless `destroy --with-disks` is used, which purges them straight into trash. A parked machine cannot be `start`ed; it must be woken.
+`destroy` removes the machine's runtime (provider resources, local disks). Its machine generations stay in the catalog as a **detached machine**, which is in state `Parked`: still wakeable (onto any compatible node) or branchable as a whole, following the idle purge clock. `destroy --with-disks` purges the detached machine straight into trash. A parked machine cannot be `start`ed; it must be woken.
 
 ### 5.7 Wake capacity (full restore, no lazy boot in v1)
 
@@ -332,12 +334,14 @@ Session leases are issued by the holder of the machine lease, or directly by the
 
 **Management channels** (the only connections the fence allows into a guest, all initiated by the node agent):
 
-| Provider | Node agent runs on | Channel to the guest | Platform API (guest never reaches it) |
-|---|---|---|---|
-| `firecracker` | Inside the Firecracker host VM | vsock to the guest agent; no IP path | Firecracker API socket on the host VM. The control plane reaches the node agent over mTLS; the host VM's own fence admits only that |
-| `proxmox-vm` | The Proxmox node | virtio-serial (QEMU guest agent), plus SSH from the node agent to the guest's fenced address for sessions | Proxmox API on the node, called by the node agent only |
-| `proxmox-lxc` | The Proxmox node | `pct exec` from the host; no network path | Proxmox API on the node |
-| `tart` | The Mac | SSH from the Mac to the guest, admitted by the Softnet rule `in proto tcp @host port 22` | `tart` CLI on the Mac |
+| Provider | Node agent runs on | Channel to the guest | Platform API (guest never reaches it) | Where the fence attaches (outside the guest) |
+|---|---|---|---|---|
+| `firecracker` | Inside the Firecracker host VM | vsock to the guest agent; no IP path | Firecracker API socket on the host VM. The control plane reaches the node agent over mTLS; the host VM's own fence admits only that | **Inner:** nftables in the host VM on each microVM's tap device (forward and input chains): default drop, allow only the proxy address:port and the resolver, no input from the tap to the host VM. **Outer:** the host VM itself is a `proxmox-vm` guest and gets that row's fence, admitting only mTLS to the control plane, S3 and the proxy |
+| `proxmox-vm` | The Proxmox node | virtio-serial (QEMU guest agent), plus SSH from the node agent to the guest's fenced address for sessions | Proxmox API on the node, called by the node agent only | The guest NIC sits on a dedicated SDN vnet whose only gateway is the Castellan router (nftables, default deny; the homelab CT1130 pattern), plus the Proxmox firewall on the VM's tap with policy DROP and the same allow rules |
+| `proxmox-lxc` | The Proxmox node | `pct exec` from the host; no network path | Proxmox API on the node | The CT's veth on the same vnet and router as `proxmox-vm`, plus the Proxmox firewall on the veth with policy DROP |
+| `tart` | The Mac | SSH from the Mac to the guest, admitted by the Softnet rule `in proto tcp @host port 22` | `tart` CLI on the Mac | Softnet on the Mac: `--net-softnet-block 0.0.0.0/0` plus allow rules for SSH in and the proxy address:port out. Softnet forwards IPv4 and ARP only, so IPv6 is dropped |
+
+At every attachment point IPv6 is dropped unless filtered by the same rules, and DNS is allowed only to the fence's own resolver. Exact commands and versions are fixed in P7.
 
 Return traffic for these connections is allowed statefully; every connection a guest opens toward the node, the host VM, the control plane or a platform API is dropped.
 
@@ -351,8 +355,9 @@ castellan machine destroy M [--with-disks]
 castellan machine lease M --ttl 24h | renew L | release L
 castellan session open M --ttl 2h   -> {user, credentials, endpoint}
 castellan session close SID
-castellan snapshot create|list|pin|unpin|delete --machine M    # whole machine generations
-castellan disk list|pin|unpin|purge|undo D
+castellan snapshot create|list|pin|unpin|delete --machine M    # whole machine generations; delete = purge of one generation
+castellan disk list|pin|unpin D                             # pins every generation containing D
+castellan machine purge|undo M                              # whole machine (detached or parked)
 castellan template publish --snapshot S --name NAME     # owner approval, retained-secrets warning
 castellan policy set --tenant T retention.daily=7 retention.weekly=4 purge.idle_days=90
 ```
@@ -377,12 +382,12 @@ Each fence is re-verified against §6 before reuse. PBS-backed named disks are *
 | Step | Pass criterion |
 |---|---|
 | P1 Library | Through `rustic_core` (not the CLI):<br>• init with fixed 1 MiB chunks and fixed 32 MiB packs<br>• backup, cold restore byte-identical (SHA-256)<br>• exact-ID forget, two-phase prune<br>• range reads that cross chunk and partition boundaries match the source bytes |
-| P2 Providers | On every provider, **including Tart Linux and Tart macOS**, with a machine of **two disks**: create → exec → capture → destroy **all local state** (including Tart NVRAM/config) → restore the machine generation from S3 alone → SHA-256 of every restored disk equals the captured one **before** boot → boot → exec. Tart branch: the clone boots with a regenerated machine identifier and MAC. Failure case: kill the upload of one member disk; no machine generation is published, both local disks remain, and a restart reconciles the orphan snapshot |
+| P2 Providers | On every provider, **including Tart Linux and Tart macOS**, with a machine of **two disks**: create → exec → capture → destroy **all local state** (including Tart NVRAM/config) → restore the machine generation from S3 alone → SHA-256 of every restored disk equals the captured one **before** boot → boot → exec. Wake: every NIC's MAC (and, on Tart, the machine identifier) equals the stored platform bundle. Branch: the clone gets new MACs (and, on Tart, a new machine identifier), on both Tart guest OSes. Failure case: kill the upload of one member disk; no machine generation is published, both local disks remain, and a restart reconciles the orphan snapshot |
 | P3 Cross-provider | x86_64: `proxmox-vm` → `firecracker` → back to canonical → `proxmox-vm`, and `proxmox-vm` → `proxmox-lxc` → back. arm64: `tart` Linux round trip. Each hop boots and passes exec, and the descriptor survives |
 | P4 Only-needed-data | On a machine at rest, take generation g0. Write a unique, incompressible, fsynced 1 GiB file and take g1 (adds ≥ 1 GiB packed). Delete the file, trim (per §5.2) and take g2. Pass: the raw export of g2 reads zero over the file's former ranges, and g2 adds < 50 MiB packed over g1. Expire g1 and prune: the 1 GiB becomes logically free. Run per provider; a failure marks `reclaim=false` |
-| P5 Park/wake/purge | Park then wake: every disk byte-identical before boot. Machine lease expiry parks the machine, closes its streams and keeps its disks, also across a control-plane restart during the expiry. Purge then undo on day 6.9 restores. A pinned disk racing expire is not deleted. Kill node or control plane at each step: no data loss, reconcile is clean. After expire + `keep_marked` + prune, ≥ 95 % of the purged disk's unique packed bytes are logically free. On SeaweedFS, physical space returns after vacuum |
-| P6 Pooling + concurrency | 3 GiB disk with ≤ 200 MiB changed: ≤ 15 PUTs per snapshot (cold and warm cache, retries counted). Forced overlap of 4 backups with 2 prune runs in which **at least one pack is marked, one repacked and one marked pack deleted** during the backups (receipts from `repoinfo --json` and S3 DELETE counts): all rc 0, `check --read-data` clean, every generation restores byte-identical. Also: a backup stalled past the job deadline is fenced and its upload refused; a cancelled backup leaves no catalog record and its orphan is forgotten by reconciliation; a restore reader that outlives its deadline is refused. A stale writer (expired token) is refused |
-| P7 Security | • LXC refused when switch off or tenant not trusted<br>• wrong-tenant API call refused<br>• cross-prefix S3 DELETE denied<br>• replayed job refused<br>• branch: source credentials refused during first boot, new host key differs, lying/failed agent keeps the clone quarantined<br>• session expiry kills existing streams and detached processes, on Linux and (before macOS sessions are enabled) on macOS, also after a guest-agent restart<br>• fence: every blocked route in §6 denied with known-live controls; every management channel in §6 works; a guest-initiated connection to the node is dropped; guest root changing its routes and addresses gains nothing; killing the fence process (for example Softnet) stops the machine |
+| P5 Park/wake/purge | Park then wake: every disk byte-identical before boot. Machine lease **release and expiry** each park the machine (or stop it, per option), close its streams, end its detached jobs and sessions, and keep its disks; both also hold across a control-plane restart and a node restart during the operation. Two-disk generation {A, B}: pinning A keeps B and the platform bundle through expire; purge then undo of the machine restores both disks; a detached machine (after `destroy`) wakes as a whole. Purge then undo on day 6.9 restores. A pinned disk racing expire is not deleted. Kill node or control plane at each step: no data loss, reconcile is clean. After expire + `keep_marked` + prune, ≥ 95 % of the purged disk's unique packed bytes are logically free. On SeaweedFS, physical space returns after vacuum |
+| P6 Pooling + concurrency | 3 GiB disk with ≤ 200 MiB changed: ≤ 15 PUTs per snapshot (cold and warm cache, retries counted). Forced overlap of 4 backups with 2 prune runs in which **at least one pack is marked, one repacked and one marked pack deleted** during the backups (receipts from `repoinfo --json` and S3 DELETE counts): all rc 0, `check --read-data` clean, every generation restores byte-identical. Also: a backup stalled past the job deadline is fenced and its upload refused; a cancelled backup leaves no catalog record and its orphan is forgotten by reconciliation; a restore reader that outlives its deadline is refused; a backup that re-uses a pack marked by a concurrent prune makes the next prune **recover** that pack (receipt: `recover` count ≥ 1, pack still present, restore byte-identical); a fault-injected retry of a snapshot job publishes exactly one machine generation, and the attempts are counted. A stale writer (expired token) is refused |
+| P7 Security | • LXC refused when switch off or tenant not trusted<br>• wrong-tenant API call refused<br>• cross-prefix S3 DELETE denied<br>• replayed job refused<br>• branch: source credentials refused during first boot, new host key differs, lying/failed agent keeps the clone quarantined<br>• session **close and expiry** kill existing streams and detached processes, on Linux and (before macOS sessions are enabled) on macOS, also when the guest agent, the node agent or the control plane restarts during the teardown<br>• fence: every blocked route in §6 denied with known-live controls; every management channel in §6 works; a guest-initiated connection to the node is dropped; guest root changing its routes and addresses gains nothing; killing the fence process (for example Softnet) stops the machine |
 | P8 R2 | Repeat P5 and P6 on R2: ≥ 5 cold and 5 warm samples, each for a Linux and a macOS machine, with the node's pack cache emptied for cold samples. Record p50/p95 wake time, request counts and node bandwidth; set the v1 budgets and the §5.7 provisional limits from them |
 
 Firecracker hosts run as nested VMs on the existing Proxmox cluster. The Mac provides `tart`.
@@ -406,6 +411,7 @@ Firecracker hosts run as nested VMs on the existing Proxmox cluster. The Mac pro
 |---|---|---|---|
 | 1 | `3187bb8` (r0.1) | HOLD: 1 BLOCKER, 17 MAJOR, 2 MINOR | Applied in r0.2; closure map below |
 | 2 | `6d4d683` (r0.2) | HOLD: 0 BLOCKER, 6 MAJOR, 4 MINOR | Applied in r0.3; closure map below |
+| 3 | `c0c3b5a` (r0.3) | HOLD: 0 BLOCKER, 2 MAJOR, 4 MINOR | Applied in r0.4; closure map below |
 
 | Finding | Closed in |
 |---|---|
@@ -442,3 +448,14 @@ Firecracker hosts run as nested VMs on the existing Proxmox cluster. The Mac pro
 | R2-08 management initiator | MAJOR | §6 network row (node-agent-initiated channels only, guest-initiated dropped, fence outside the guest, fail closed on fence loss) and management-channel table per provider; P7 allowed-path, route-change and fence-kill cases |
 | R2-09 capacity and key-recovery gates | MINOR | §5.7 aggregate reserve, cache and bandwidth limits (provisional, unmeasured), Linux and macOS wake samples; Q6 acceptance criteria; P8 |
 | R2-10 P4/P6 predicates, state diagram | MINOR | P4 generations defined; P6 requires mark, repack and delete during overlap plus stalled, cancelled and expired-reader cases; diagram `park or idle`, `stop failed`, `restore or start failed` with table rows |
+
+**Round 3** (`c0c3b5a`, r0.3): HOLD, 0 BLOCKER, 2 MAJOR, 4 MINOR. R2 closure: 2 CLOSED, 8 PARTIAL. Report: [reviews/2026-11-18-concept-review-r3.md](reviews/2026-11-18-concept-review-r3.md). Applied in r0.4. The partial R2 items close through these R3 fixes:
+
+| Finding | Severity | Closed in |
+|---|---|---|
+| R3-01 v3 parse/metrics fail-open, aggregate phase checks | MAJOR | Spike v4: `spike4_check.py` (no success fallback; selftest with 14 negative controls runs first), metrics endpoint and body validated, forget checks absence plus kept IDs, phase 1/2 asserted on exact pack-ID sets and marked IDs, S7 prune through `run`. Exit 0. RESULTS rewritten from v4; v3 marked superseded with its gaps named (also closes R2-01) |
+| R3-02 pins/trash can split a machine generation | MAJOR | Glossary pin; §5.5 writer lease; §5.6 unit = machine generation for retention, pin, purge, trash, undo, expire; expire computes the whole set in one transaction; `destroy` leaves a detached machine (Parked), not orphan disks; transition table; §7 CLI; P5 two-disk pin/undo/detached cases (also closes R2-04) |
+| R3-03 release/restart and recovered-pack/retry cases | MINOR | P5 machine release and expiry with control-plane and node restarts; P6 recovered pack and fault-injected retry; P7 session close and expiry across guest-agent, node-agent and control-plane restarts (also closes R2-05, R2-07, R2-10) |
+| R3-04 MAC has no durable home | MINOR | §5.1 platform bundle stores every NIC's MAC; §5.3 table points to it; P2 compares on wake, differs on branch (also closes R2-06) |
+| R3-05 payload vs objects, HEAD metric, narrated attempts | MINOR | RESULTS: live payload and pack objects reported separately; pending bytes labelled indexed payload; counter source named, HEAD=0 called a metric gap (L11); final, baseline and delta stated; failed v3 attempts marked narrated; ADR states both payload and object bytes (also closes R2-03) |
+| R3-06 per-provider fence attachment | MINOR | §6 management table gains "where the fence attaches" (inner and outer Firecracker, vnet router plus Proxmox firewall on tap or veth, Softnet), with IPv6 and DNS rules (also closes R2-08) |

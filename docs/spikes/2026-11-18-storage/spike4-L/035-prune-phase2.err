@@ -1,0 +1,13 @@
+[INFO] using config ./rustic-t1.toml
+[INFO] repository opendal:s3:castellan: password is correct.
+[INFO] using cache at /Users/rpw/Library/Caches/rustic/573d3c956bfa40a646cc0856ac8a6c84268ba1f1de6da9a39e5c28b8094badf9
+[INFO] to repack:          4 packs,        290 blobs,   75.8 MiB
+[INFO] this removes:                        11 blobs,    3.8 MiB
+[INFO] to delete:          0 packs,          0 blobs,        0 B
+[INFO] total prune:                         11 blobs,    3.8 MiB
+[INFO] remaining:                         1693 blobs,  856.5 MiB
+[INFO] unused size after prune:  100.6 MiB (11.75% of remaining size)
+[INFO] packs marked for deletion:          5,  100.0 MiB
+[INFO]  - complete deletion:               5,  100.0 MiB
+[INFO]  - keep marked:                     0,        0 B
+[INFO]  - recover:                         0,        0 B

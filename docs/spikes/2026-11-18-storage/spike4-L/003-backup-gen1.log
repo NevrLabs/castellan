@@ -1,0 +1,42 @@
++ rustic -P rustic-t1 backup d/disk.raw --tag gen1 --host machine-a --json
+{
+  "time": "2026-11-18T21:29:40.682357+07:00",
+  "program_version": "rustic v0.12.0",
+  "tree": "ac47310d86313d6de68c22c7f4e66d83f2aee93b1d299ae4c872432f0c83c04a",
+  "paths": [
+    "d/disk.raw"
+  ],
+  "hostname": "machine-a",
+  "username": "",
+  "uid": 0,
+  "gid": 0,
+  "tags": [
+    "gen1"
+  ],
+  "summary": {
+    "files_new": 1,
+    "files_changed": 0,
+    "files_unmodified": 0,
+    "total_files_processed": 1,
+    "total_bytes_processed": 3221225472,
+    "dirs_new": 2,
+    "dirs_changed": 0,
+    "dirs_unmodified": 0,
+    "total_dirs_processed": 2,
+    "total_dirsize_processed": 206245,
+    "data_blobs": 1097,
+    "tree_blobs": 2,
+    "data_added": 1150494117,
+    "data_added_packed": 272807570,
+    "data_added_files": 1150287872,
+    "data_added_files_packed": 272769309,
+    "data_added_trees": 206245,
+    "data_added_trees_packed": 38261,
+    "command": "bin/rustic -P rustic-t1 backup d/disk.raw --tag gen1 --host machine-a --json",
+    "backup_start": "2026-11-18T21:29:40.689452+07:00",
+    "backup_end": "2026-11-18T21:29:41.999456+07:00",
+    "backup_duration": 1.310004,
+    "total_duration": 1.317099
+  },
+  "id": "5f27c8d9e36a317ae4354c3f483861de00cb581bc38649680f1f91e4ac87efa9"
+}rc=0

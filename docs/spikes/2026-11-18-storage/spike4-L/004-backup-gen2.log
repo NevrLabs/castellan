@@ -1,0 +1,46 @@
++ rustic -P rustic-t1 backup d/disk.raw --tag gen2 --host machine-a --json
+{
+  "time": "2026-11-18T21:29:49.665334+07:00",
+  "program_version": "rustic v0.12.0",
+  "parent": "5f27c8d9e36a317ae4354c3f483861de00cb581bc38649680f1f91e4ac87efa9",
+  "parents": [
+    "5f27c8d9e36a317ae4354c3f483861de00cb581bc38649680f1f91e4ac87efa9"
+  ],
+  "tree": "4de9bf92105ed5345e657821afc24d6df39735178ec139544ef4b731a6f86870",
+  "paths": [
+    "d/disk.raw"
+  ],
+  "hostname": "machine-a",
+  "username": "",
+  "uid": 0,
+  "gid": 0,
+  "tags": [
+    "gen2"
+  ],
+  "summary": {
+    "files_new": 0,
+    "files_changed": 1,
+    "files_unmodified": 0,
+    "total_files_processed": 1,
+    "total_bytes_processed": 3221225472,
+    "dirs_new": 0,
+    "dirs_changed": 2,
+    "dirs_unmodified": 0,
+    "total_dirs_processed": 2,
+    "total_dirsize_processed": 206265,
+    "data_blobs": 200,
+    "tree_blobs": 2,
+    "data_added": 209921465,
+    "data_added_packed": 209770361,
+    "data_added_files": 209715200,
+    "data_added_files_packed": 209728200,
+    "data_added_trees": 206265,
+    "data_added_trees_packed": 42161,
+    "command": "bin/rustic -P rustic-t1 backup d/disk.raw --tag gen2 --host machine-a --json",
+    "backup_start": "2026-11-18T21:29:49.667874+07:00",
+    "backup_end": "2026-11-18T21:29:50.822045+07:00",
+    "backup_duration": 1.154171,
+    "total_duration": 1.156711
+  },
+  "id": "bb8225e187a6948493b95b59f2f3bbf55a9c6209146abf1fa2668c557faf0960"
+}rc=0

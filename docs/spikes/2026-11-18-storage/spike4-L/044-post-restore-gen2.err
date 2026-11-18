@@ -1,0 +1,4 @@
+[INFO] using config ./rustic-t1.toml
+[INFO] repository opendal:s3:castellan: password is correct.
+[INFO] using no cache
+[INFO] total restore size: 3.0 GiB

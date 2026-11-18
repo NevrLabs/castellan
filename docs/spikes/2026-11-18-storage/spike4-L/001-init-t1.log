@@ -1,0 +1,2 @@
++ rustic -P rustic-t1 init --set-chunker fixed_size --set-chunk-size 1MiB --set-datapack-size 32MiB --set-datapack-growfactor 0
+rc=0

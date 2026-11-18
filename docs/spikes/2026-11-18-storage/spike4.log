@@ -1,0 +1,133 @@
+selftest: 14 negative and 6 positive controls passed
+
+For enterprise users, please visit https://seaweedfs.com for the SeaweedFS Enterprise Edition,
+which has advanced features, including data recovery, self-healing storage, customizable erasure coding, EC vacuum and repair, etc.
+versions: rustic v0.12.0 | version 30GB 4.54 5ef99c1d8dbbeb4a035c055e3b464620506aefac darwin arm64
+sha256: rustic=ad012a7dfa6849200ed96225df9f22e3b5b703bef3117b1320a633423d72d0fe r.tgz=a8f7ddf306bdad9dca7670fba9a009509300190f84fe7fb8efde5997ccd37348 weed=78a60c069e1f94918ec743881778b9ecfeb8c4d1cc8ec9dac7581bff7b4447d2 script=47e15dd1c78709b31d140ac21be5b8f18e0ffa94dc6163d324f975f56874a405 checker=37fb43d559a9738b9ef59b36cb7a0abd933e2a94ec94d245817219607e9699e9
+image: e808f7601334029cb2313691e85b603e01038a574b8955c0d01a3af23c4dabf1 apparent=3221225472 alloc_kib=1243744
+profile t1 (secrets redacted):
+  [repository]
+  repository = "opendal:s3"
+  password = "REDACTED"
+  [repository.options]
+  bucket = "castellan"
+  root = "/t1"
+  endpoint = "http://127.0.0.1:18333"
+  region = "us-east-1"
+  access_key_id = "REDACTED"
+  secret_access_key = "REDACTED"
+  enable_virtual_host_style = "false"
+ASSERT PASS: t2 profile differs from t1 only in root prefix and password
+
+=== S0 fresh SeaweedFS + bucket  2026-11-18T14:29:22Z
+ASSERT PASS: bucket created on a fresh server
+baseline counters: DELETE=0 GET=0 HEAD=0 LIST=1 PUT=0
+
+=== S1 init t1 and t2 (fixed_size 1MiB, datapack 32MiB, growfactor 0)  2026-11-18T14:29:31Z
+counters_before: DELETE=0 GET=0 HEAD=0 LIST=1 PUT=0
+s3_op[init t1]: DELETE=0 GET=2 HEAD=0 LIST=0 PUT=262
+s3_op[init t2]: DELETE=0 GET=2 HEAD=0 LIST=0 PUT=262
+s3_step_total: DELETE=0 GET=4 HEAD=0 LIST=0 PUT=524
+
+=== S2 gen1 = pristine disk (machine A)  2026-11-18T14:29:33Z
+counters_before: DELETE=0 GET=4 HEAD=0 LIST=1 PUT=524
+gen1 sha256 e808f7601334029cb2313691e85b603e01038a574b8955c0d01a3af23c4dabf1
+summary: {'data_blobs': 1097, 'tree_blobs': 2, 'data_added': 1150494117, 'data_added_packed': 272807570, 'total_bytes_processed': 3221225472, 'total_duration': 1.317099}
+s3_op[backup]: DELETE=0 GET=3 HEAD=0 LIST=3 PUT=12
+ASSERT PASS: gen1 packed 272807570 B < 400,000,000 B
+s3_step_total: DELETE=0 GET=3 HEAD=0 LIST=3 PUT=12
+
+=== S3 gen2 = gen1 + 200 MiB urandom (4 x 50 MiB)  2026-11-18T14:29:42Z
+counters_before: DELETE=0 GET=7 HEAD=0 LIST=4 PUT=536
+gen2 sha256 dbb9a6977596887640733ff6df1d4c0972e9ac15dafbea484231e019ddcdfa15
+summary: {'data_blobs': 200, 'tree_blobs': 2, 'data_added': 209921465, 'data_added_packed': 209770361, 'total_bytes_processed': 3221225472, 'total_duration': 1.156711}
+s3_op[backup]: DELETE=0 GET=3 HEAD=0 LIST=3 PUT=10
+ASSERT PASS: gen2 packed 209770361 B within [200,215] MiB
+s3_step_total: DELETE=0 GET=3 HEAD=0 LIST=3 PUT=10
+
+=== S4 branch = gen1 + 100 MiB urandom (machine B)  2026-11-18T14:29:51Z
+counters_before: DELETE=0 GET=10 HEAD=0 LIST=7 PUT=546
+branch sha256 111b7313a059c1940c9e10c304b0d010b831f9546c5c6668c8089871c8a91b89
+summary: {'data_blobs': 100, 'tree_blobs': 2, 'data_added': 105063865, 'data_added_packed': 104903541, 'total_bytes_processed': 3221225472, 'total_duration': 0.974779}
+s3_op[backup]: DELETE=0 GET=3 HEAD=0 LIST=3 PUT=7
+ASSERT PASS: branch packed 104903541 B within [100,108] MiB
+after 3 snapshots: live_bytes=587481472 delete_pending_payload_bytes=0 pack_files=23 pack_file_bytes=587539823 packs_marked=0 snapshots=3
+s3_step_total: DELETE=0 GET=6 HEAD=0 LIST=9 PUT=7
+
+=== S5 restore gen2 without rustic cache (SeaweedFS and OS caches not flushed), sparse  2026-11-18T14:29:59Z
+counters_before: DELETE=0 GET=16 HEAD=0 LIST=16 PUT=553
+s3_op[restore]: DELETE=0 GET=38 HEAD=0 LIST=2 PUT=0
+client retries logged: 3
+restore_s=1.74 sha256=dbb9a6977596887640733ff6df1d4c0972e9ac15dafbea484231e019ddcdfa15 alloc_kib=1307648
+ASSERT PASS: gen2 restore byte-identical
+ASSERT PASS: sparse restore allocates 1307648 KiB < 1,700,000 KiB (3,145,728 KiB apparent)
+s3_step_total: DELETE=0 GET=41 HEAD=0 LIST=4 PUT=0
+
+=== S6 tenant isolation  2026-11-18T14:30:09Z
+counters_before: DELETE=0 GET=57 HEAD=0 LIST=20 PUT=553
+ASSERT PASS: t2 key refused on t1 repo with C002 (L/009-wrongkey.log)
+ASSERT PASS: positive control: t1 key opens t1 repo
+ASSERT PASS: t2 repo has zero snapshots
+s3_step_total: DELETE=0 GET=8 HEAD=0 LIST=5 PUT=0
+
+=== S7 forced overlap: throttled stdin backup (gen3) with a (non-destructive) prune inside it  2026-11-18T14:30:09Z
+counters_before: DELETE=0 GET=65 HEAD=0 LIST=25 PUT=553
+gen3 sha256 7ab71a574458f318cdb3c88e640110761c83a948939d88b1e30969b867426acf
+rc=0 start=1795012217.403 end=1795012244.933
+prune rc=0 start=1795012223.416 end=1795012223.643 (L/012-s7-prune.log)
+[INFO] to repack:          0 packs,          0 blobs,        0 B
+[INFO] to delete:          0 packs,          0 blobs,        0 B
+[INFO]  - recover:                         0,        0 B
+ASSERT PASS: backup rc=0 and prune rc=0
+ASSERT PASS: prune [1795012223.416,1795012223.643] fully inside backup [1795012217.403,1795012244.933]
+s3_op[backup+prune]: DELETE=3 GET=6 HEAD=0 LIST=7 PUT=14
+s3_step_total: DELETE=3 GET=6 HEAD=0 LIST=7 PUT=14
+
+=== S8 integrity + cold restore of every snapshot  2026-11-18T14:30:45Z
+counters_before: DELETE=3 GET=71 HEAD=0 LIST=32 PUT=567
+ASSERT PASS: check --read-data rc=0 (L/013-check1.log)
+ASSERT PASS: gen1 cold restore byte-identical
+ASSERT PASS: gen2 cold restore byte-identical
+ASSERT PASS: branch cold restore byte-identical
+ASSERT PASS: gen3 cold restore byte-identical
+s3_step_total: DELETE=0 GET=221 HEAD=0 LIST=22 PUT=0
+
+=== S9 purge branch: forget exact ID, two-phase prune  2026-11-18T14:31:19Z
+counters_before: DELETE=3 GET=292 HEAD=0 LIST=54 PUT=567
+before: live_bytes=902126085 delete_pending_payload_bytes=0 pack_files=34 pack_file_bytes=902197173 packs_marked=0 snapshots=4
+pack files (p0): 34
+s3_op[forget]: DELETE=1 GET=3 HEAD=0 LIST=1 PUT=0
+ASSERT PASS: b850e253 absent; 3 kept IDs present
+s3_op[prune phase 1]: DELETE=2 GET=3 HEAD=0 LIST=4 PUT=1
+after phase 1: live_bytes=797222544 delete_pending_payload_bytes=104903541 pack_files=34 pack_file_bytes=902197173 packs_marked=5 snapshots=3
+pack files (p1): 34
+marked packs (m1): 5
+ASSERT PASS: phase 1: 5 pack(s) marked, all 34 pack files kept (34 now)
+-- phase 2 simulated: --keep-marked 0s (allowed only with no concurrent access; none here) --
+s3_op[prune phase 2]: DELETE=6 GET=11 HEAD=0 LIST=4 PUT=4
+after phase 2: live_bytes=793190998 delete_pending_payload_bytes=79461989 pack_files=32 pack_file_bytes=872731260 packs_marked=4 snapshots=3
+pack files (p2): 32
+marked packs (m2): 4
+ASSERT PASS: phase 2: deleted exactly the 5 marked pack(s); 32 pack files remain
+live index payload 902126085 -> 793190998: freed 108935087 B (103.89 MiB); branch added 104903541 B (100.04 MiB); pack objects 902197173 -> 872731260 B (-28.10 MiB)
+ASSERT PASS: freed live payload within [branch_packed - 1 MiB, branch_packed + 8 MiB]
+ASSERT PASS: post-purge check --read-data rc=0
+ASSERT PASS: gen1 still byte-identical after purge
+ASSERT PASS: gen2 still byte-identical after purge
+ASSERT PASS: gen3 still byte-identical after purge
+s3_step_total: DELETE=9 GET=235 HEAD=0 LIST=67 PUT=5
+
+=== S10 SeaweedFS physical reclaim (compaction)  2026-11-18T14:31:50Z
+counters_before: DELETE=12 GET=527 HEAD=0 LIST=121 PUT=572
+seaweed dir before: 1020848 KiB
+vacuum shell rc=0
+seaweed dir after: 861152 KiB (-155 MiB)
+volumes vacuumed: 6
+s3_step_total: DELETE=0 GET=0 HEAD=0 LIST=0 PUT=0
+
+=== END  2026-11-18T14:31:53Z
+counters_before: DELETE=12 GET=527 HEAD=0 LIST=121 PUT=572
+run delta (final - baseline): DELETE=12 GET=527 HEAD=0 LIST=120 PUT=572
+
+=== DONE all assertions passed  2026-11-18T14:31:53Z  final counters: DELETE=12 GET=527 HEAD=0 LIST=121 PUT=572
+exit=0
