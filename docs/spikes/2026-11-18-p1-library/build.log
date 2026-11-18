@@ -1,0 +1,11 @@
++ cargo fmt
+rc=0
++ cargo build --release
+   Compiling castellan-p1 v0.1.0 (/Users/rpw/castellan-p1)
+    Finished `release` profile [optimized] target(s) in 5.64s
+rc=0
++ cargo clippy --release -- -D warnings
+    Checking castellan-p1 v0.1.0 (/Users/rpw/castellan-p1)
+    Finished `release` profile [optimized] target(s) in 0.83s
+rc=0
+exit=0

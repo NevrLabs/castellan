@@ -381,7 +381,9 @@ The existing Rust gateway in `IEatCodeDaily/infra-scripts` (PR #10) is the **pro
 
 Each fence is re-verified against §6 before reuse. PBS-backed named disks are **superseded** by §5 and are not ported.
 
-## 9. Spike plan (all **planned**, none executed)
+## 9. Spike plan
+
+Status: **P1 passed** ([spike P1 2026-11-18](spikes/2026-11-18-p1-library/RESULTS.md); findings F-P1-1 to F-P1-4). P2–P8 are planned.
 
 | Step | Pass criterion |
 |---|---|

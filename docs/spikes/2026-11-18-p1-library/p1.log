@@ -1,0 +1,69 @@
+bucket create: 'ok'
+binary sha256: 06f76823a6f3268187f61fa8e2174aac3633fd7691e7258c201def11fe14a7b1
+image /Users/rpw/castellan-storage-spike/img/disk.raw sha256=e808f7601334029cb2313691e85b603e01038a574b8955c0d01a3af23c4dabf1 apparent=3221225472 alloc_kib=1243744
+
+=== P1-1 init
+[2026-11-18T15:22:56Z WARN  opendal::services] service=s3 name=castellan path=config: stat failed NotFound (persistent) at stat, context: { service_operation: HeadObject, uri: http://127.0.0.1:18333/castellan/p1/main/config, response: Parts { status: 404, version: HTTP/1.1, headers: {"accept-ranges": "bytes", "content-length": "280", "content-type": "application/xml", "server": "SeaweedFS 30GB 4.54", "vary": "Origin", "x-amz-request-id": "18E92CF991440818ED0A7B5B", "date": "Wed, 18 Nov 2026 15:22:56 GMT"} }, service: s3, path: config }
+config: chunker=fixed_size chunk_size=1048576 datapack_size=33554432 datapack_growfactor=0
+ASSERT PASS: repo config read back: fixed_size, 1 MiB chunks, 32 MiB data packs, growfactor 0
+
+=== P1-2 backups
+backup gen=1 host=disk-a id=33e4df36bd16713251ec80b727b088c7ed9d52b983c40fb915ab329f7c1ccf87 data_blobs=1096 data_added=1149445397 data_added_packed=272206874 wall_s=1.47
+ASSERT PASS: gen1 packed 272206874 B < 400,000,000 B
+backup gen=2 host=disk-a id=a720ad2fc797c9e26e988836ec8f0ddaa058ebfca7ab4a9451ec927016b62015 data_blobs=200 data_added=209921321 data_added_packed=209770210 wall_s=1.29
+ASSERT PASS: gen2 packed 209770210 B within [200,215] MiB; parent = gen1
+backup branch host=disk-b id=e116fcf8b195cb507b6ae3938bd75213c7376f8c5920b1ac1ee33f827d752cf5 data_blobs=100 data_added=105063721 data_added_packed=104903392 wall_s=1.27
+ASSERT PASS: branch packed 104903392 B within [100,108] MiB (shares gen1's unchanged chunks)
+packs Tree: count=3 min=Some(38173) max=Some(42087)
+packs Data: count=20 min=Some(2380126) max=Some(34028224)
+ASSERT PASS: largest data pack 34028224 B <= 36 MiB with growfactor 0 (target 32 MiB)
+live index payload 586880476 B
+
+=== P1-3 restore
+restore a720ad2fc797c9e26e988836ec8f0ddaa058ebfca7ab4a9451ec927016b62015 wall_s=0.72
+restored file a.raw
+restored sha256=25f4399262caebf3895eb682db0ac535320b56ddbf95a7b2a208a68a6c30237b alloc_kib=1307648
+ASSERT PASS: gen2 restore byte-identical
+ASSERT PASS: sparse restore allocates 1307648 KiB < 1,700,000 KiB
+
+=== P1-4 range reads
+ASSERT PASS: range read 0+4096 = 4096 B equals source (protective MBR + GPT header)
+ASSERT PASS: range read 1048476+200 = 200 B equals source (first chunk boundary)
+ASSERT PASS: range read 524287488+1024 = 1024 B equals source (into a changed region)
+ASSERT PASS: range read 576716790+20 = 20 B equals source (out of a changed region)
+ASSERT PASS: range read 814743675+3670016 = 3670016 B equals source (spans 4 chunks)
+ASSERT PASS: range read 3221225372+1000 = 100 B equals source (clamped at end of file)
+ASSERT PASS: range read 3221225482+10 = 0 B equals source (past end of file)
+ASSERT PASS: range read 134215680+4096 = 4096 B equals source (partition 0 start (LBA 262144))
+ASSERT PASS: range read 3220174848+4096 = 4096 B equals source (partition 0 end (LBA 6289407))
+ASSERT PASS: range read 1046528+4096 = 4096 B equals source (partition 1 start (LBA 2048))
+ASSERT PASS: range read 134215680+4096 = 4096 B equals source (partition 1 end (LBA 262143))
+
+=== P1-5 forget + two-phase prune
+ASSERT PASS: branch e116fcf8b195cb507b6ae3938bd75213c7376f8c5920b1ac1ee33f827d752cf5 forgotten by exact ID; gen1 and gen2 kept
+phase 1 plan: packs_to_delete=DeleteStats { remove: 0, recover: 0, keep: 0 } size_to_delete=DeleteStats { remove: 0, recover: 0, keep: 0 }
+ASSERT PASS: phase 1: 5 pack(s) marked, all 23 pack files kept
+phase 2 plan: packs_to_delete=DeleteStats { remove: 5, recover: 0, keep: 0 } size_to_delete=DeleteStats { remove: 104907713, recover: 0, keep: 0 }
+ASSERT PASS: phase 2 deleted exactly the 5 marked pack(s); 20 pack files remain
+live payload 586880476 -> 479736264: freed 107144212 B; branch added 104903392 B
+ASSERT PASS: freed live payload within [branch - 1 MiB, branch + 8 MiB]
+ASSERT PASS: check --read-data equivalent: no errors
+restore 33e4df36bd16713251ec80b727b088c7ed9d52b983c40fb915ab329f7c1ccf87 wall_s=0.41
+restored file a.raw
+ASSERT PASS: 33e4df36bd16713251ec80b727b088c7ed9d52b983c40fb915ab329f7c1ccf87 still byte-identical after purge
+restore a720ad2fc797c9e26e988836ec8f0ddaa058ebfca7ab4a9451ec927016b62015 wall_s=0.55
+restored file a.raw
+ASSERT PASS: a720ad2fc797c9e26e988836ec8f0ddaa058ebfca7ab4a9451ec927016b62015 still byte-identical after purge
+
+=== P1-6 determinism of a first backup (observation, L12)
+[2026-11-18T15:23:49Z WARN  opendal::services] service=s3 name=castellan path=config: stat failed NotFound (persistent) at stat, context: { service_operation: HeadObject, uri: http://127.0.0.1:18333/castellan/p1/det1/config, response: Parts { status: 404, version: HTTP/1.1, headers: {"accept-ranges": "bytes", "content-length": "280", "content-type": "application/xml", "server": "SeaweedFS 30GB 4.54", "vary": "Origin", "x-amz-request-id": "18E92D05DA95BCD0E198046B", "date": "Wed, 18 Nov 2026 15:23:49 GMT"} }, service: s3, path: config }
+backup det host=disk-d id=1e562ac053357a65ffe976a899fd0bc5a25022895e0dee103cdc33adf1dacc8d data_blobs=1088 data_added=1141056792 data_added_packed=270566506 wall_s=1.47
+/p1/det1: index data-blob entries=1088 distinct=1083 duplicates=5
+[2026-11-18T15:23:51Z WARN  opendal::services] service=s3 name=castellan path=config: stat failed NotFound (persistent) at stat, context: { service_operation: HeadObject, uri: http://127.0.0.1:18333/castellan/p1/det2/config, response: Parts { status: 404, version: HTTP/1.1, headers: {"accept-ranges": "bytes", "content-length": "280", "content-type": "application/xml", "server": "SeaweedFS 30GB 4.54", "vary": "Origin", "x-amz-request-id": "18E92D065394CA182562D976", "date": "Wed, 18 Nov 2026 15:23:51 GMT"} }, service: s3, path: config }
+backup det host=disk-d id=f023dbcc6e551da248a92f7c0a47dcc3c27aef05788319cb1a436b902eec8655 data_blobs=1088 data_added=1141056792 data_added_packed=269966057 wall_s=1.51
+/p1/det2: index data-blob entries=1088 distinct=1083 duplicates=5
+first backups of the same image (data_blobs, data_added, data_added_packed): [(1096, 1149445397, 272206874), (1088, 1141056792, 270566506), (1088, 1141056792, 269966057)]
+OBSERVE: first backups of an identical image differ across fresh repositories
+
+=== DONE all P1 assertions passed
+exit=0
