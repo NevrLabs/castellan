@@ -484,12 +484,14 @@ Per the review loop, the reviewer's clearance was conditional on exactly these e
 | Finding | Severity | Closure |
 |---|---|---|
 | S-01 restart reconciliation untested | MAJOR | P2 harness: persisted `catalog.json`, coordinator as its own process group killed with SIGKILL mid-upload, a new process reconciles; rerun on Linux and macOS |
-| S-02 cleanup beyond own resources | MAJOR | Per-run `mkdtemp` workspace is the only deleted directory; disks created exclusively; `test_harness.py` sentinel check; probe script flagged not reusable |
+| S-02 cleanup beyond own resources | MAJOR | P2/P4: per-run `mkdtemp` workspace is the only deleted directory, disks created exclusively. P1: the runner owns a fresh `run-*` dir and the program refuses an existing work root (P1 rerun). Probe script deleted. `test_harness.py` exercises the real P2/P4 refusal paths with stubbed Tart (re-check PARTIAL → closed) |
 | S-03 wrappers exit 0 | MINOR | P1/P2 wrappers exit with the child rc; P1 not rerun (log `exit=` is authoritative) |
-| S-04 L12 overclaim | MINOR | P1 RESULTS and storage L12: det1/det2 counts only, "plausible, inferred" |
+| S-04 L12 overclaim | MINOR | P1 RESULTS and storage L12: det1/det2 counts only, "plausible, inferred". The P1 rerun measured 13 duplicates (run 3: 5) over the same 1,083 distinct blobs, which strengthens the explanation without proving the v3/v4 history |
 | S-05 provenance | MINOR | run.sh logs rustc, source and platform-file sizes; P1 unlogged facts marked narrated |
 | S-06 units and scaling | MINOR | P2 F-P2T-5 uses exact KiB/GB and marks scaling inferred |
 | S-07 prune membership | MINOR | P2/P4 report prune by counts; exact sets only claimed for P1 |
 | S-08 stale-content oracle | MINOR | P4 now compares former blocks with original digests; rerun found 0 stale on both OSes |
 | S-09 mechanism claims | MINOR | Hole punching, encryption, "every boot" and disk-numbering wording marked inferred/narrated |
 | S-10 erasure wording | MINOR | §6 snapshot-contents row distinguishes expiry, prune and backend reclaim |
+
+Re-check ([report](reviews/2026-11-18-spikes-review-p1-p2-p4-recheck.md): 9 CLOSED, 1 PARTIAL, 2 new MINOR). S-02's remainder was fixed as above. N-01: the harness reaps the coordinator's process group before any abort cleanup, covered by `test_harness.py` with a negative control. N-02: 32.16 GB. The re-check's verdict was conditional on these exact fixes, so no further round is required.

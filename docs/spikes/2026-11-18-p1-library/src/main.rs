@@ -238,7 +238,9 @@ fn main() -> Result<()> {
     ensure!(args.len() == 3, "usage: castellan-p1 <disk.raw> <workdir>");
     let img = PathBuf::from(&args[1]);
     let work = PathBuf::from(&args[2]);
-    std::fs::create_dir_all(&work)?;
+    // The work root must not exist: everything deleted later lives under it, so the run owns it.
+    std::fs::create_dir(&work)
+        .with_context(|| format!("work root {} must not exist", work.display()))?;
     let ctx = Ctx {
         endpoint: env("P1_ENDPOINT")?,
         bucket: env("P1_BUCKET")?,

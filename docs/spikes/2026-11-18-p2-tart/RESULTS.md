@@ -24,11 +24,11 @@ Review [spikes P1/P2/P4](../../reviews/2026-11-18-spikes-review-p1-p2-p4.md) (HO
 | File | What |
 |---|---|
 | [p2_tart.py](p2_tart.py) | The harness (Python 3.9 stdlib). Every check raises. Each run creates a fresh `run-*` workspace with `mkdtemp` and deletes only that workspace plus the Tart VMs it created; a VM is recorded as created only after its clone or install succeeded. Disks are created with `open(…, "xb")`, so an existing path is refused. The catalog stand-in is `catalog.json`, rewritten atomically, in the workspace (outside the VM and its disks) |
-| [test_harness.py](test_harness.py) | A local check that makes no Tart or S3 calls. It asserts three things: a sentinel left by an earlier run survives a failed run, an existing disk path is refused, and only the run workspace is removed. It passed on the Mac before the runs and passes on the workstation |
+| [test_harness.py](test_harness.py) | A local check with Tart and S3 calls stubbed. It asserts that:<br>• an existing disk path is refused and its bytes are kept;<br>• the real P2 and P4 `main` refuse an existing VM, delete nothing outside their workspace (foreign node/stage/restore sentinels survive) and issue no `tart stop/delete`;<br>• an abort with a live coordinator reaps its process group before cleanup;<br>• child roles skip the parent cleanup.<br>A negative control (reap disabled) makes it fail. It passes on the workstation and the Mac. The reap on abort (re-check N-01) was added after the retained runs and touches only the abort path |
 | [snap/](snap/) | `snap`, a minimal node-agent storage CLI on `rustic_core =0.14.0` / `rustic_backend =0.8.0` (no rustic CLI) |
 | [run.sh](run.sh) | Takes `~/.cache/hermes-verification.lock`, runs `cargo fmt`, `build --release` and `clippy -D warnings` (logged rc=0), starts SeaweedFS 4.54 in a fresh `sw-*` directory, runs the harness and exits with its rc. It logs the binary SHA-256, `rustc -vV` and source SHA-256s (`:9-16`) |
 | [p2-linux.log](p2-linux.log), [p2-macos.log](p2-macos.log) | The final runs on the MacBook, 2026-11-18, Linux first. snap binary `e91b43be…7f99dc1a4`; rustc 1.100.0 on aarch64-apple-darwin; logged source hashes equal the committed files |
-| [probe-macos.sh](probe-macos.sh) | A one-off probe of the macOS guest commands on a scratch clone. Its output is *narrated* (not retained). Unlike the harness, it stops and deletes its VM without checking that its own clone succeeded (S-02); do not reuse it as written |
+| (removed) `probe-macos.sh` | A one-off probe of the macOS guest commands on a scratch clone; its output was *narrated*. Deleted after review because it did not prove VM ownership before deleting (S-02); it remains in git history at `5b68549` |
 
 Environment:
 - Tart 2.41.1, Softnet fence on every boot (`--net-softnet-block 0.0.0.0/0`, allow only host→guest tcp/22). `tart exec` goes through the guest agent, not the network.
@@ -48,7 +48,7 @@ Earlier attempts on 2026-11-18 are *narrated*: their logs were overwritten or su
 | Step | Linux (`p2-linux.log`) | macOS (`p2-macos.log`) |
 |---|---|---|
 | Boot to agent ready (fenced): create / wake / branch | 8.1 / 4.8 / 4.7 s | 28.8 / 22.1 / 22.2 s |
-| Guest write reached the host data file after stop | PASS (`:24`) | PASS |
+| Guest write reached the host data file after stop | PASS (`:25`) | PASS |
 | Generation 1 capture (VM stopped), committed to the catalog | 15.2 s. Root 20 GB logical → 368,203,540 B packed (1,279 blobs); data 8,389,721 B; platform 1,629 B packed from `config.json` 279 B + `nvram.bin` 131,072 B (`:29-35`) | 117.7 s. Root 50 GB logical → 22,710,572,542 B packed (30,669 blobs); data 8,389,729 B; platform 587,127 B packed from `config.json` 587 B + `nvram.bin` 33,579,164 B (`:29-35`) |
 | Kill: the coordinator process group gets SIGKILL during the data-member upload | Coordinator and its `snap` upload both killed; gen 2 root had completed with 0 B added (parent match); no gen 2 in the persisted catalog; both local disks byte-identical (`:38-42`) | same (`:38-42`) |
 | Restart: a new reconciler process reads `catalog.json` | Forgot exactly 1 orphan (the completed gen 2 root) by ID; repository snapshots = catalog (`:43-45`) | same (`:43-45`) |
@@ -70,7 +70,7 @@ Earlier attempts on 2026-11-18 are *narrated*: their logs were overwritten or su
 | F-P2T-2 | **macOS branch works with copied NVRAM and a regenerated identity.** `tart set --random-serial` rewrites the ECID; the guest then reports a new serial and platform UUID and boots normally | Closes the "unmeasured" note in §5.3 |
 | F-P2T-3 | **macOS disk numbering is not a stable address.** In an earlier attempt (*narrated*, log not retained), the data disk was `/dev/rdisk0` on first boot and had another number after the restore. The harness now finds the disk by its exact size on every boot. That works for a single test disk; it is not a production rule | Design rule: the guest agent identifies member disks by a label or serial written at create time, and refuses ambiguous matches before writing |
 | F-P2T-4 | **An interrupted upload leaves unreferenced pack files**: 5 per kill in each retained run; earlier attempts saw 4–6 (*narrated*). `check` warns; nothing is corrupted. The normal prune removes them | Crash recovery is: on restart, reconcile the catalog (forget orphan snapshots by exact ID), then the scheduled prune. No extra repair step |
-| F-P2T-5 | **Sparse allocation keeps captures small.** macOS: 50 GB raw, 32.15 GB allocated in the restored file (31,401,696 KiB), 22.7 GB packed, 117.7 s capture / 54.1 s restore on loopback. Linux: 20 GB raw, 1.44 GB allocated, 368 MB packed, 15.2 s. Two different images: how cost scales with allocated vs logical size is *inferred*, not measured | Sizing input for §5.7 only; P8 measures real budgets |
+| F-P2T-5 | **Sparse allocation keeps captures small.** macOS: 50 GB raw, 32.16 GB allocated in the restored file (31,401,696 KiB), 22.7 GB packed, 117.7 s capture / 54.1 s restore on loopback. Linux: 20 GB raw, 1.44 GB allocated, 368 MB packed, 15.2 s. Two different images: how cost scales with allocated vs logical size is *inferred*, not measured | Sizing input for §5.7 only; P8 measures real budgets |
 
 ## Limits
 

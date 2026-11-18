@@ -59,6 +59,7 @@ G = {
 TENV = dict(os.environ, PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin", TART_NO_AUTO_PRUNE="1")
 OWNED = []  # tart VM names this run created (appended only after a successful clone/install); only these are deleted
 W = None  # this run's exclusive workspace; the only directory the harness deletes
+COORD = None  # coordinator child (own process group); finish() reaps it before deleting anything
 
 
 def log(*a):
@@ -297,7 +298,8 @@ def main():
         os.fsync(f.fileno())
     before = {"root": sha(f"{vm_dir('castellan-p2-a')}/disk.img"), "data": sha(data)}
     # The coordinator is its own process (own process group). Kill the whole group while the data member uploads.
-    coord = subprocess.Popen([sys.executable, "-u", os.path.abspath(__file__), OS, "coordinator", W, "2"],
+    global COORD
+    coord = COORD = subprocess.Popen([sys.executable, "-u", os.path.abspath(__file__), OS, "coordinator", W, "2"],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
     seen = []
     for line in coord.stdout:
@@ -437,7 +439,26 @@ def begin():
     return W
 
 
+def reap_coordinator():
+    """Kill and reap the coordinator's whole process group if it is still around; True when none remain."""
+    if COORD is None:
+        return True
+    try:
+        os.killpg(COORD.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    COORD.wait()
+    for _ in range(50):
+        if subprocess.run(["pgrep", "-g", str(COORD.pid)], capture_output=True).returncode == 1:
+            return True
+        time.sleep(0.1)
+    return False
+
+
 def finish(rc):
+    if not reap_coordinator():
+        log("cleanup: coordinator group still alive; leaving VMs and workspace in place")
+        sys.exit(rc or 1)
     for n in list(OWNED):
         subprocess.run([TART, "stop", n], capture_output=True, env=TENV, timeout=120)
         r = subprocess.run([TART, "delete", n], capture_output=True, env=TENV, timeout=120)

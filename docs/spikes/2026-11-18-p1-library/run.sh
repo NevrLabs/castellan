@@ -3,7 +3,7 @@
 # Credentials are throwaway values for a loopback-only SeaweedFS destroyed after the run; they are read
 # from the storage spike's s3.json and rustic-t1.toml and passed via env, never printed.
 cd ~/castellan-p1 && exec python3 - <<'EOF'
-import fcntl, subprocess, os, json, re, time, shutil, urllib.request
+import fcntl, subprocess, os, json, re, tempfile, time, shutil, urllib.request
 S = os.path.expanduser("~/castellan-storage-spike")
 P = os.path.expanduser("~/castellan-p1")
 s3 = json.load(open(f"{S}/s3.json"))["identities"][0]["credentials"][0]
@@ -16,7 +16,8 @@ with open(os.path.expanduser("~/.cache/hermes-verification.lock")) as l:
     def log(s): out.write(s + "\n"); out.flush()
     if subprocess.call(["pgrep", "-f", f"bin/weed server -dir={S}/sw"], stdout=subprocess.DEVNULL) == 0:
         log("FAIL: a SeaweedFS from the storage spike is still running"); log("exit=3"); raise SystemExit(3)
-    sw = f"{P}/sw"; shutil.rmtree(sw, ignore_errors=True); os.makedirs(sw)
+    own = tempfile.mkdtemp(prefix="run-", dir=P)  # the only directory this run deletes
+    sw = f"{own}/sw"; os.makedirs(sw)
     weed = subprocess.Popen([f"{S}/bin/weed", "server", f"-dir={sw}", "-ip=127.0.0.1", "-master.port=19333",
         "-master.volumeSizeLimitMB=1024", "-volume.port=18080", "-volume.max=30", "-filer.port=18888", "-s3",
         "-s3.port=18333", f"-s3.config={S}/s3.json", "-metricsPort=19324"],
@@ -33,11 +34,11 @@ with open(os.path.expanduser("~/.cache/hermes-verification.lock")) as l:
         log(f"bucket create: {'ok' if ok else r.stdout[-200:]!r}")
         if not ok: log("exit=4"); raise SystemExit(4)
         log(f"binary sha256: {subprocess.check_output(['shasum','-a','256',f'{P}/target/release/castellan-p1']).decode().split()[0]}")
-        rc = subprocess.call([f"{P}/target/release/castellan-p1", f"{S}/img/disk.raw", f"{P}/work"],
+        rc = subprocess.call([f"{P}/target/release/castellan-p1", f"{S}/img/disk.raw", f"{own}/work"],
                              stdout=out, stderr=subprocess.STDOUT, env=env)
         log(f"exit={rc}")
     finally:
         weed.terminate(); weed.wait(30)
-        shutil.rmtree(f"{P}/work", ignore_errors=True)
+        shutil.rmtree(own)
     raise SystemExit(rc)
 EOF
