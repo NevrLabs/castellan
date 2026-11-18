@@ -1,0 +1,14 @@
+[INFO] using config ./rustic-x.toml
+error: `rustic_core` experienced an error related to `credentials handling`.
+
+Message:
+The password that has been entered, seems to be incorrect. No suitable key found for the given password. Please check your password and try again.
+
+For more information, see: https://rustic.cli.rs/docs/errors/C002
+
+
+Some additional details ...
+
+Backtrace:
+disabled backtrace (set 'RUST_BACKTRACE="1"' environment variable to enable)
+

@@ -1,0 +1,17 @@
++ rustic -P rustic-t1 snapshots
+
+snapshots for (host [machine-a], label [], paths [d/disk.raw])
+| ID       | Time                | Host      | Label | Tags | Paths      | Files | Dirs |    Size |
+|----------|---------------------|-----------|-------|------|------------|-------|------|---------|
+| 59c653f3 | 2026-11-18 20:36:26 | machine-a |       | gen1 | d/disk.raw |     1 |    2 | 3.0 GiB |
+| 16ab2c7b | 2026-11-18 20:36:35 | machine-a |       | gen2 | d/disk.raw |     1 |    2 | 3.0 GiB |
+2 snapshot(s)
+
+snapshots for (host [machine-b], label [], paths [b/disk.raw])
+| ID       | Time                | Host      | Label | Tags   | Paths      | Files | Dirs |    Size |
+|----------|---------------------|-----------|-------|--------|------------|-------|------|---------|
+| 803748d1 | 2026-11-18 20:36:43 | machine-b |       | branch | b/disk.raw |     1 |    2 | 3.0 GiB |
+1 snapshot(s)
+
+total: 3 snapshot(s)
+rc=0

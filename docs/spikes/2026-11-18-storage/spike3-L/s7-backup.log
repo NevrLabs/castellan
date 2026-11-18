@@ -1,0 +1,12 @@
+[INFO] using config ./rustic-t1.toml
+[INFO] repository opendal:s3:castellan: password is correct.
+[INFO] using cache at /Users/rpw/Library/Caches/rustic/c832df041015d3d94c2a6d8020f53ed4e6e075ffee9c64b6493b7b25f1bcd989
+[INFO] using no parent
+[INFO] starting to backup ["disk.raw"] ...
+[INFO] Files:       1 new, 0 changed, 0 unchanged
+[INFO] Dirs:        1 new, 0 changed, 0 unchanged
+[INFO] Added to the repo: 300.1 MiB (raw: 300.2 MiB)
+[INFO] processed 1 files, 3.0 GiB
+[INFO] snapshot b5c5ac20 successfully saved.
+[INFO] backup of - done.
+rc=0 start=1795009026.587 end=1795009053.857

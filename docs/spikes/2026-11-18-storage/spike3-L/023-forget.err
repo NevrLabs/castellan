@@ -1,0 +1,7 @@
+[INFO] using config ./rustic-t1.toml
+[INFO] repository opendal:s3:castellan: password is correct.
+[INFO] using cache at /Users/rpw/Library/Caches/rustic/c832df041015d3d94c2a6d8020f53ed4e6e075ffee9c64b6493b7b25f1bcd989
+[INFO] snapshots:
+| ID       | Time                | Host      | Label | Tags   | Paths      | Action | Reason      |
+|----------|---------------------|-----------|-------|--------|------------|--------|-------------|
+| 803748d1 | 2026-11-18 20:36:43 | machine-b |       | branch | b/disk.raw | remove | if argument |

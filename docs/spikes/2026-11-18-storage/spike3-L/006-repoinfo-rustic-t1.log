@@ -1,0 +1,81 @@
++ rustic -P rustic-t1 repoinfo --json
+{
+  "files": {
+    "repo": [
+      {
+        "tpe": "key",
+        "count": 1,
+        "size": 363
+      },
+      {
+        "tpe": "snapshot",
+        "count": 3,
+        "size": 1591
+      },
+      {
+        "tpe": "index",
+        "count": 3,
+        "size": 62570
+      },
+      {
+        "tpe": "pack",
+        "count": 23,
+        "size": 586939269
+      }
+    ]
+  },
+  "index": {
+    "blobs": [
+      {
+        "blob_type": "tree",
+        "count": 6,
+        "size": 119881,
+        "data_size": 618775
+      },
+      {
+        "blob_type": "data",
+        "count": 1396,
+        "size": 586761078,
+        "data_size": 1463812096
+      }
+    ],
+    "blobs_delete": [
+      {
+        "blob_type": "tree",
+        "count": 0,
+        "size": 0,
+        "data_size": 0
+      },
+      {
+        "blob_type": "data",
+        "count": 0,
+        "size": 0,
+        "data_size": 0
+      }
+    ],
+    "packs": [
+      {
+        "blob_type": "tree",
+        "count": 3,
+        "min_size": 38378,
+        "max_size": 42284
+      },
+      {
+        "blob_type": "data",
+        "count": 20,
+        "min_size": 2380126,
+        "max_size": 34028224
+      }
+    ],
+    "packs_delete": [
+      {
+        "blob_type": "tree",
+        "count": 0
+      },
+      {
+        "blob_type": "data",
+        "count": 0
+      }
+    ]
+  }
+}rc=0

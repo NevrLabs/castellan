@@ -1,0 +1,2 @@
++ rustic -P rustic-t1 prune --keep-marked 0s
+rc=0

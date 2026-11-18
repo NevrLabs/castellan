@@ -1,0 +1,6 @@
+[INFO] using config ./rustic-t1.toml
+[INFO] repository opendal:s3:castellan: password is correct.
+[INFO] using no cache
+[INFO] total restore size: 3.0 GiB
+[WARN] Error Unexpected (temporary) at read, context: { url: http://127.0.0.1:18333/castellan/t1/data/1a/1adfb8a88d1ec4b5735deae08285993cfb7432e706f1ae56e981c42271eeb11b, called: reqwest::fetch, service: s3, path: data/1a/1adfb8a88d1ec4b5735deae08285993cfb7432e706f1ae56e981c42271eeb11b, range: 0-31143358, read: 5636096 } => read data from http response, source: error decoding response body at 1.453240544s, retrying Read (attempt 1)
+[WARN] Error Unexpected (temporary) at read, context: { url: http://127.0.0.1:18333/castellan/t1/data/74/745e5fdd6cdfc3d95a077bad36404073090e4bf1b35cd70cfbec0bf1be7d9aa8, called: reqwest::fetch, service: s3, path: data/74/745e5fdd6cdfc3d95a077bad36404073090e4bf1b35cd70cfbec0bf1be7d9aa8, range: 0-33556511, read: 14352384 } => read data from http response, source: error decoding response body at 1.579060972s, retrying Read (attempt 1)

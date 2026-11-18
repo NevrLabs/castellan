@@ -1,0 +1,6 @@
+[INFO] using config ./rustic-t1.toml
+[WARN] service=s3 name=castellan path=config: stat failed NotFound (persistent) at stat, context: { service_operation: HeadObject, uri: http://127.0.0.1:18333/castellan/t1/config, response: Parts { status: 404, version: HTTP/1.1, headers: {"accept-ranges": "bytes", "content-length": "270", "content-type": "application/xml", "server": "SeaweedFS 30GB 4.54", "vary": "Origin", "x-amz-request-id": "18E927278CC32B700CBB7B08", "date": "Wed, 18 Nov 2026 13:36:17 GMT"} }, service: s3, path: config }
+[WARN] service=s3 name=castellan path=config: stat failed NotFound (persistent) at stat, context: { service_operation: HeadObject, uri: http://127.0.0.1:18333/castellan/t1/config, response: Parts { status: 404, version: HTTP/1.1, headers: {"accept-ranges": "bytes", "content-length": "270", "content-type": "application/xml", "server": "SeaweedFS 30GB 4.54", "vary": "Origin", "x-amz-request-id": "18E927278CCE2020C4A224E5", "date": "Wed, 18 Nov 2026 13:36:17 GMT"} }, service: s3, path: config }
+[INFO] key fba11b3b successfully added.
+[INFO] repository c832df04 successfully created.
+[INFO] using cache at /Users/rpw/Library/Caches/rustic/c832df041015d3d94c2a6d8020f53ed4e6e075ffee9c64b6493b7b25f1bcd989

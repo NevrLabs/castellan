@@ -1,0 +1,83 @@
++ rustic -P rustic-t1 repoinfo --json
+{
+  "files": {
+    "repo": [
+      {
+        "tpe": "key",
+        "count": 1,
+        "size": 363
+      },
+      {
+        "tpe": "snapshot",
+        "count": 3,
+        "size": 1596
+      },
+      {
+        "tpe": "index",
+        "count": 1,
+        "size": 75063
+      },
+      {
+        "tpe": "pack",
+        "count": 32,
+        "size": 870608216
+      }
+    ]
+  },
+  "index": {
+    "blobs": [
+      {
+        "blob_type": "tree",
+        "count": 5,
+        "size": 132733,
+        "data_size": 618392
+      },
+      {
+        "blob_type": "data",
+        "count": 1584,
+        "size": 792457650,
+        "data_size": 1660944384
+      }
+    ],
+    "blobs_delete": [
+      {
+        "blob_type": "tree",
+        "count": 0,
+        "size": 0,
+        "data_size": 0
+      },
+      {
+        "blob_type": "data",
+        "count": 353,
+        "size": 77937059,
+        "data_size": 370147328
+      }
+    ],
+    "packs": [
+      {
+        "blob_type": "tree",
+        "count": 3,
+        "min_size": 38378,
+        "max_size": 52384
+      },
+      {
+        "blob_type": "data",
+        "count": 25,
+        "min_size": 6424405,
+        "max_size": 34028224
+      }
+    ],
+    "packs_delete": [
+      {
+        "blob_type": "tree",
+        "count": 0
+      },
+      {
+        "blob_type": "data",
+        "count": 4,
+        "min_size": 2380126,
+        "max_size": 33594545
+      }
+    ]
+  }
+}rc=0
