@@ -1,0 +1,135 @@
+
+For enterprise users, please visit https://seaweedfs.com for the SeaweedFS Enterprise Edition,
+which has advanced features, including data recovery, self-healing storage, customizable erasure coding, EC vacuum and repair, etc.
+versions: rustic v0.12.0 | version 30GB 4.54 5ef99c1d8dbbeb4a035c055e3b464620506aefac darwin arm64
+rustic sha256: ad012a7dfa6849200ed96225df9f22e3b5b703bef3117b1320a633423d72d0fe
+image: e808f7601334029cb2313691e85b603e01038a574b8955c0d01a3af23c4dabf1 apparent=3221225472 alloc_kib=1243744
+
+=== S0 fresh SeaweedFS + bucket  2026-11-18T13:02:35Z
+counters_before: PUT=0 GET=0 LIST=0 DELETE=0 HEAD=0
+created bucket castellan
+baseline counters: PUT=0 GET=0 LIST=1 DELETE=0 HEAD=0
+
+=== S1 init t1 and t2 (fixed_size 1MiB, datapack base 32MiB, growfactor 0 = fixed size)  2026-11-18T13:02:47Z
+counters_before: PUT=0 GET=0 LIST=1 DELETE=0 HEAD=0
+[INFO] key 72886d61 successfully added.
+[INFO] repository bc1bfd36 successfully created.
+s3_delta: PUT=262 GET=2 LIST=0 DELETE=0 HEAD=0
+
+=== S1b init t2  2026-11-18T13:02:48Z
+counters_before: PUT=262 GET=2 LIST=1 DELETE=0 HEAD=0
+[INFO] key 3e8909b6 successfully added.
+[INFO] repository 79b49b93 successfully created.
+s3_delta: PUT=262 GET=2 LIST=0 DELETE=0 HEAD=0
+
+=== S2 gen1 = pristine disk (machine A)  2026-11-18T13:02:49Z
+counters_before: PUT=524 GET=4 LIST=1 DELETE=0 HEAD=0
+gen1 sha256 e808f7601334029cb2313691e85b603e01038a574b8955c0d01a3af23c4dabf1
+summary: {'data_blobs': 1096, 'data_added': 1149445541, 'data_added_packed': 272207037, 'total_bytes_processed': 3221225472, 'total_duration': 1.488162}
+s3_delta: PUT=12 GET=3 LIST=3 DELETE=0 HEAD=0
+ASSERT PASS: gen1 packed 272207037 < 400 MB (disk 3 GiB, 1.2 GiB allocated)
+
+=== S3 gen2 = gen1 + 200 MiB urandom (4 x 50 MiB)  2026-11-18T13:02:58Z
+counters_before: PUT=536 GET=7 LIST=4 DELETE=0 HEAD=0
+gen2 sha256 4b501c262e76ec1df7a7c253876ce97a184547c85568eb13ed25b95bba141eaf
+summary: {'data_blobs': 200, 'data_added': 209921465, 'data_added_packed': 209770370, 'total_bytes_processed': 3221225472, 'total_duration': 1.207709}
+s3_delta: PUT=10 GET=3 LIST=3 DELETE=0 HEAD=0
+ASSERT PASS: gen2 packed 209770370 within [200,215] MiB
+
+=== S4 branch = gen1 + 100 MiB urandom (machine B)  2026-11-18T13:03:07Z
+counters_before: PUT=546 GET=10 LIST=7 DELETE=0 HEAD=0
+branch sha256 eb5396fc4ce35000fffd5ae8628e20fea3ad1dd86edda526cd527b0cb06ac73d
+summary: {'data_blobs': 100, 'data_added': 105063865, 'data_added_packed': 104903542, 'total_bytes_processed': 3221225472, 'total_duration': 0.947144}
+s3_delta: PUT=7 GET=3 LIST=3 DELETE=0 HEAD=0
+ASSERT PASS: branch packed 104903542 within [100,108] MiB (shares gen1)
+repo data packed after 3 snapshots: 559.6MiB
+32.5MiB
+| Total     |    30 |  559.8 MiB |
+| Data      |  1396 |    1.4 GiB |           559.6 MiB |
+| Total     |  1402 |    1.4 GiB |           559.7 MiB |
+| Tree packs |          3 |     37.5 KiB |     41.3 KiB |
+| Data packs |         20 |      2.3 MiB |     32.5 MiB |
+
+=== S5 cold sparse restore gen2 (no cache)  2026-11-18T13:03:16Z
+counters_before: PUT=553 GET=19 LIST=22 DELETE=0 HEAD=0
+s3_delta: PUT=0 GET=38 LIST=4 DELETE=0 HEAD=0
+restore_s=1.54 sha256=4b501c262e76ec1df7a7c253876ce97a184547c85568eb13ed25b95bba141eaf alloc_kib=1307648
+ASSERT PASS: gen2 restore byte-identical
+ASSERT PASS: sparse restore allocates 1307648 KiB < 1.7 GiB of 3 GiB apparent
+
+=== S6 tenant isolation  2026-11-18T13:03:25Z
+counters_before: PUT=553 GET=57 LIST=26 DELETE=0 HEAD=0
+The password that has been entered, seems to be incorrect. No suitable key found for the given password. Please check your password and try again.
+For more information, see: https://rustic.cli.rs/docs/errors/C002
+rc=1
+ASSERT PASS: t2 key refused on t1 repo (C002)
+ASSERT PASS: positive control: t1 key opens t1 repo
+ASSERT PASS: t2 repo empty, no t1 data
+
+=== S7 forced overlap: throttled stdin backup (gen3) with safe prune running inside it  2026-11-18T13:03:25Z
+counters_before: PUT=553 GET=65 LIST=31 DELETE=0 HEAD=0
+gen3 sha256 6462470d4d8cf7d80148c7aa232ce0f2de0580b82b0718e56fbc2f844a4d7848
+rc=0 start=1795007013.679 end=1795007041.105
+prune rc=0 start=1795007019.680 end=1795007019.908
+[INFO] to repack:          0 packs,          0 blobs,        0 B
+[INFO] to delete:          0 packs,          0 blobs,        0 B
+[INFO] remaining:                         1402 blobs,  559.7 MiB
+[INFO] unused size after prune:    3.8 MiB (0.69% of remaining size)
+[INFO] packs marked for deletion:          0,        0 B
+[INFO]  - keep marked:                     0,        0 B
+ASSERT PASS: backup rc=0 and prune rc=0
+ASSERT PASS: prune [1795007019.680,1795007019.908] fully inside backup [1795007013.679,1795007041.105]
+s3_delta: PUT=14 GET=6 LIST=7 DELETE=3 HEAD=0
+
+=== S8 integrity + cold restore of every snapshot  2026-11-18T13:04:01Z
+counters_before: PUT=567 GET=71 LIST=38 DELETE=3 HEAD=0
+ASSERT PASS: check --read-data rc=0
+ASSERT PASS: gen1 cold restore byte-identical
+ASSERT PASS: gen2 cold restore byte-identical
+ASSERT PASS: branch cold restore byte-identical
+ASSERT PASS: gen3 cold restore byte-identical
+s3_delta: PUT=0 GET=211 LIST=22 DELETE=0 HEAD=0
+
+=== S9 purge branch: forget exact ID, two-phase prune  2026-11-18T13:04:35Z
+counters_before: PUT=567 GET=282 LIST=60 DELETE=3 HEAD=0
+data packed before: 859.6MiB
+32.5MiB
+| bf9b1cb6 | 2026-11-18 20:03:15 | machine-b |       | branch | b/disk.raw | remove | if argument |
+[INFO] to repack:          0 packs,          0 blobs,        0 B
+[INFO] this removes:                         0 blobs,        0 B
+[INFO] to delete:          5 packs,        102 blobs,  100.0 MiB
+[INFO] remaining:                         1601 blobs,  759.7 MiB
+[INFO] unused size after prune:    3.8 MiB (0.51% of remaining size)
+[INFO] packs marked for deletion:          0,        0 B
+[INFO]  - keep marked:                     0,        0 B
+phase 1 (default keep-marked 23h): data packed 759.6MiB
+100.0MiB
+32.5MiB
+32.0MiB
+-- phase 2 simulated: --keep-marked 0s (allowed only with no concurrent access) --
+[INFO] to repack:          4 packs,        353 blobs,   74.3 MiB
+[INFO] this removes:                        12 blobs,    3.8 MiB
+[INFO] to delete:          0 packs,          0 blobs,        0 B
+[INFO] remaining:                         1691 blobs,  855.9 MiB
+[INFO] unused size after prune:  100.0 MiB (11.69% of remaining size)
+[INFO] packs marked for deletion:          5,  100.0 MiB
+[INFO]  - keep marked:                     0,        0 B
+data packed after: 755.7MiB
+74.3MiB
+32.5MiB
+32.0MiB
+s3_delta: PUT=5 GET=29 LIST=29 DELETE=9 HEAD=0
+freed 103.9 MiB (branch unique packed ~100 MiB)
+ASSERT PASS: purge reclaimed the branch's unique data
+ASSERT PASS: post-purge check --read-data rc=0
+ASSERT PASS: gen1 still restores byte-identical after purge
+ASSERT PASS: gen2 still restores byte-identical after purge
+ASSERT PASS: gen3 still restores byte-identical after purge
+
+=== S10 SeaweedFS physical reclaim (compaction)  2026-11-18T13:05:03Z
+counters_before: PUT=572 GET=504 LIST=107 DELETE=12 HEAD=0
+seaweed dir before: 1053116 KiB
+seaweed dir after: 850884 KiB
+
+=== DONE all assertions passed  2026-11-18T13:05:07Z  final counters: PUT=572 GET=504 LIST=107 DELETE=12 HEAD=0
+exit=0

@@ -5,7 +5,7 @@
 | Document | CAST-CONCEPT-001 r0.2 (draft; review round 1 applied, see §11) |
 | Owner | NevrLabs |
 | Intended use | Agree the concept and the spike scope before implementation. Not an implementation spec |
-| Status | Draft. Storage engine evidenced by [spike 2026-11-18](spikes/2026-11-18-storage/RESULTS.md); everything else is design intent |
+| Status | Draft. Storage engine evidenced by [spike 2026-11-18](spikes/2026-11-18-storage/RESULTS.md) (v2, all assertions passed, one local sample); everything else is design intent |
 
 ## 1. What Castellan is
 
@@ -132,7 +132,7 @@ flowchart LR
 | Full zero chunks dedup to **one** compressed/encrypted zero blob plus references | Unwritten space costs almost nothing | spike: 3 GiB disk with 1.2 GiB allocated stored 272 MB packed |
 | Incremental by content | gen2 with 200 MiB of incompressible changes stored 210 MB | spike |
 | Branches share their parent's chunks | A branch with 100 MiB of its own changes stored 105 MB | spike |
-| Sparse restore (`--sparse by-content`) | Restored file allocates only the non-zero data | spike v2 S5 (pending) |
+| Sparse restore (`--sparse by-content`) | Restored file allocates only the non-zero data | spike v2 S5: cold restore byte-identical, 1.25 GiB allocated of 3 GiB apparent (source 1.19 GiB) |
 | Discard/TRIM before a snapshot | Deleted files stop costing storage, **only where verified** | per-provider matrix below, P4 |
 
 **Discard matrix.** A provider advertises `discard` only after P4 has verified it on its pinned configuration. P4 checks that discarded ranges read back as zero from the raw export, and that the next snapshot's newly packed bytes drop. Unverified providers still work but are marked `reclaim=false`. Their snapshots grow until the disk is rewritten.
@@ -194,7 +194,7 @@ The upload always reads the immutable captured view, so the freeze lasts only fo
 | On-demand | API/CLI |
 
 **Pooling (configurable).** Pooling works at three separate levels:
-1. **In-backup packing:** chunks travel in 32 MiB packs, so a snapshot's S3 PUTs track changed compressed bytes ÷ 32 MiB plus a few metadata objects (spike: 11/10/7 PUTs for 260/200/100 MiB packed).
+1. **In-backup packing:** chunks travel in 32 MiB packs, so a snapshot's S3 PUTs track changed compressed bytes ÷ 32 MiB plus a few metadata objects (spike v2: 12/10/7 PUTs for 260/200/100 MiB packed).
 2. **Same-disk coalescing:** non-urgent triggers for one disk inside a batch window (default 5 min) collapse into one generation.
 3. **Node upload queue:** at most N concurrent uploads per node (default 2), with park, stop and on-demand jobs first.
 
@@ -363,7 +363,7 @@ Firecracker hosts run as nested VMs on the existing Proxmox cluster. The Mac pro
 | F01 job deadline vs prune grace | §5.6 job deadline, two-phase prune, no instant delete; §5.5 maintenance owner; P6 |
 | F02 S3 calls not constant | §5.1 fixed packs (growfactor 0); §5.4 three-level pooling; P6/P8 budgets |
 | F03 zero-chunk wording, crates, crypto name | §5.1, §5.2 |
-| F04–F06 spike evidence overstated | Spike re-run with assertions (spike v2); RESULTS corrected |
+| F04–F06 spike evidence overstated | Spike v2 re-run with assertions, exit 0, logs archived; RESULTS rewritten from the logs; v1 claims without a log marked narrated; limits L1–L10 listed |
 | F07 cross-provider boot contract | §4 arch column, §5.3 descriptor, canonical disk, round trip, bounds validation, managed Proxmox import; P3 |
 | F08 Tart platform state | §4, §5.1 platform bundle; P2 destroys all local state |
 | F09 TRIM per provider | §5.2 discard matrix and `reclaim=false`; P4 |

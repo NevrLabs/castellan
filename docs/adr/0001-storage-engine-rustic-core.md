@@ -31,8 +31,8 @@ Use `rustic_core` with:
 Castellan owns the catalog, policies and provider import/export around it.
 
 ## Consequences
-- Dedup, AES-256-CTR + Poly1305-AES encryption, packing (in-backup S3 pooling), retention and prune come from a maintained library. The library API surface was verified against source in review round 1. Measured: 3 snapshots of a 3 GiB disk stored in 559.7 MiB / 22 packs. Purge and concurrency results are in spike v2.
+- Dedup, AES-256-CTR + Poly1305-AES encryption, packing (in-backup S3 pooling), retention and prune come from a maintained library. The library API surface was verified against source in review round 1. Measured: 3 snapshots of a 3 GiB disk stored in 559.7 MiB / 22 packs. Spike v2 (all assertions passed, one local sample): cold sparse restore byte-identical, wrong tenant key refused (C002), a backup and a non-destructive prune overlapped cleanly, and purging a branch freed its 100 MiB with the other generations byte-identical.
 - Lock-free does not mean unbounded: parallel jobs must finish within prune's `keep_marked` grace (default 23 h), and `--instant-delete` is forbidden while anything accesses the repository.
 - No cross-tenant dedup, by design. Templates are stored once per tenant (accepted, see concept Q1).
-- Repository semantics (lock-free design, prune) must be validated under concurrency (spike S-4).
-- If the library API cannot do something the CLI does (spike S-3), we contribute upstream or fall back to option 3 with the same on-disk concepts.
+- Repository semantics (lock-free design, prune) must still be validated with a **destructive** prune during concurrent backups (spike limit L3, P6).
+- If the library API cannot do something the CLI does (spike limit L2, P1), we contribute upstream or fall back to option 3 with the same on-disk concepts.
