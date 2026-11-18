@@ -1,0 +1,111 @@
+
+=== 0 baseline  19:11:26
+GET=2 LIST=1 PUT=262
+stored_bytes 332 KiB (seaweed dir)
+
+=== 1 init t1 fixed_size 1MiB, datapack 32MiB  19:11:27
+[INFO] using cache at /Users/rpw/Library/Caches/rustic/f9a2e2e38d433bdecd42449e419f34186bd8d842c1714943d647994829e5718d
+GET=4 LIST=1 PUT=524
+
+=== 2 gen1 = pristine Debian disk (3 GiB apparent, 1.2 GiB data)  19:11:27
+e808f7601334029cb2313691e85b603e01038a574b8955c0d01a3af23c4dabf1  d/disk.raw
+{'data_blobs': 1096, 'data_added': 1149445541, 'data_added_packed': 272207036, 'total_bytes_processed': 3221225472, 'total_duration': 1.324219}
+real 1.52
+GET=7 LIST=4 PUT=535
+stored_bytes 269292 KiB (seaweed dir)
+
+=== 3 gen2 = gen1 + 200 MiB changed (random at 4 offsets inside root partition)  19:11:35
+0437d0ac3e991d4bf2640fa4f263fbde40fa619031cae0654e65a20d5958a8d5  d/disk.raw
+{'data_blobs': 200, 'data_added': 209921462, 'data_added_packed': 209770350, 'total_duration': 1.201254}
+real 1.40
+GET=10 LIST=7 PUT=545
+stored_bytes 499888 KiB (seaweed dir)
+
+=== 4 branch = gen1 + 100 MiB different change (separate machine)  19:11:44
+0c83e1534b67eeed61b2a602f40698ef57585dce9cc16fc50ddc3b3f6d0d4f00  b/disk.raw
+{'data_added': 105063865, 'data_added_packed': 104903550}
+GET=13 LIST=10 PUT=552
+stored_bytes 631992 KiB (seaweed dir)
+
+=== 5 snapshots + repo stats  19:11:52
+|----------|---------------------|----------------|-------|--------|------------|-------|------|---------|
+| f21d847a | 2026-11-18 19:11:51 | branch-machine |       | branch | b/disk.raw |     1 |    2 | 3.0 GiB |
+1 snapshot(s)
+
+snapshots for (host [macbook-lan.lan], label [], paths [d/disk.raw])
+| ID       | Time                | Host            | Label | Tags | Paths      | Files | Dirs |    Size |
+|----------|---------------------|-----------------|-------|------|------------|-------|------|---------|
+| 56274dbf | 2026-11-18 19:11:34 | macbook-lan.lan |       | gen1 | d/disk.raw |     1 |    2 | 3.0 GiB |
+| d4bb3e1a | 2026-11-18 19:11:43 | macbook-lan.lan |       | gen2 | d/disk.raw |     1 |    2 | 3.0 GiB |
+2 snapshot(s)
+
+total: 3 snapshot(s)
+| Pack      |    22 |  559.7 MiB |
+| Total     |    29 |  559.8 MiB |
+
+
+| Blob type | Count | Total Size | Total Size in Packs |
+|-----------|-------|------------|---------------------|
+| Tree      |     6 |  604.3 KiB |           117.0 KiB |
+| Data      |  1396 |    1.4 GiB |           559.6 MiB |
+| Total     |  1402 |    1.4 GiB |           559.7 MiB |
+
+| Blob type  | Pack Count | Minimum Size | Maximum Size |
+|------------|------------|--------------|--------------|
+| Tree packs |          3 |     37.5 KiB |     41.3 KiB |
+| Data packs |         19 |      1.0 MiB |     33.0 MiB |
+
+=== 6 restore gen2 -> verify hash + sparseness  19:11:53
+gen2 id: d4bb3e1adf7f6dd388c24346a02643441b1638ef8caa4fa37e3a9a671176d799
+real 2.63
+user 3.51
+sys 1.48
+0437d0ac3e991d4bf2640fa4f263fbde40fa619031cae0654e65a20d5958a8d5  rs/d/disk.raw
+0437d0ac3e991d4bf2640fa4f263fbde40fa619031cae0654e65a20d5958a8d5  d/disk.raw
+6291456 -rw-r--r--  1 rpw  staff  3221225472 Nov 18 19:11 rs/d/disk.raw
+3.0G	rs/d/disk.raw
+GET=50 LIST=22 PUT=552
+
+=== 7 tenant isolation: t2 password cannot open t1  19:12:03
+
+For more information, try '--help'.
+
+=== 8 forget gen1 + prune -> reclaim, gen2/branch still restorable  19:12:03
+stored_bytes 631992 KiB (seaweed dir)
+Backtrace:
+disabled backtrace (set 'RUST_BACKTRACE="1"' environment variable to enable)
+
+[INFO] unused size after prune:    1.7 MiB (0.31% of remaining size)
+[INFO] packs marked for deletion:          0,        0 B
+[INFO]  - complete deletion:               0,        0 B
+[INFO]  - keep marked:                     0,        0 B
+[INFO]  - recover:                         0,        0 B
+real 0.63
+user 1.08
+sys 0.04
+GET=60 DELETE=3 LIST=28 PUT=555
+stored_bytes 668864 KiB (seaweed dir)
+[INFO] using cache at /Users/rpw/Library/Caches/rustic/4b05f4ce540a1ee377f3d0a882f60d83d84abbcc65a8f1676f1ac52f4a79dd0b
+[WARN] Error Unexpected (temporary) at read, context: { url: http://127.0.0.1:18333/castellan/t1/data/69/69def5bddb9519a26e82cd1c171249f72569fe9b1793fb254fa3ba6170c9562f, called: reqwest::fetch, service: s3, path: data/69/69def5bddb9519a26e82cd1c171249f72569fe9b1793fb254fa3ba6170c9562f, range: 0-34263186, read: 18612224 } => read data from http response, source: error decoding response body at 1.521722794s, retrying Read (attempt 1)
+[WARN] Error Unexpected (temporary) at read, context: { url: http://127.0.0.1:18333/castellan/t1/data/de/de9bfc38dd49d7df3b035386ce52b22ce9ca5e5cf1f01fad8429ebcb5186db40, called: reqwest::fetch, service: s3, path: data/de/de9bfc38dd49d7df3b035386ce52b22ce9ca5e5cf1f01fad8429ebcb5186db40, range: 0-34436303, read: 31128976 } => read data from http response, source: error decoding response body at 1.079999022s, retrying Read (attempt 1)
+
+=== 9 concurrent backup + prune (lock behaviour)  19:12:06
+[INFO] snapshot e8dfd3a3 successfully saved.
+[INFO] backup of d/disk.raw done.
+backup rc=0
+[INFO]  - complete deletion:               0,        0 B
+[INFO]  - keep marked:                     3,   35.4 MiB
+[INFO]  - recover:                         0,        0 B
+prune rc=0
+[INFO] repository opendal:s3:castellan: password is correct.
+[INFO] using cache at /Users/rpw/Library/Caches/rustic/4b05f4ce540a1ee377f3d0a882f60d83d84abbcc65a8f1676f1ac52f4a79dd0b
+| 56274dbf | 2026-11-18 19:11:34 | macbook-lan.lan |       | gen1 | d/disk.raw |     1 |    2 | 3.0 GiB |
+| d4bb3e1a | 2026-11-18 19:11:43 | macbook-lan.lan |       | gen2 | d/disk.raw |     1 |    2 | 3.0 GiB |
+| e8dfd3a3 | 2026-11-18 19:12:07 | macbook-lan.lan |       | gen3 | d/disk.raw |     1 |    2 | 3.0 GiB |
+3 snapshot(s)
+
+total: 4 snapshot(s)
+
+=== done  19:12:10
+GET=133 DELETE=5 LIST=49 PUT=572
+stored_bytes 1028392 KiB (seaweed dir)
