@@ -1,0 +1,65 @@
++ cargo fmt
+rc=0
++ cargo build --release
+    Finished `release` profile [optimized] target(s) in 0.72s
+rc=0
++ cargo clippy --release -- -D warnings
+    Finished `release` profile [optimized] target(s) in 0.29s
+rc=0
+snap sha256 6d6dfc36434c6d5b51b72914a56371f342fda8bc596c3c27dbfbc57500f5e710
+bucket create: ok
+tart 2.41.1; image ghcr.io/cirruslabs/debian@sha256:e3dae8c6c653070318b620502abe84df9a90372a2bbd6026e0138b23045c411d
+
+=== P2-1 create, exec
+boot castellan-p2-a: guest agent ready in 8.7 s
+identity: guest ['91e3ee8b-8aca-2a41-b2bc-9de47022cd6b'], config ecid absent
+exec: root marker e4418c00d4dc9092…, data marker ded6ed31424ebe53… on /dev/vdb, MAC 66:73:79:cf:c2:07
+stop castellan-p2-a: tart run exited rc=0
+ASSERT PASS: guest data-disk write is in the host file after stop
+
+=== P2-2 capture (stopped) + commit machine generation 1
+capture gen=1 root: {'data_added_packed': 368200818, 'data_blobs': 1278, 'id': '4ecff6e8955227b12378b9960f759c78ebe4a2ee87f6f56d38c18230c85aa303', 'parent': None, 'total_bytes': 20000000000}
+capture gen=1 data: {'data_added_packed': 8389719, 'data_blobs': 8, 'id': '33e5a87a4f296df76a4e8bfc56c4d1c16105dcdbc30a60c63f8373df6d5303c5', 'parent': None, 'total_bytes': 1073741824}
+capture gen=1 platform: {'data_added_packed': 1623, 'data_blobs': 2, 'id': '8949401143315e8d299fccc47ca44755f336fd7606eae61ce08255f429e68835', 'parent': None, 'total_bytes': 131351}
+generation 1 committed in 15.8 s: {'root': '4ecff6e8955227b12378b9960f759c78ebe4a2ee87f6f56d38c18230c85aa303', 'data': '33e5a87a4f296df76a4e8bfc56c4d1c16105dcdbc30a60c63f8373df6d5303c5', 'platform': '8949401143315e8d299fccc47ca44755f336fd7606eae61ce08255f429e68835'}
+
+=== P2-3 failure case: kill one member's upload
+capture gen=2 root: {'data_added_packed': 0, 'data_blobs': 0, 'id': 'e05502c343400379e29ce2950485d6302a5534d2ae2c354b8d4c81f9fb6d0d51', 'parent': '4ecff6e8955227b12378b9960f759c78ebe4a2ee87f6f56d38c18230c85aa303', 'total_bytes': 20000000000}
+capture gen=2: member data upload killed mid-flight (rc=-9)
+ASSERT PASS: killed member: no generation 2 published, both local disks intact
+reconcile: 1 orphan snapshot(s) not in the catalog: ['e05502c343400379e29ce2950485d6302a5534d2ae2c354b8d4c81f9fb6d0d51']
+ASSERT PASS: reconcile forgot the orphan by exact ID; repository equals the catalog
+
+=== P2-4 destroy ALL local state
+ASSERT PASS: VM dir (disk, config.json with MAC, nvram.bin) and data disk deleted
+
+=== P2-5 wake from S3 alone: verify before boot, then boot + exec
+ASSERT PASS: wake: all 4 members restored from S3 byte-identical before boot (root alloc 1405428 KiB of 19531250 KiB)
+restore of 4 members took 12.2 s
+boot castellan-p2-a: guest agent ready in 5.2 s
+ASSERT PASS: wake: root-fs marker and data-disk marker identical inside the guest
+ASSERT PASS: wake: MAC preserved (66:73:79:cf:c2:07)
+OBSERVE wake identity ['bdd6466b-2f77-fd47-a3e8-aa9e389ee551'] (before ['91e3ee8b-8aca-2a41-b2bc-9de47022cd6b']); Tart Linux config stores no machine identifier
+stop castellan-p2-a: tart run exited rc=0
+
+=== P2-6 branch from the same generation: new MAC, same data
+ASSERT PASS: branch: all 4 members restored from S3 byte-identical before boot (root alloc 1392116 KiB of 19531250 KiB)
+boot castellan-p2-b: guest agent ready in 7.0 s
+ASSERT PASS: branch: new MAC 9e:41:f4:53:d7:07 (source 66:73:79:cf:c2:07)
+OBSERVE branch identity ['fb435503-8374-ee48-bc5a-afa93e234afb'] (source ['91e3ee8b-8aca-2a41-b2bc-9de47022cd6b'])
+ASSERT PASS: branch: both markers identical inside the guest
+stop castellan-p2-b: tart run exited rc=0
+
+=== P2-7 repository integrity, then clean up the interrupted upload's packs
+check: {'check': 'ok', 'findings': ["Warn: pack 0f8c9624 not referenced in index. Can be a parallel backup job. To repair: 'rustic repair index'.", "Warn: pack 95d62f53 not referenced in index. Can be a parallel backup job. To repair: 'rustic repair index'.", "Warn: pack dc098541 not referenced in index. Can be a parallel backup job. To repair: 'rustic repair index'.", "Warn: pack fc609b0f not referenced in index. Can be a parallel backup job. To repair: 'rustic repair index'."]}
+ASSERT PASS: check (read all data) reports no errors
+packs left by the killed upload (check warnings): 4
+prune phase 1: {'pack_files_after': 20, 'packs_unref_before': 4, 'prune_keep_marked_h': 23}
+prune phase 2: {'pack_files_after': 16, 'packs_unref_before': 0, 'prune_keep_marked_h': 0}
+ASSERT PASS: two-phase prune removed the 4 unreferenced pack(s) of the killed upload; check is clean
+
+=== DONE all P2 tart-linux assertions passed
+cleanup: tart delete castellan-p2-b rc=0
+InternetSharing plist sha256 before=['d1b7af76d001b6eaebfb53b1532bea8d88bc9d87a9432bf88c9262d00ef06c79'] after=['d1b7af76d001b6eaebfb53b1532bea8d88bc9d87a9432bf88c9262d00ef06c79'] (Softnet rewrites bootpd lease time; same values each run)
+exit=0
+tart vms left: 

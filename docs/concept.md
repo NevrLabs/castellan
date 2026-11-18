@@ -179,10 +179,10 @@ The round trip therefore never loses the boot partition.
 |---|---|---|
 | Hardware model | Preserved | Preserved; the target node must report it as supported (`capabilities().platform`) |
 | NVRAM/EFI variable store (auxiliary storage) | Preserved | Copied from the source generation; it is bound to the hardware model, which is unchanged |
-| Machine identifier (macOS ECID / generic machine identifier) | Preserved | Regenerated |
+| Machine identifier (macOS ECID; Tart Linux stores none and gets a new DMI UUID every boot, so its identity is in-disk) | Preserved (macOS) | Regenerated |
 | MAC address (stored in the platform bundle, §5.1) | Preserved | Regenerated |
 
-That a macOS guest boots with a regenerated machine identifier plus copied auxiliary storage is unmeasured; P2 must prove it.
+A macOS guest boots with a regenerated machine identifier plus copied auxiliary storage: measured in [spike P2 Tart](spikes/2026-11-18-p2-tart/RESULTS.md) (F-P2T-1, F-P2T-2). Guest agents address member disks by a stable label, never by enumeration order (F-P2T-3).
 
 **Placement compatibility:** a generation can branch onto a provider only if the architecture matches, the boot mode is supported and, for Tart, the hardware model is supported on the target node. x86_64 Linux runs on `firecracker`, `proxmox-vm` and `proxmox-lxc`. arm64 Linux runs on `tart`. macOS runs only on `tart`. Converting between architectures is out of scope.
 
@@ -383,7 +383,7 @@ Each fence is re-verified against §6 before reuse. PBS-backed named disks are *
 
 ## 9. Spike plan
 
-Status: **P1 passed** ([spike P1 2026-11-18](spikes/2026-11-18-p1-library/RESULTS.md); findings F-P1-1 to F-P1-4). P2–P8 are planned.
+Status: **P1 passed** ([spike P1 2026-11-18](spikes/2026-11-18-p1-library/RESULTS.md); findings F-P1-1 to F-P1-4). **P2 passed for Tart Linux and Tart macOS** ([spike P2 Tart](spikes/2026-11-18-p2-tart/RESULTS.md); F-P2T-1 to F-P2T-5); P2 for proxmox-vm, proxmox-lxc and firecracker needs homelab approval. P3–P8 are planned.
 
 | Step | Pass criterion |
 |---|---|
