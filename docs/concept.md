@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Document | CAST-CONCEPT-001 r0.4 (draft; review rounds 1–3 applied, see §11) |
+| Document | CAST-CONCEPT-001 r0.5 (approved with changes in review round 4; changes applied, see §11) |
 | Owner | NevrLabs |
 | Intended use | Agree the concept and the spike scope before implementation. Not an implementation spec |
-| Status | Draft. Storage engine evidenced by [spike 2026-11-18](spikes/2026-11-18-storage/RESULTS.md) (strict run v4, all assertions passed, one local sample); everything else is design intent |
+| Status | Draft. Storage engine evidenced by [spike 2026-11-18](spikes/2026-11-18-storage/RESULTS.md) (run v4, all assertions passed, one local sample); everything else is design intent |
 
 ## 1. What Castellan is
 
@@ -238,7 +238,7 @@ Separate generations are never merged into shared packs. Request budgets are mea
 
 **Lifecycle rules**
 - **The recovery unit is the machine generation** (§5.5). Retention, pin, purge, trash, undo and expire all act on whole machine generations; no operation ever removes one member snapshot while another member of the same generation is kept.
-- **Purge** is a catalog **tombstone only**, for a whole machine. Every repository snapshot is kept, so **undo** restores visibility instantly for 7 days.
+- **Purge** is a catalog **tombstone only**, at one of two scopes: **idle purge** tombstones a whole machine (all its unpinned generations); **generation delete** (`snapshot delete`, or retention dropping a generation) tombstones one machine generation. Both keep every member snapshot and the platform bundle, respect pins and readers, and can be **undone** for 7 days with no data movement.
 - **Expire** happens after the grace, under the tenant maintenance lease. In one catalog transaction it computes the set of machine generations to remove, drops any generation that is pinned, not in trash or has an in-flight reader (restore, branch, upload), and only then `forget`s the exact member snapshot IDs of the generations left in the set.
 - **Prune** is two-phase:
   1. Unused packs are marked.
@@ -266,6 +266,9 @@ stateDiagram-v2
   Parked --> Trash: purge
   Trash --> Parked: undo
   Trash --> [*]: expire
+  Running --> Parked: destroy
+  Stopped --> Parked: destroy
+  Parked --> Trash: destroy --with-disks
   note right of Running
     stop failed: stays Running, no capture
   end note
@@ -282,8 +285,9 @@ stateDiagram-v2
 | capture or upload failed | Stays `Stopped` with every local disk intact |
 | wake | Admission check (§5.7), restore the whole machine generation, verify hashes, then start |
 | restore or start failed | Stays `Parked`. Partial local restores are removed; the repository copy is untouched |
-| purge | Whole machine unused for 90 days with no pinned generation: catalog tombstone only. Pinned generations stay visible and the machine stays out of trash |
+| purge | Idle purge: whole machine unused for 90 days with no pinned generation, catalog tombstone only; pinned generations stay visible and the machine stays out of trash. A generation delete or retention drop tombstones that one generation the same way, without changing the machine's state |
 | undo | Within 7 days: visible again, no data movement |
+| destroy | Provider resources and local disks removed; the machine generations remain, so the machine is `Parked` (detached). With `--with-disks` it goes straight to `Trash` |
 | expire | Recheck pins and readers per generation, `forget` the exact member IDs of whole generations only, two-phase prune |
 
 `destroy` removes the machine's runtime (provider resources, local disks). Its machine generations stay in the catalog as a **detached machine**, which is in state `Parked`: still wakeable (onto any compatible node) or branchable as a whole, following the idle purge clock. `destroy --with-disks` purges the detached machine straight into trash. A parked machine cannot be `start`ed; it must be woken.
@@ -336,7 +340,7 @@ Session leases are issued by the holder of the machine lease, or directly by the
 
 | Provider | Node agent runs on | Channel to the guest | Platform API (guest never reaches it) | Where the fence attaches (outside the guest) |
 |---|---|---|---|---|
-| `firecracker` | Inside the Firecracker host VM | vsock to the guest agent; no IP path | Firecracker API socket on the host VM. The control plane reaches the node agent over mTLS; the host VM's own fence admits only that | **Inner:** nftables in the host VM on each microVM's tap device (forward and input chains): default drop, allow only the proxy address:port and the resolver, no input from the tap to the host VM. **Outer:** the host VM itself is a `proxmox-vm` guest and gets that row's fence, admitting only mTLS to the control plane, S3 and the proxy |
+| `firecracker` | Inside the Firecracker host VM | vsock to the guest agent; no IP path | Firecracker API socket on the host VM. The control plane reaches the node agent over mTLS | **Inner:** nftables in the host VM on each microVM's tap device (forward and input chains): default drop, allow only the proxy address:port and the resolver, no input from the tap to the host VM. **Outer:** the host VM is a **trusted node**, not a tenant guest, so the tenant-guest rules of §6 do not apply to it. Its own fence (Proxmox firewall on its tap, policy DROP) allows: control plane ↔ node agent mTLS, node agent → tenant S3 endpoints for jobs, and node → proxy/resolver; it denies everything else, including any traffic arriving from microVM taps |
 | `proxmox-vm` | The Proxmox node | virtio-serial (QEMU guest agent), plus SSH from the node agent to the guest's fenced address for sessions | Proxmox API on the node, called by the node agent only | The guest NIC sits on a dedicated SDN vnet whose only gateway is the Castellan router (nftables, default deny; the homelab CT1130 pattern), plus the Proxmox firewall on the VM's tap with policy DROP and the same allow rules |
 | `proxmox-lxc` | The Proxmox node | `pct exec` from the host; no network path | Proxmox API on the node | The CT's veth on the same vnet and router as `proxmox-vm`, plus the Proxmox firewall on the veth with policy DROP |
 | `tart` | The Mac | SSH from the Mac to the guest, admitted by the Softnet rule `in proto tcp @host port 22` | `tart` CLI on the Mac | Softnet on the Mac: `--net-softnet-block 0.0.0.0/0` plus allow rules for SSH in and the proxy address:port out. Softnet forwards IPv4 and ARP only, so IPv6 is dropped |
@@ -387,7 +391,7 @@ Each fence is re-verified against §6 before reuse. PBS-backed named disks are *
 | P4 Only-needed-data | On a machine at rest, take generation g0. Write a unique, incompressible, fsynced 1 GiB file and take g1 (adds ≥ 1 GiB packed). Delete the file, trim (per §5.2) and take g2. Pass: the raw export of g2 reads zero over the file's former ranges, and g2 adds < 50 MiB packed over g1. Expire g1 and prune: the 1 GiB becomes logically free. Run per provider; a failure marks `reclaim=false` |
 | P5 Park/wake/purge | Park then wake: every disk byte-identical before boot. Machine lease **release and expiry** each park the machine (or stop it, per option), close its streams, end its detached jobs and sessions, and keep its disks; both also hold across a control-plane restart and a node restart during the operation. Two-disk generation {A, B}: pinning A keeps B and the platform bundle through expire; purge then undo of the machine restores both disks; a detached machine (after `destroy`) wakes as a whole. Purge then undo on day 6.9 restores. A pinned disk racing expire is not deleted. Kill node or control plane at each step: no data loss, reconcile is clean. After expire + `keep_marked` + prune, ≥ 95 % of the purged disk's unique packed bytes are logically free. On SeaweedFS, physical space returns after vacuum |
 | P6 Pooling + concurrency | 3 GiB disk with ≤ 200 MiB changed: ≤ 15 PUTs per snapshot (cold and warm cache, retries counted). Forced overlap of 4 backups with 2 prune runs in which **at least one pack is marked, one repacked and one marked pack deleted** during the backups (receipts from `repoinfo --json` and S3 DELETE counts): all rc 0, `check --read-data` clean, every generation restores byte-identical. Also: a backup stalled past the job deadline is fenced and its upload refused; a cancelled backup leaves no catalog record and its orphan is forgotten by reconciliation; a restore reader that outlives its deadline is refused; a backup that re-uses a pack marked by a concurrent prune makes the next prune **recover** that pack (receipt: `recover` count ≥ 1, pack still present, restore byte-identical); a fault-injected retry of a snapshot job publishes exactly one machine generation, and the attempts are counted. A stale writer (expired token) is refused |
-| P7 Security | • LXC refused when switch off or tenant not trusted<br>• wrong-tenant API call refused<br>• cross-prefix S3 DELETE denied<br>• replayed job refused<br>• branch: source credentials refused during first boot, new host key differs, lying/failed agent keeps the clone quarantined<br>• session **close and expiry** kill existing streams and detached processes, on Linux and (before macOS sessions are enabled) on macOS, also when the guest agent, the node agent or the control plane restarts during the teardown<br>• fence: every blocked route in §6 denied with known-live controls; every management channel in §6 works; a guest-initiated connection to the node is dropped; guest root changing its routes and addresses gains nothing; killing the fence process (for example Softnet) stops the machine |
+| P7 Security | • LXC refused when switch off or tenant not trusted<br>• wrong-tenant API call refused<br>• cross-prefix S3 DELETE denied<br>• replayed job refused<br>• branch: source credentials refused during first boot, new host key differs, lying/failed agent keeps the clone quarantined<br>• session **close and expiry** kill existing streams and detached processes, on Linux and (before macOS sessions are enabled) on macOS, also when the guest agent, the node agent or the control plane restarts during the teardown<br>• fence on **tenant guests**: every blocked route in §6 denied with known-live controls; every management channel in §6 works; a guest-initiated connection to the node is dropped; guest root changing its routes and addresses gains nothing; killing the fence process (for example Softnet) stops the machine<br>• Firecracker outer host: its allow list (mTLS, tenant S3, proxy/resolver) works, everything else is denied, and traffic from a microVM tap to the host is dropped |
 | P8 R2 | Repeat P5 and P6 on R2: ≥ 5 cold and 5 warm samples, each for a Linux and a macOS machine, with the node's pack cache emptied for cold samples. Record p50/p95 wake time, request counts and node bandwidth; set the v1 budgets and the §5.7 provisional limits from them |
 
 Firecracker hosts run as nested VMs on the existing Proxmox cluster. The Mac provides `tart`.
@@ -396,7 +400,7 @@ Firecracker hosts run as nested VMs on the existing Proxmox cluster. The Mac pro
 
 | ID | Item | Plan |
 |---|---|---|
-| Q1 | Template storage is duplicated per tenant (about 272 MB per Debian base per tenant) | Accept for v1. Revisit with a shared read-only template repo if tenant count makes it material |
+| Q1 | Template storage is duplicated per tenant (about 273 MB per Debian base per tenant, spike v4, one sample) | Accept for v1. Revisit with a shared read-only template repo if tenant count makes it material |
 | Q2 | Lazy boot (start before the whole disk is restored) | Not v1. Evaluate overlaybd/ublk on Firecracker nodes, or an NBD server over `rustic_core` range reads |
 | Q3 | Concurrency safety and maintenance ownership at many concurrent jobs | Job deadline below `keep_marked`, one fenced maintenance owner per tenant (§5.5–5.6). Prove in P6 |
 | Q4 | SeaweedFS physical reclaim after deletes | Schedule `volume.vacuum`; measure in P5 |
@@ -412,6 +416,7 @@ Firecracker hosts run as nested VMs on the existing Proxmox cluster. The Mac pro
 | 1 | `3187bb8` (r0.1) | HOLD: 1 BLOCKER, 17 MAJOR, 2 MINOR | Applied in r0.2; closure map below |
 | 2 | `6d4d683` (r0.2) | HOLD: 0 BLOCKER, 6 MAJOR, 4 MINOR | Applied in r0.3; closure map below |
 | 3 | `c0c3b5a` (r0.3) | HOLD: 0 BLOCKER, 2 MAJOR, 4 MINOR | Applied in r0.4; closure map below |
+| 4 | `da17ae7` (r0.4) | **APPROVE-WITH-CHANGES**: 0 BLOCKER, 0 MAJOR, 5 MINOR | The five listed edits applied in r0.5; closure map below |
 
 | Finding | Closed in |
 |---|---|
@@ -453,9 +458,21 @@ Firecracker hosts run as nested VMs on the existing Proxmox cluster. The Mac pro
 
 | Finding | Severity | Closed in |
 |---|---|---|
-| R3-01 v3 parse/metrics fail-open, aggregate phase checks | MAJOR | Spike v4: `spike4_check.py` (no success fallback; selftest with 14 negative controls runs first), metrics endpoint and body validated, forget checks absence plus kept IDs, phase 1/2 asserted on exact pack-ID sets and marked IDs, S7 prune through `run`. Exit 0. RESULTS rewritten from v4; v3 marked superseded with its gaps named (also closes R2-01) |
+| R3-01 v3 parse/metrics fail-open, aggregate phase checks | MAJOR | Spike v4: `spike4_check.py` (selftest with 14 negative controls runs first; residual gaps in round 4, R4-01, recorded as limit L13), metrics endpoint and body validated, forget checks absence plus kept IDs, phase 1/2 asserted on exact pack-ID sets and marked IDs, S7 prune through `run`. Exit 0. RESULTS rewritten from v4; v3 marked superseded with its gaps named (also closes R2-01) |
 | R3-02 pins/trash can split a machine generation | MAJOR | Glossary pin; §5.5 writer lease; §5.6 unit = machine generation for retention, pin, purge, trash, undo, expire; expire computes the whole set in one transaction; `destroy` leaves a detached machine (Parked), not orphan disks; transition table; §7 CLI; P5 two-disk pin/undo/detached cases (also closes R2-04) |
 | R3-03 release/restart and recovered-pack/retry cases | MINOR | P5 machine release and expiry with control-plane and node restarts; P6 recovered pack and fault-injected retry; P7 session close and expiry across guest-agent, node-agent and control-plane restarts (also closes R2-05, R2-07, R2-10) |
 | R3-04 MAC has no durable home | MINOR | §5.1 platform bundle stores every NIC's MAC; §5.3 table points to it; P2 compares on wake, differs on branch (also closes R2-06) |
 | R3-05 payload vs objects, HEAD metric, narrated attempts | MINOR | RESULTS: live payload and pack objects reported separately; pending bytes labelled indexed payload; counter source named, HEAD=0 called a metric gap (L11); final, baseline and delta stated; failed v3 attempts marked narrated; ADR states both payload and object bytes (also closes R2-03) |
 | R3-06 per-provider fence attachment | MINOR | §6 management table gains "where the fence attaches" (inner and outer Firecracker, vnet router plus Proxmox firewall on tap or veth, Softnet), with IPv6 and DNS rules (also closes R2-08) |
+
+**Round 4** (`da17ae7`, r0.4): APPROVE-WITH-CHANGES, 0 BLOCKER, 0 MAJOR, 5 MINOR. Report: [reviews/2026-11-18-concept-review-r4.md](reviews/2026-11-18-concept-review-r4.md). The reviewer's five exact edits are applied in r0.5:
+
+| Finding | Severity | Applied |
+|---|---|---|
+| R4-01 checker accepts bad metrics and trailing JSON junk | MINOR | RESULTS: the fail-closed claim is qualified, the checker scope is stated (JSON, metrics, forget, pack sets; other assertions inline), new limit L13; the fix moves to the P1 harness. v4's files are unchanged so they still match the log |
+| R4-02 purge scope; destroy missing from the diagram | MINOR | §5.6 two purge scopes (idle purge of a machine, delete of one generation), both keep all members and the bundle through undo; diagram and table gain `destroy → Parked` and `destroy --with-disks → Trash` |
+| R4-03 Firecracker outer-host exception | MINOR | §6 table: the outer host is a trusted node with its own explicit allow list, and the stale "admits only" wording is removed; P7 separates tenant-guest checks from outer-host checks |
+| R4-04 provenance wording | MINOR | RESULTS: v3's S7 issue described as wrapper wording; v3/v4 comparison states the gen1 delta (+1 raw MiB, +600,532 packed B); L6 says "coincided with"; Q1 now 273 MB (v4) |
+| R4-05 11 blobs, not 12; 4,031,546 B source | MINOR | RESULTS S9 and L5: 11 blobs; 4,031,546 B cited as a live-payload subtraction, S7's 4.4 MiB reported separately |
+
+Per the review loop, the reviewer's clearance was conditional on exactly these edits, so no further review round is required for them. The concept is approved to drive the planned spikes P1–P8 (concept stage, not a production release).
