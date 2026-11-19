@@ -1,0 +1,42 @@
+node akasha; pve-manager/9.2.21/4f6e0ac86f9e8c7f (running kernel: 7.0.14-25-pve); workspace /root/castellan-p2/runs/run-wyxdo9ag
+snap sha256 e0c01c23f9dae18e4a6fd7c0f66d04a448949bef80b54c9940ecf8c8b9c74e6d; harness sha256 a20e047387a73a28f11702313cf6c31297d70c8d30811b76791b8c35f759d426; helpers sha256 38194e01edd703499b9c6d0095b02ff1586678cc9210954ce815727e1911eb87
+load akasha: 09:55:33 up 14 days, 10:49,  2 users,  load average: 3.55, 3.69, 6.49
+some avg10=1.60 avg60=1.93 avg300=2.37 total=35560832738
+
+=== P2-1 create (unprivileged CT, fenced NIC on cast0), exec
+ASSERT PASS: CT is unprivileged and fenced before first boot (cast0, firewall=1, per-CT firewall file)
+created 7102 in 8.8 s: rootfs local-zfs-vms:subvol-7102-disk-0,size=8G, mp0 local-zfs-vms:subvol-7102-disk-1,mp=/data,size=2G
+boot 7102: exec ready in 1.3 s
+exec: root marker 890a4a536be0bdd1…, data marker 836b9c86c92b9381…, owner 1234:1234; identity {'machine_id': 'f9c444a349854259be7ed6e1956b1060', 'mac': 'bc:24:11:a4:0a:d3'}
+stop 7102: stopped
+ASSERT PASS: guest data write is on the host volume after stop, owned by the shifted uid/gid 101234
+
+=== P2-2 capture (stopped) + commit machine generation 1
+capture gen=1 root: start (image of /rpool/vm_storage/subvol-7102-disk-0, manifest ('20dfd942f9619fdfd4e7fec5c577bb1f90d1294ff41d005ce817ca264a401589', 22030))
+capture gen=1 root: {'data_added_packed': 178256673, 'data_blobs': 593, 'id': '4092c6ec73a99360d71bdd39b0a562c6808c3f4d3c0a1335b4a893b948ddeb32', 'parent': None, 'total_bytes': 8589934592}
+capture gen=1 data: start (image of /rpool/vm_storage/subvol-7102-disk-1, manifest ('ffeae7373c93ab7b639ca91a7845c84fab8a479300b883fc9aa1b8b4b0fe64cd', 3))
+capture gen=1 data: {'data_added_packed': 8398519, 'data_blobs': 17, 'id': '9cf0cd7ed61f9b576cbdb40663633eff200ca8bbe16103c6fb34f6512f61c510', 'parent': None, 'total_bytes': 2147483648}
+platform bundle config.json: 391 B
+platform bundle firewall.fw: 166 B
+capture gen=1 platform: {'data_added_packed': 1006, 'data_blobs': 2, 'id': '8342af5fc98f42dac346c28adbd29f04d4b8fd82ff5a0dc8924911acc81749e4', 'parent': None, 'total_bytes': 557}
+generation 1 committed in 41.1 s: {'root': '4092c6ec73a99360d71bdd39b0a562c6808c3f4d3c0a1335b4a893b948ddeb32', 'data': '9cf0cd7ed61f9b576cbdb40663633eff200ca8bbe16103c6fb34f6512f61c510', 'platform': '8342af5fc98f42dac346c28adbd29f04d4b8fd82ff5a0dc8924911acc81749e4'}
+
+=== P2-3 failure case: kill the coordinator mid-upload, reconcile in a new process
+  coordinator| capture gen=2 root: start (image of /rpool/vm_storage/subvol-7102-disk-0, manifest ('20dfd942f9619fdfd4e7fec5c577bb1f90d1294ff41d005ce817ca264a401589', 22030))
+  coordinator| capture gen=2 root: {'data_added_packed': 66120357, 'data_blobs': 230, 'id': '42fbcb345cd34bc848c0281d2b00cce9eb3b3352b6ea83a23f57fb72a0feabe7', 'parent': None, 'total_bytes': 8589934592}
+  coordinator| capture gen=2 data: start (image of /rpool/vm_storage/subvol-7102-disk-1, manifest ('33a4ea4c98c99a0d10769c106a134c2bed3af66f1cf3191f333b25daad8ef10a', 4))
+coordinator pid 1754500 and its snap upload (pid 1756859) killed mid-upload with SIGKILL
+ASSERT PASS: killed coordinator: no generation 2 in the persisted catalog, both local volumes intact
+  reconciler| {"forgotten": ["42fbcb345cd34bc848c0281d2b00cce9eb3b3352b6ea83a23f57fb72a0feabe7"]}
+ASSERT PASS: restarted coordinator (new process, persisted catalog) forgot the orphan by exact ID; repository equals the catalog
+
+=== P2-4 destroy ALL local state
+destroyed 7102: VMID free, no volumes, no firewall file
+ASSERT PASS: 7102: CT config, both subvols and firewall file gone; VMID free
+
+=== P2-5 wake from S3 alone into 7102: verify before boot, then boot + exec
+ASSERT PASS: wake: all 4 members restored from S3 byte-identical (images and platform files)
+ASSERT FAIL: root: restored tree manifest ('ed953b7eaff038da8a29155165db4fba2ccddd55f5f6b26f5315a5cea1d59d49', 22030) != captured ('20dfd942f9619fdfd4e7fec5c577bb1f90d1294ff41d005ce817ca264a401589', 22030)
+destroyed 7102: VMID free, no volumes, no firewall file
+cleanup: removed workspace /root/castellan-p2/runs/run-wyxdo9ag
+exit=1

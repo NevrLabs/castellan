@@ -66,3 +66,42 @@ Setup:
 | PVE-L4 | One run; boot timings are single samples dominated by F-PVE-2 | P8 |
 | PVE-L5 | The catalog is a JSON file; restart reconciliation was proven for one orphan | P5 / P6 |
 | PVE-L6 | Only `local-zfs-vms` on one node; no Ceph/LVM-thin target, no cross-node wake | P3 |
+
+---
+
+# Spike P2 (proxmox-lxc) 2026-11-19: the same round trip for an unprivileged container
+
+**Verdict: passed** (`exit=0`, [p2-lxc.log](p2-lxc.log)). Both scratch CTs (7102, 7103) were destroyed and their VMIDs are free again (`:47,59`).
+
+**Shape.**
+- **Container:** a two-volume unprivileged CT (rootfs 8 GiB plus `mp0` 2 GiB at `/data`) on `local-zfs-vms`, built from `debian-13-standard_13.6-1`. It runs with id shift 100000. Its NIC is on `cast0` with `firewall=1` and no IP, and it carries the template VM's per-guest firewall file. Exec goes through `pct exec`.
+- **Capture:** a CT volume is a ZFS dataset, not a block device. So each volume is stored as a raw ext4 image of its tree, created with `mke2fs -d` and the root owner kept (`-E root_owner`). The image is streamed to `snap` through stdin, with the CT stopped.
+- **Restore:** the image goes S3 → loop mount, read-only → `cp -a` into a fresh subvol.
+- **Check before boot:** a numeric manifest of each restored volume must equal the captured one. The manifest records every entry's path, mode, host-side uid/gid, size and SHA-256.
+- Harness [p2_lxc.py](p2_lxc.py) imports the helpers of `p2_pve.py`. SHA-256s: harness `e52223ff…b4b122`, helpers `38194e01…11eb87`, snap the same as above (`:2`).
+
+| Step | Measured (`p2-lxc.log`) |
+|---|---|
+| Create (unprivileged, fenced before first boot) | 11.0 s (`:7-8`) |
+| Boot to exec / to systemd settled | 1.1 s / 3.2 s create, 2.1 s wake, 2.0 s branch. systemd reports `degraded` (`:9-10,42-43,53-54`). The failing unit was not recorded |
+| Guest write on host volume, owned by shifted uid/gid 101234 | PASS (`:13`) |
+| Generation 1 capture (stopped) | 34.9 s. Root tree: 22,030 entries, image 8 GiB → 178,256,848 B packed. Data image 2 GiB → 8,398,514 B. Platform 1,010 B (`:16-23`) |
+| Kill + restart reconcile | Coordinator group killed during the data upload; no generation 2; volumes unchanged; the new process forgot exactly 1 orphan; repository = catalog (`:29-32`) |
+| Destroy all local state | VMID free, no volumes, no firewall file (`:35-36`) |
+| Wake into 7102 | 4 members byte-identical; both **tree manifests equal before boot**; 39.1 s restore + install; markers equal and `/data` files owned 1234:1234 inside the guest; MAC and machine-id preserved (`:39-45`) |
+| Branch into 7103 | Manifests equal before boot; 131.0 s restore + install; markers and ownership equal; new MAC `bc:24:11:27:fa:4b`; machine-id unchanged, as for proxmox-vm (`:50-57`) |
+| Integrity + prune | 3 unreferenced packs from the killed upload; pack files 17 → 11; check clean (`:62-65`) |
+
+| ID | Finding | Effect on Castellan |
+|---|---|---|
+| F-LXC-1 | **A CT member is a filesystem tree, so "same bytes" means the same tree, not the same image.** The image SHA-256 proves only that S3 round-tripped the image. Correctness is the manifest check on the restored subvol. The manifest covers path, mode, numeric uid/gid as stored on the host (shifted), size and content hash. It does not cover xattrs, ACLs, file capabilities or timestamps (*not checked*) | The proxmox-lxc driver's verify-before-boot step is a tree manifest, not a volume hash. Capture must keep shifted ids as stored; the manifest proved it does. xattrs/ACLs/fcaps must be added to the manifest before production (`ping`, for example, depends on file capabilities) |
+| F-LXC-2 | **`mke2fs -d` gives the image's root directory the caller's owner (0:0), not the source's (100000:100000).** Attempts 1 and 2 failed on exactly this one manifest line ([attempt 2](p2-lxc-attempt2.log), diff at `:40-41`). Fixed with `-E root_owner=<uid>:<gid>` | Pin `root_owner` (or use a tar/stream format that records the root entry) in the CT capture path |
+| F-LXC-3 | **`pct exec` works before systemd's first boot finishes.** Attempt 3 read machine-id as `uninitialized` on first boot, and the real value only after wake ([attempt 3](p2-lxc-attempt3.log) `:43`). Fixed by waiting for `systemctl is-system-running --wait` | Readiness for CTs is "systemd settled", not "exec answers". The driver's wake readiness and P8 timing use the settled time |
+| F-LXC-4 | **CT wake is fast:** 2.0–3.2 s to systemd settled. Restore + install took 39.1 s once and 131.0 s once on the same node, so the spread is large (*not explained*; one sample each) | Wake budget for proxmox-lxc; the restore variance belongs to the P8 measurement |
+
+| ID | Limit | Next proof |
+|---|---|---|
+| LXC-L1 | Restore is a file copy into a new subvol, not block-exact. An ext4 image of a ZFS tree is a format translation; whether to store the tree directly (rustic file backup of the mounted subvol) is open | P3 decision |
+| LXC-L2 | xattrs, ACLs, file capabilities, timestamps and hard links not in the manifest | before the driver ships |
+| LXC-L3 | `systemd degraded` in this template not investigated | P7 |
+| LXC-L4 | PVE-L1..L6 apply unchanged | as above |

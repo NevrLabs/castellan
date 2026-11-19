@@ -1,0 +1,46 @@
+node akasha; pve-manager/9.2.21/4f6e0ac86f9e8c7f (running kernel: 7.0.14-25-pve); workspace /root/castellan-p2/runs/run-wspr2ivo
+snap sha256 e0c01c23f9dae18e4a6fd7c0f66d04a448949bef80b54c9940ecf8c8b9c74e6d; harness sha256 2673439a816f02a289b6e3926267363b2d0a7a079ebb729fa073d85d14c1254e; helpers sha256 38194e01edd703499b9c6d0095b02ff1586678cc9210954ce815727e1911eb87
+load akasha: 10:13:14 up 14 days, 11:07,  2 users,  load average: 4.69, 14.56, 14.38
+some avg10=1.91 avg60=2.45 avg300=3.33 total=35604464408
+
+=== P2-1 create (unprivileged CT, fenced NIC on cast0), exec
+ASSERT PASS: CT is unprivileged and fenced before first boot (cast0, firewall=1, per-CT firewall file)
+created 7102 in 11.5 s: rootfs local-zfs-vms:subvol-7102-disk-0,size=8G, mp0 local-zfs-vms:subvol-7102-disk-1,mp=/data,size=2G
+boot 7102: exec ready in 1.0 s
+exec: root marker e52b44f87066e31f…, data marker a0929c1d959df8d0…, owner 1234:1234; identity {'machine_id': 'uninitialized', 'mac': 'bc:24:11:e2:53:b4'}
+stop 7102: stopped
+ASSERT PASS: guest data write is on the host volume after stop, owned by the shifted uid/gid 101234
+
+=== P2-2 capture (stopped) + commit machine generation 1
+capture gen=1 root: start (image of /rpool/vm_storage/subvol-7102-disk-0, manifest ('c5c2475e1a45ea4a635b5a144fac6fc910b39f383a15b594bc99aa2bb8eac292', 21978))
+capture gen=1 root: {'data_added_packed': 178048982, 'data_blobs': 592, 'id': '7ffbdc28dec4ebfce22bb740e03823a21f63faec5f42f1e41b7b68abbaf5af50', 'parent': None, 'total_bytes': 8589934592}
+capture gen=1 data: start (image of /rpool/vm_storage/subvol-7102-disk-1, manifest ('2c16f7305ffd576ecd19fd0c692bf3d80fc669af0ad3a3b9a6c33e903ad02dc3', 3))
+capture gen=1 data: {'data_added_packed': 8398531, 'data_blobs': 17, 'id': '342aace351dc8d6f56b388cd71dddd68c1e8c4af6fabbbcec5676493597d12c2', 'parent': None, 'total_bytes': 2147483648}
+platform bundle config.json: 391 B
+platform bundle firewall.fw: 166 B
+capture gen=1 platform: {'data_added_packed': 1002, 'data_blobs': 2, 'id': 'd7aa57654d4ad6697b2955412efe01b615198bea3fe5df7285ecfaae4745842f', 'parent': None, 'total_bytes': 557}
+generation 1 committed in 36.4 s: {'root': '7ffbdc28dec4ebfce22bb740e03823a21f63faec5f42f1e41b7b68abbaf5af50', 'data': '342aace351dc8d6f56b388cd71dddd68c1e8c4af6fabbbcec5676493597d12c2', 'platform': 'd7aa57654d4ad6697b2955412efe01b615198bea3fe5df7285ecfaae4745842f'}
+
+=== P2-3 failure case: kill the coordinator mid-upload, reconcile in a new process
+  coordinator| capture gen=2 root: start (image of /rpool/vm_storage/subvol-7102-disk-0, manifest ('c5c2475e1a45ea4a635b5a144fac6fc910b39f383a15b594bc99aa2bb8eac292', 21978))
+  coordinator| capture gen=2 root: {'data_added_packed': 65912658, 'data_blobs': 229, 'id': '9f669d1e4e4ad9ae7009812804a8ad7b481f35a36d37df1d2080609cb0ab3ee5', 'parent': None, 'total_bytes': 8589934592}
+  coordinator| capture gen=2 data: start (image of /rpool/vm_storage/subvol-7102-disk-1, manifest ('f8c27da011c5d88d8f56f8f60ccd4462d4394244e029145fb358b77fc50edf17', 4))
+coordinator pid 1782568 and its snap upload (pid 1784107) killed mid-upload with SIGKILL
+ASSERT PASS: killed coordinator: no generation 2 in the persisted catalog, both local volumes intact
+  reconciler| {"forgotten": ["9f669d1e4e4ad9ae7009812804a8ad7b481f35a36d37df1d2080609cb0ab3ee5"]}
+ASSERT PASS: restarted coordinator (new process, persisted catalog) forgot the orphan by exact ID; repository equals the catalog
+
+=== P2-4 destroy ALL local state
+destroyed 7102: VMID free, no volumes, no firewall file
+ASSERT PASS: 7102: CT config, both subvols and firewall file gone; VMID free
+
+=== P2-5 wake from S3 alone into 7102: verify before boot, then boot + exec
+ASSERT PASS: wake: all 4 members restored from S3 byte-identical (images and platform files)
+ASSERT PASS: 7102: both volume trees match the captured manifests (paths, modes, shifted uid/gid, sizes, sha256); fenced NIC, unprivileged, firewall file in place; before boot
+restore + install of 7102 took 36.6 s
+boot 7102: exec ready in 1.1 s
+ASSERT PASS: wake: root and data markers identical inside the guest, /data owned by 1234:1234 in the guest
+ASSERT FAIL: wake identity {'machine_id': 'efa50eedfda949e78a69c7d59dd4c860', 'mac': 'bc:24:11:e2:53:b4'} != {'machine_id': 'uninitialized', 'mac': 'bc:24:11:e2:53:b4'}
+destroyed 7102: VMID free, no volumes, no firewall file
+cleanup: removed workspace /root/castellan-p2/runs/run-wspr2ivo
+exit=1

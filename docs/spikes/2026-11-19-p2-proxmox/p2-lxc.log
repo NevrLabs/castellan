@@ -1,0 +1,69 @@
+node akasha; pve-manager/9.2.21/4f6e0ac86f9e8c7f (running kernel: 7.0.14-25-pve); workspace /root/castellan-p2/runs/run-iy8ydod9
+snap sha256 e0c01c23f9dae18e4a6fd7c0f66d04a448949bef80b54c9940ecf8c8b9c74e6d; harness sha256 e52223ff2403b0ca0cad61539315f124d83f3c5f45c6061da9f3a9aaadb4b122; helpers sha256 38194e01edd703499b9c6d0095b02ff1586678cc9210954ce815727e1911eb87
+load akasha: 10:20:18 up 14 days, 11:14,  2 users,  load average: 5.84, 14.21, 14.59
+some avg10=2.71 avg60=3.31 avg300=3.83 total=35624256511
+
+=== P2-1 create (unprivileged CT, fenced NIC on cast0), exec
+ASSERT PASS: CT is unprivileged and fenced before first boot (cast0, firewall=1, per-CT firewall file)
+created 7102 in 11.0 s: rootfs local-zfs-vms:subvol-7102-disk-0,size=8G, mp0 local-zfs-vms:subvol-7102-disk-1,mp=/data,size=2G
+boot 7102: exec ready in 1.1 s
+boot 7102: systemd degraded in 3.2 s
+exec: root marker d3aa03397202c82a…, data marker a9c3f790981907b5…, owner 1234:1234; identity {'machine_id': 'fdb53c4abd68434f82d6d1cb8c63a7d9', 'mac': 'bc:24:11:01:fe:6c'}
+stop 7102: stopped
+ASSERT PASS: guest data write is on the host volume after stop, owned by the shifted uid/gid 101234
+
+=== P2-2 capture (stopped) + commit machine generation 1
+capture gen=1 root: start (image of /rpool/vm_storage/subvol-7102-disk-0, manifest ('7d25dabde5bc12aa4861011e57d46df8b3a2bd9abf641067d6ecfe86ef093d56', 22030))
+capture gen=1 root: {'data_added_packed': 178256848, 'data_blobs': 593, 'id': 'cef632d6ae36efb5cbc4a96da57b5691688ad953a7c873b864e5b5ccd3cf0074', 'parent': None, 'total_bytes': 8589934592}
+capture gen=1 data: start (image of /rpool/vm_storage/subvol-7102-disk-1, manifest ('fc70aa9341f30a4f9d4b754ed62ac05ace51f7352290788ac5b38d057fa334bd', 3))
+capture gen=1 data: {'data_added_packed': 8398514, 'data_blobs': 17, 'id': 'd2aaed8c247b3cb4000518f3bf94cbf069d82e92697277fb46be9122b151d00e', 'parent': None, 'total_bytes': 2147483648}
+platform bundle config.json: 391 B
+platform bundle firewall.fw: 166 B
+capture gen=1 platform: {'data_added_packed': 1010, 'data_blobs': 2, 'id': '3814939f4b801e8bb54680ecc6003ec4a00aa0b4d0fe86d462cf22fb2574f6bb', 'parent': None, 'total_bytes': 557}
+generation 1 committed in 34.9 s: {'root': 'cef632d6ae36efb5cbc4a96da57b5691688ad953a7c873b864e5b5ccd3cf0074', 'data': 'd2aaed8c247b3cb4000518f3bf94cbf069d82e92697277fb46be9122b151d00e', 'platform': '3814939f4b801e8bb54680ecc6003ec4a00aa0b4d0fe86d462cf22fb2574f6bb'}
+
+=== P2-3 failure case: kill the coordinator mid-upload, reconcile in a new process
+  coordinator| capture gen=2 root: start (image of /rpool/vm_storage/subvol-7102-disk-0, manifest ('7d25dabde5bc12aa4861011e57d46df8b3a2bd9abf641067d6ecfe86ef093d56', 22030))
+  coordinator| capture gen=2 root: {'data_added_packed': 66075781, 'data_blobs': 229, 'id': '82bc74352edbd6a54aa70a957096ae6e32f5f0c1a4239512c624f67bd2391985', 'parent': None, 'total_bytes': 8589934592}
+  coordinator| capture gen=2 data: start (image of /rpool/vm_storage/subvol-7102-disk-1, manifest ('ea1f297c390946fae766e7457708112d3681819b1e5e4284dd49152a3f0fc034', 4))
+coordinator pid 1793825 and its snap upload (pid 1795777) killed mid-upload with SIGKILL
+ASSERT PASS: killed coordinator: no generation 2 in the persisted catalog, both local volumes intact
+  reconciler| {"forgotten": ["82bc74352edbd6a54aa70a957096ae6e32f5f0c1a4239512c624f67bd2391985"]}
+ASSERT PASS: restarted coordinator (new process, persisted catalog) forgot the orphan by exact ID; repository equals the catalog
+
+=== P2-4 destroy ALL local state
+destroyed 7102: VMID free, no volumes, no firewall file
+ASSERT PASS: 7102: CT config, both subvols and firewall file gone; VMID free
+
+=== P2-5 wake from S3 alone into 7102: verify before boot, then boot + exec
+ASSERT PASS: wake: all 4 members restored from S3 byte-identical (images and platform files)
+ASSERT PASS: 7102: both volume trees match the captured manifests (paths, modes, shifted uid/gid, sizes, sha256); fenced NIC, unprivileged, firewall file in place; before boot
+restore + install of 7102 took 39.1 s
+boot 7102: exec ready in 1.1 s
+boot 7102: systemd degraded in 2.1 s
+ASSERT PASS: wake: root and data markers identical inside the guest, /data owned by 1234:1234 in the guest
+ASSERT PASS: wake: MAC bc:24:11:01:fe:6c and machine-id preserved
+stop 7102: stopped
+destroyed 7102: VMID free, no volumes, no firewall file
+
+=== P2-6 branch from S3 alone into 7103: verify before boot, then boot + exec
+ASSERT PASS: branch: all 4 members restored from S3 byte-identical (images and platform files)
+ASSERT PASS: 7103: both volume trees match the captured manifests (paths, modes, shifted uid/gid, sizes, sha256); fenced NIC, unprivileged, firewall file in place; before boot
+restore + install of 7103 took 131.0 s
+boot 7103: exec ready in 1.1 s
+boot 7103: systemd degraded in 2.0 s
+ASSERT PASS: branch: root and data markers identical inside the guest, /data owned by 1234:1234 in the guest
+ASSERT PASS: branch: new MAC bc:24:11:27:fa:4b (source bc:24:11:01:fe:6c)
+OBSERVE branch machine-id fdb53c4abd68434f82d6d1cb8c63a7d9 (source fdb53c4abd68434f82d6d1cb8c63a7d9): reset belongs to first-boot provisioning (P7)
+stop 7103: stopped
+destroyed 7103: VMID free, no volumes, no firewall file
+
+=== P2-7 repository integrity, then clean up the interrupted upload's packs
+check: no errors; packs left by the killed upload (warnings): 3
+prune phase 1: {'pack_files_after': 17, 'packs_unref_before': 3, 'prune_keep_marked_h': 23}
+prune phase 2: {'pack_files_after': 11, 'packs_unref_before': 0, 'prune_keep_marked_h': 0}
+ASSERT PASS: prune removed the 3 unreferenced pack(s); check is clean
+
+=== DONE all P2 proxmox-lxc assertions passed
+cleanup: removed workspace /root/castellan-p2/runs/run-iy8ydod9
+exit=0

@@ -1,0 +1,44 @@
+node akasha; pve-manager/9.2.21/4f6e0ac86f9e8c7f (running kernel: 7.0.14-25-pve); workspace /root/castellan-p2/runs/run-jdqooion
+snap sha256 e0c01c23f9dae18e4a6fd7c0f66d04a448949bef80b54c9940ecf8c8b9c74e6d; harness sha256 977d11751ccef78788b996d2e5266015be7b04cc4e083b69a80208c429dc3945; helpers sha256 38194e01edd703499b9c6d0095b02ff1586678cc9210954ce815727e1911eb87
+load akasha: 10:05:56 up 14 days, 11:00,  2 users,  load average: 2.22, 13.93, 13.19
+some avg10=2.66 avg60=2.19 avg300=2.80 total=35585483545
+
+=== P2-1 create (unprivileged CT, fenced NIC on cast0), exec
+ASSERT PASS: CT is unprivileged and fenced before first boot (cast0, firewall=1, per-CT firewall file)
+created 7102 in 8.1 s: rootfs local-zfs-vms:subvol-7102-disk-0,size=8G, mp0 local-zfs-vms:subvol-7102-disk-1,mp=/data,size=2G
+boot 7102: exec ready in 1.0 s
+exec: root marker 4b3daba9fd8b302d…, data marker e4d7e5ad8a25ec2d…, owner 1234:1234; identity {'machine_id': '460d8423230044dfa17948502ef89181', 'mac': 'bc:24:11:32:f2:f3'}
+stop 7102: stopped
+ASSERT PASS: guest data write is on the host volume after stop, owned by the shifted uid/gid 101234
+
+=== P2-2 capture (stopped) + commit machine generation 1
+capture gen=1 root: start (image of /rpool/vm_storage/subvol-7102-disk-0, manifest ('9a9e4c3d3fbfc2b773d90c42b4bbe2a908d9b8bd285ecf90b4af855ecb3f31c8', 22030))
+capture gen=1 root: {'data_added_packed': 178255099, 'data_blobs': 593, 'id': 'c317c6c84575247b7e8d0d28b4707c89cc637dd950a66b5bb903282750c1c650', 'parent': None, 'total_bytes': 8589934592}
+capture gen=1 data: start (image of /rpool/vm_storage/subvol-7102-disk-1, manifest ('0b43b6a991ae40894cbca41a19932ffabd632021435eaaf732684e32ca8c3478', 3))
+capture gen=1 data: {'data_added_packed': 8398506, 'data_blobs': 17, 'id': '1910bee96902ab43b03259bd22f91e349f866d6b1b2f82e8c150584ba2317aea', 'parent': None, 'total_bytes': 2147483648}
+platform bundle config.json: 391 B
+platform bundle firewall.fw: 166 B
+capture gen=1 platform: {'data_added_packed': 1010, 'data_blobs': 2, 'id': 'c57fa5c949f3552c2f32ac234db0565087ff1701a5d4bf22b68fa87d338bf9aa', 'parent': None, 'total_bytes': 557}
+generation 1 committed in 46.4 s: {'root': 'c317c6c84575247b7e8d0d28b4707c89cc637dd950a66b5bb903282750c1c650', 'data': '1910bee96902ab43b03259bd22f91e349f866d6b1b2f82e8c150584ba2317aea', 'platform': 'c57fa5c949f3552c2f32ac234db0565087ff1701a5d4bf22b68fa87d338bf9aa'}
+
+=== P2-3 failure case: kill the coordinator mid-upload, reconcile in a new process
+  coordinator| capture gen=2 root: start (image of /rpool/vm_storage/subvol-7102-disk-0, manifest ('9a9e4c3d3fbfc2b773d90c42b4bbe2a908d9b8bd285ecf90b4af855ecb3f31c8', 22030))
+  coordinator| capture gen=2 root: {'data_added_packed': 66119526, 'data_blobs': 230, 'id': '3fd5cde5aed34fd593a5b1e21cede12c12970528a6401acd7cdd5f706e69a1c5', 'parent': None, 'total_bytes': 8589934592}
+  coordinator| capture gen=2 data: start (image of /rpool/vm_storage/subvol-7102-disk-1, manifest ('bbaff4cba9004fdca9d15050275decc09947b307ba9b89496e837eabcddc2768', 4))
+coordinator pid 1770516 and its snap upload (pid 1771983) killed mid-upload with SIGKILL
+ASSERT PASS: killed coordinator: no generation 2 in the persisted catalog, both local volumes intact
+  reconciler| {"forgotten": ["3fd5cde5aed34fd593a5b1e21cede12c12970528a6401acd7cdd5f706e69a1c5"]}
+ASSERT PASS: restarted coordinator (new process, persisted catalog) forgot the orphan by exact ID; repository equals the catalog
+
+=== P2-4 destroy ALL local state
+destroyed 7102: VMID free, no volumes, no firewall file
+ASSERT PASS: 7102: CT config, both subvols and firewall file gone; VMID free
+
+=== P2-5 wake from S3 alone into 7102: verify before boot, then boot + exec
+ASSERT PASS: wake: all 4 members restored from S3 byte-identical (images and platform files)
+  manifest diff: captured '.\t40755\t100000\t100000\t0\t'
+                 restored '.\t40755\t0\t0\t0\t'
+ASSERT FAIL: root: restored tree manifest ('dc2c9f4719511e02b1ad697bc20387f13fde953429b88944077748a7083c0012', 22030) != captured ('9a9e4c3d3fbfc2b773d90c42b4bbe2a908d9b8bd285ecf90b4af855ecb3f31c8', 22030)
+destroyed 7102: VMID free, no volumes, no firewall file
+cleanup: removed workspace /root/castellan-p2/runs/run-jdqooion
+exit=1
