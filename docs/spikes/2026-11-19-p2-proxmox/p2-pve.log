@@ -1,0 +1,68 @@
+node akasha; pve-manager/9.2.21/4f6e0ac86f9e8c7f (running kernel: 7.0.14-25-pve); workspace /root/castellan-p2/runs/run-ognc0lmi
+snap sha256 e0c01c23f9dae18e4a6fd7c0f66d04a448949bef80b54c9940ecf8c8b9c74e6d; weed sha256 7c1a451485c1c9ba813fa7d1296fbc73843bc676bfbdb73f131ff0e6d4b25773; harness sha256 38194e01edd703499b9c6d0095b02ff1586678cc9210954ce815727e1911eb87
+load akasha: 09:17:04 up 14 days, 10:11,  2 users,  load average: 3.47, 4.21, 4.32
+some avg10=2.47 avg60=2.52 avg300=2.89 total=35450473498
+load thinkcentre-01: 09:17:05 up 14 days, 10:11,  1 user,  load average: 39.37, 40.18, 40.06
+some avg10=88.23 avg60=81.62 avg300=85.16 total=464661017931
+
+=== P2-1 create from the template, exec
+template 7000 disk streamed once from thinkcentre-01: 8589934592 B, sha256 7bf258e4685a38ea160ef33f489ce8ef1d2d882d48be7d14e333bf2057327c91, 97.6 s
+ASSERT PASS: 7100: imported volumes hash equal to their source, fenced NIC and firewall file in place, before boot
+created 7100 on akasha in 156.3 s: scsi0 local-zfs-vms:vm-7100-disk-0,discard=on,size=8G, scsi1 local-zfs-vms:vm-7100-disk-1,discard=on,size=4G
+boot 7100: guest agent ready in 134.2 s
+exec: root marker 040b4d7e819b1730…, data marker ea384fd83b3fd4a5… on /dev/sdb; identity {'dmi_uuid': '219f343d-74b7-4939-9761-20bd7e538af6', 'machine_id': '219f343d74b74939976120bd7e538af6', 'mac': 'bc:24:11:75:9b:b4'}
+stop 7100: stopped
+ASSERT PASS: guest data-disk write is on the host volume after stop
+
+=== P2-2 capture (stopped) + commit machine generation 1
+capture gen=1 root: start
+capture gen=1 root: {'data_added_packed': 445190649, 'data_blobs': 1471, 'id': '48868395949546089552cd73aefa44e10dcb43fa1abce5b12468c1fa5a5859b1', 'parent': None, 'total_bytes': 8589934592}
+capture gen=1 data: start
+capture gen=1 data: {'data_added_packed': 8389611, 'data_blobs': 8, 'id': '290d35d253e4680119aaf8cb2f194bac77c507a71888eef73dabaf276fce3bb9', 'parent': None, 'total_bytes': 4294967296}
+platform bundle config.json: 929 B
+platform bundle firewall.fw: 166 B
+capture gen=1 platform: {'data_added_packed': 1290, 'data_blobs': 2, 'id': '172589c348c7494b79045e90bbff98b8ea835198f4e9f1cf164422bff89ff872', 'parent': None, 'total_bytes': 1095}
+generation 1 committed in 47.3 s: {'root': '48868395949546089552cd73aefa44e10dcb43fa1abce5b12468c1fa5a5859b1', 'data': '290d35d253e4680119aaf8cb2f194bac77c507a71888eef73dabaf276fce3bb9', 'platform': '172589c348c7494b79045e90bbff98b8ea835198f4e9f1cf164422bff89ff872'}
+
+=== P2-3 failure case: kill the coordinator mid-upload, reconcile in a new process
+  coordinator| capture gen=2 root: start
+  coordinator| capture gen=2 root: {'data_added_packed': 0, 'data_blobs': 0, 'id': '7e02d730f352757993afc727ca7b8e89a51c8661eeadb40a92824b43927b71a9', 'parent': None, 'total_bytes': 8589934592}
+  coordinator| capture gen=2 data: start
+coordinator pid 1714906 and its snap upload (pid 1715645) killed mid-upload with SIGKILL
+ASSERT PASS: killed coordinator: no generation 2 in the persisted catalog, both local volumes intact
+  reconciler| {"forgotten": ["7e02d730f352757993afc727ca7b8e89a51c8661eeadb40a92824b43927b71a9"]}
+ASSERT PASS: restarted coordinator (new process, persisted catalog) forgot the orphan by exact ID; repository equals the catalog
+
+=== P2-4 destroy ALL local state
+destroyed 7100: VMID free, no volumes, no firewall file
+ASSERT PASS: 7100: config, both volumes, cloud-init volume and firewall file gone; VMID free
+
+=== P2-5 wake from S3 alone into the same VMID: verify before boot, then boot + exec
+ASSERT PASS: wake: all 4 members restored from S3 byte-identical (files)
+ASSERT PASS: 7100: imported volumes hash equal to their source, fenced NIC and firewall file in place, before boot
+restore + import of 7100 took 82.4 s
+boot 7100: guest agent ready in 129.7 s
+ASSERT PASS: wake: root-fs marker and data-disk marker identical inside the guest
+ASSERT PASS: wake: MAC bc:24:11:75:9b:b4, SMBIOS/DMI UUID and machine-id preserved
+stop 7100: stopped
+destroyed 7100: VMID free, no volumes, no firewall file
+
+=== P2-6 branch from the same generation: new VMID, new MAC and SMBIOS UUID, same fence
+ASSERT PASS: branch: all 4 members restored from S3 byte-identical (files)
+ASSERT PASS: 7101: imported volumes hash equal to their source, fenced NIC and firewall file in place, before boot
+boot 7101: guest agent ready in 133.8 s
+ASSERT PASS: branch: new MAC bc:24:11:71:61:7f and DMI UUID 65233510-1efa-4557-8e49-6826d960f492 (source bc:24:11:75:9b:b4, 219f343d-74b7-4939-9761-20bd7e538af6)
+ASSERT PASS: branch: both markers identical inside the guest
+OBSERVE branch machine-id 219f343d74b74939976120bd7e538af6 (source 219f343d74b74939976120bd7e538af6): in-disk identity is reset by first-boot provisioning (P7), not by P2
+stop 7101: stopped
+destroyed 7101: VMID free, no volumes, no firewall file
+
+=== P2-7 repository integrity, then clean up the interrupted upload's packs
+check: no errors; packs left by the killed upload (warnings): 3
+prune phase 1: {'pack_files_after': 22, 'packs_unref_before': 3, 'prune_keep_marked_h': 23}
+prune phase 2: {'pack_files_after': 19, 'packs_unref_before': 0, 'prune_keep_marked_h': 0}
+ASSERT PASS: prune removed the 3 unreferenced pack(s); check is clean
+
+=== DONE all P2 proxmox-vm assertions passed
+cleanup: removed workspace /root/castellan-p2/runs/run-ognc0lmi
+exit=0

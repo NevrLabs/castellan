@@ -1,0 +1,17 @@
+node akasha; pve-manager/9.2.21/4f6e0ac86f9e8c7f (running kernel: 7.0.14-25-pve); workspace /root/castellan-p2/runs/run-_oyl05uh
+snap sha256 e0c01c23f9dae18e4a6fd7c0f66d04a448949bef80b54c9940ecf8c8b9c74e6d; weed sha256 7c1a451485c1c9ba813fa7d1296fbc73843bc676bfbdb73f131ff0e6d4b25773; harness sha256 4c38ee6d14226a3b67f3f5e9d9c92ebd63c092f0b4ed77cec1d6d4e84379f83f
+load akasha: 09:09:25 up 14 days, 10:03,  3 users,  load average: 4.37, 5.31, 4.44
+some avg10=2.80 avg60=2.65 avg300=2.77 total=35433208721
+load thinkcentre-01: 09:09:26 up 14 days, 10:03,  1 user,  load average: 40.64, 40.35, 39.75
+some avg10=89.77 avg60=88.83 avg300=84.00 total=464257521086
+
+=== P2-1 create from the template, exec
+template 7000 disk streamed once from thinkcentre-01: 8589934592 B, sha256 7bf258e4685a38ea160ef33f489ce8ef1d2d882d48be7d14e333bf2057327c91, 95.3 s
+FAIL rc=255: qm set 7100 --scsi0 local-zfs-vms:vm-7100-disk-0,discard=on --delete unused0
+update VM 7100: -delete unused0 -scsi0 local-zfs-vms:vm-7100-disk-0,discard=on
+
+timeout: no zvol device link for 'vm-7100-disk-0' found after 10 sec.
+
+destroyed 7100: VMID free, no volumes, no firewall file
+cleanup: removed workspace /root/castellan-p2/runs/run-_oyl05uh
+exit=1

@@ -3,6 +3,7 @@
 //!
 //!   snap init <root>
 //!   snap backup <root> <path> <host> <tag>     path = file or directory; stored as its base name
+//!   snap backup <root> - <host> <tag> <name>   read stdin (e.g. `< /dev/pve/vm-1-disk-0`), stored as <name>
 //!   snap restore <root> <id> <outdir>          sparse by content, no client cache
 //!   snap list <root>
 //!   snap forget <root> <id>...                 exact IDs only
@@ -65,23 +66,31 @@ fn main() -> Result<()> {
     let repo: Repository<OpenStatus> = base.open(&creds)?;
     match cmd {
         "backup" => {
-            ensure!(a.len() == 5, "backup <root> <path> <host> <tag>");
+            let stdin = a[2] == "-";
+            ensure!(
+                a.len() == if stdin { 6 } else { 5 },
+                "backup <root> <path> <host> <tag> | backup <root> - <host> <tag> <name>"
+            );
             let path = PathBuf::from(&a[2]);
-            let name = path
-                .file_name()
-                .context("path has no file name")?
-                .to_owned();
+            let name = if stdin {
+                a[5].clone().into()
+            } else {
+                path.file_name()
+                    .context("path has no file name")?
+                    .to_owned()
+            };
             let repo = repo.to_indexed_ids()?;
             let snap = SnapshotOptions::default()
                 .host(a[3].clone())
                 .add_tags(&a[4])?
                 .to_snapshot()?;
             let src = PathList::from_string(&a[2])?.sanitize()?;
-            let s = repo.backup(
-                &BackupOptions::default().as_path(PathBuf::from(name)),
-                &src,
-                snap,
-            )?;
+            let opts = if stdin {
+                BackupOptions::default().stdin_filename(name.to_string_lossy())
+            } else {
+                BackupOptions::default().as_path(PathBuf::from(name))
+            };
+            let s = repo.backup(&opts, &src, snap)?;
             let sum = s.summary.as_ref().context("no summary")?;
             println!(
                 "{}",
