@@ -1,0 +1,61 @@
+host VM castellan-p2-fchost; 6.12.116+deb13-cloud-amd64; firecracker Firecracker v1.18.0; workspace /fc/runs/run-1ftrrf5h
+snap e0c01c23f9dae18e4a6fd7c0f66d04a448949bef80b54c9940ecf8c8b9c74e6d; weed 7c1a451485c1c9ba813fa7d1296fbc73843bc676bfbdb73f131ff0e6d4b25773; firecracker b33f46cd6d88834cf6a4f8d184f08f219809c636236bffd286d233a60602a2ba; vmlinux c7f899cbd24b856bca2a6db1736a48f90b4fe1f75cd3f53e775f36d8e8b00a40; rootfs a31ea610822708695c88051ee83fac7a004c641c3ba4f8f16f5b5e783b0f6fd9; harness c04d449d98d8d5ae0f2f73c7443c933d241482ce7bceb7a6999242291ee03b9d; helpers 38194e01edd703499b9c6d0095b02ff1586678cc9210954ce815727e1911eb87
+host VM ip_forward was 1, set to 0
+ASSERT PASS: fence: microVM NIC is a host-only tap (172.16.0.1/30, 172.16.0.5/30), host VM ip_forward=0, host VM itself fenced on cast0
+
+=== P2-1 create, exec
+boot a: ssh ready in 3.2 s, systemd running in 3.4 s
+exec: root marker 69e22cf502727718â¦, data marker 4d0a44dfe8eee613â¦; identity {'machine_id': '74dc7aec146649a192bf2ed7354f00a3', 'mac': '06:00:ac:10:00:02'}
+stop a: firecracker exited rc=0
+ASSERT PASS: guest data-disk write is in data.raw after stop
+
+=== P2-2 capture (stopped) + commit machine generation 1
+capture gen=1 root: start
+capture gen=1 root: {'data_added_packed': 109613969, 'data_blobs': 309, 'id': 'd6992c5cb8abd1f6d609a9e98ed112f513b3ed5980c0e1e1a291d70a0a1309ff', 'parent': None, 'total_bytes': 2147483648}
+capture gen=1 data: start
+capture gen=1 data: {'data_added_packed': 8389594, 'data_blobs': 8, 'id': '99c9bec401bf6e0a7bfa151ae48ec1317e9d02ec197d651bf1a12acf1a631722', 'parent': None, 'total_bytes': 1073741824}
+platform bundle config.json: 549 B
+platform bundle vmlinux: 45188080 B
+capture gen=1 platform: {'data_added_packed': 12155753, 'data_blobs': 42, 'id': 'd786c702939526bea9b6d039176a9910eea49a45c76a034891c472c85091e3ff', 'parent': None, 'total_bytes': 45188629}
+generation 1 committed in 10.0 s: {'root': 'd6992c5cb8abd1f6d609a9e98ed112f513b3ed5980c0e1e1a291d70a0a1309ff', 'data': '99c9bec401bf6e0a7bfa151ae48ec1317e9d02ec197d651bf1a12acf1a631722', 'platform': 'd786c702939526bea9b6d039176a9910eea49a45c76a034891c472c85091e3ff'}
+
+=== P2-3 failure case: kill the coordinator mid-upload, reconcile in a new process
+  coordinator| capture gen=2 root: start
+  coordinator| capture gen=2 root: {'data_added_packed': 0, 'data_blobs': 0, 'id': '5b12a64dcbf51b2fd6933d7d9d5039098fc6a6510425d81190f3cc7d3c51ad94', 'parent': None, 'total_bytes': 2147483648}
+  coordinator| capture gen=2 data: start
+coordinator pid 1224 and its snap upload (pid 1254) killed mid-upload with SIGKILL
+ASSERT PASS: killed coordinator: no generation 2 in the persisted catalog, both local volumes intact
+  reconciler| {"forgotten": ["5b12a64dcbf51b2fd6933d7d9d5039098fc6a6510425d81190f3cc7d3c51ad94"]}
+ASSERT PASS: restarted coordinator (new process, persisted catalog) forgot the orphan by exact ID; repository equals the catalog
+
+=== P2-4 destroy ALL local state
+ASSERT PASS: machine directory (disks, config, kernel, console log) removed; no firecracker process
+
+=== P2-5 wake from S3 alone into /fc/runs/run-1ftrrf5h/a: verify before boot, then boot + exec
+ASSERT PASS: wake: all 4 members restored from S3 byte-identical
+ASSERT PASS: wake: both volumes in /fc/runs/run-1ftrrf5h/a hash equal to the capture, before boot
+restore of a took 9.8 s
+boot a: ssh ready in 3.8 s, systemd running in 4.0 s
+ASSERT PASS: wake: root and data markers identical inside the guest
+ASSERT PASS: wake: MAC 06:00:ac:10:00:02 and machine-id preserved
+stop a: firecracker exited rc=0
+
+=== P2-6 branch from S3 alone into /fc/runs/run-1ftrrf5h/b: verify before boot, then boot + exec
+ASSERT PASS: branch: all 4 members restored from S3 byte-identical
+ASSERT PASS: branch: both volumes in /fc/runs/run-1ftrrf5h/b hash equal to the capture, before boot
+restore of b took 9.0 s
+boot b: ssh ready in 3.8 s, systemd running in 4.0 s
+ASSERT PASS: branch: root and data markers identical inside the guest
+ASSERT PASS: branch: new MAC 06:00:ac:10:00:06 (source 06:00:ac:10:00:02)
+OBSERVE branch machine-id 74dc7aec146649a192bf2ed7354f00a3 (source 74dc7aec146649a192bf2ed7354f00a3): reset belongs to first-boot provisioning (P7)
+stop b: firecracker exited rc=0
+
+=== P2-7 repository integrity, then clean up the interrupted upload's packs
+check: no errors; packs left by the killed upload (warnings): 1
+prune phase 1: {'pack_files_after': 10, 'packs_unref_before': 1, 'prune_keep_marked_h': 23}
+prune phase 2: {'pack_files_after': 9, 'packs_unref_before': 0, 'prune_keep_marked_h': 0}
+ASSERT PASS: prune removed the 1 unreferenced pack(s); check is clean
+
+=== DONE all P2 firecracker assertions passed
+cleanup: removed workspace /fc/runs/run-1ftrrf5h
+exit=0

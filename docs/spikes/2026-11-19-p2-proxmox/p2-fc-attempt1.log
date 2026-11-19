@@ -1,0 +1,5 @@
+host VM castellan-p2-fchost; 6.12.116+deb13-cloud-amd64; firecracker Firecracker v1.18.0; workspace /fc/runs/run-qafb5o6_
+snap e0c01c23f9dae18e4a6fd7c0f66d04a448949bef80b54c9940ecf8c8b9c74e6d; weed 7c1a451485c1c9ba813fa7d1296fbc73843bc676bfbdb73f131ff0e6d4b25773; firecracker b33f46cd6d88834cf6a4f8d184f08f219809c636236bffd286d233a60602a2ba; vmlinux c7f899cbd24b856bca2a6db1736a48f90b4fe1f75cd3f53e775f36d8e8b00a40; rootfs cfd0dbd693185813d74faab4c504dc26e0d79405a20d82366a6a5f507eda64bc; harness ab6ad578c8be6059041b0f53eb04214ee27d53ca5d14172fc320c64d48ac1f75; helpers 38194e01edd703499b9c6d0095b02ff1586678cc9210954ce815727e1911eb87
+ASSERT FAIL: host VM forwards packets
+cleanup: removed workspace /fc/runs/run-qafb5o6_
+exit=1

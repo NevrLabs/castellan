@@ -105,3 +105,52 @@ Setup:
 | LXC-L2 | xattrs, ACLs, file capabilities, timestamps and hard links not in the manifest | before the driver ships |
 | LXC-L3 | `systemd degraded` in this template not investigated | P7 |
 | LXC-L4 | PVE-L1..L6 apply unchanged | as above |
+
+---
+
+# Spike P2 (firecracker) 2026-11-19: the same round trip for a Firecracker microVM (nested on akasha)
+
+**Verdict: passed.** The inner run ended `exit=0` ([p2-fc.log](p2-fc.log)) and the outer run ended `exit=0` ([p2-fc-host.log](p2-fc-host.log)). The host VM 7104 was destroyed and its VMID is free again (`p2-fc-host.log:23`).
+
+**Shape.**
+- **Outer harness** [p2_fc_host.py](p2_fc_host.py) runs on akasha. It does four things:
+  1. Builds a 12 GiB artifacts disk. This holds:
+     - Firecracker v1.18.0, whose tarball SHA-256 matches the published `1ac8eec8…6623cd` (`:5-6`);
+     - the Firecracker CI guest kernel `vmlinux-6.1.188` (`c7f899cb…`);
+     - the Ubuntu 24.04 CI rootfs, which is a squashfs (`3b142d0a…`), turned into a 2 GiB ext4 image carrying a per-run SSH key;
+     - snap, weed and the harnesses.
+  2. Creates the host VM 7104 from template 7000's disk with `cpu: host`, 2 cores and 4 GiB. It is fenced like every other guest.
+  3. Runs [p2_fc.py](p2_fc.py) inside the VM through the guest agent.
+  4. Copies that log out, then destroys the VM.
+- **Inner harness** (SHA-256 `c04d449d…3b9d`; host-VM kernel `6.12.116+deb13-cloud-amd64`, nested KVM: `p2-fc.log:1-2`):
+  - A machine is a directory holding `root.raw` (2 GiB), `data.raw` (1 GiB) and `platform/` (Firecracker `config.json` + `vmlinux`). The kernel is part of the generation, so a wake needs nothing but S3.
+  - The microVM's NIC is a host-only tap: 172.16.0.1/30 and .5/30, host-VM `ip_forward` 0.
+  - Exec runs over SSH on that tap.
+  - Firecracker runs `--no-api --config-file` without the jailer.
+
+| Step | Measured (`p2-fc.log`) |
+|---|---|
+| Fence | Host VM `ip_forward` was **1** in the template and is now set to 0 (`:3-4`), see F-FC-3 |
+| Boot to SSH / to systemd settled | 3.2 / 3.4 s create, 3.8 / 4.0 s wake, 3.8 / 4.0 s branch (`:7,38,47`). This is nested: KVM inside a KVM guest on a Ryzen 5 3400G |
+| Guest write in `data.raw` after stop | PASS; Firecracker exits rc=0 on the guest reboot (`:9-10`) |
+| Generation 1 capture (stopped) | 10.0 s. Root 2 GiB → 109,613,969 B packed; data 1 GiB → 8,389,594 B; platform 45,188,629 B (kernel 45,188,080 B) → 12,155,753 B packed (`:14-20`) |
+| Kill + restart reconcile | Coordinator group killed during the data upload; no generation 2; volumes unchanged; the new process forgot exactly 1 orphan; repository = catalog (`:26-29`). The gen-2 root snapshot added 0 B, because the root was unchanged and fully deduplicated (`:24`) |
+| Destroy all local state | Machine directory removed; no Firecracker process (`:32`) |
+| Wake | 4 members byte-identical; both volumes hash-equal before boot; 9.8 s restore; markers equal; MAC and machine-id preserved (`:35-40`) |
+| Branch into a new directory with a new MAC | Volumes hash-equal before boot; 9.0 s restore; markers equal; MAC `06:00:ac:10:00:06`; machine-id unchanged, as for proxmox-vm/lxc (`:44-50`) |
+| Integrity + prune | 1 unreferenced pack; pack files 10 → 9; check clean (`:54-57`) |
+| Host VM | Template stream + import + boot to guest agent: 132.9 s (`p2-fc-host.log:12`) |
+
+| ID | Finding | Effect on Castellan |
+|---|---|---|
+| F-FC-1 | **A Firecracker machine is plain files.** Capture and restore need no hypervisor API: stop the process, back up the raw files, restore them, start the process. Wake took about 14 s from S3 to systemd settled (9.8 s restore + 4.0 s boot), nested, on loopback storage | The cheapest driver of the four. Keep the kernel in the platform member; it is about 12 MB packed per distinct kernel and deduplicates across machines that share it |
+| F-FC-2 | **The CI rootfs takes its IP from the MAC** (`06:00:` prefix + IPv4 in bytes 2..5). The first branch MAC design would have changed the guest's IP and broken exec; the harness picks the MAC to fit (`p2_fc.py:20-22`) | Guest addressing for firecracker must come from the platform member (a kernel `ip=` argument or MMDS), not from MAC conventions in the image. That belongs to P7 |
+| F-FC-3 | **Template 7000 ships with `net.ipv4.ip_forward=1`.** It was found by the inner fence assertion in attempt 1 ([p2-fc-attempt1.log](p2-fc-attempt1.log) `:3`). The cast0 fence still contains the VM; the harness turns forwarding off in the scratch host VM | A forwarding guest is a lateral-movement path, even when fenced. Template hygiene (§5.8 / P7) asserts `ip_forward=0` unless a role needs it. *Not investigated*: which package enables it |
+| F-FC-4 | **Guest-agent output is not UTF-8 safe.** The copied inner log shows `…` as `â¦` (`p2-fc.log:8`) | Treat guest-agent output as bytes; cosmetic here |
+
+| ID | Limit | Next proof |
+|---|---|---|
+| FC-L1 | Nested; timings are not bare-metal numbers | P8 on a metal host |
+| FC-L2 | No jailer, no cgroup or seccomp setup beyond Firecracker's defaults | before production |
+| FC-L3 | One microVM at a time on one tap | P5 |
+| FC-L4 | PVE-L1, PVE-L2, PVE-L4 and PVE-L5 apply | as above |

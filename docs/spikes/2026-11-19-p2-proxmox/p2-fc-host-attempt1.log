@@ -1,0 +1,20 @@
+node akasha; pve-manager/9.2.21/4f6e0ac86f9e8c7f (running kernel: 7.0.14-25-pve); workspace /root/castellan-p2/runs/run-kg_fext_
+outer harness 9f6a65f011419deac0bc7a43e1e74a282bba42759a18e46c5ebcd1bc8743680b; inner ab6ad578c8be6059041b0f53eb04214ee27d53ca5d14172fc320c64d48ac1f75; helpers 38194e01edd703499b9c6d0095b02ff1586678cc9210954ce815727e1911eb87
+load akasha: 10:36:59 up 14 days, 11:31,  2 users,  load average: 2.12, 4.90, 10.19
+some avg10=1.26 avg60=1.79 avg300=2.59 total=35664208434
+fetched https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-x86_64.tgz: 7606252 B, sha256 1ac8eec866dd5eea14efecf6323e22b23eea24054545338a5b34bc5bca6623cd
+ASSERT PASS: firecracker v1.18.0 tarball matches its published sha256
+fetched https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261118-6d7cfa9c6b53-0/x86_64/vmlinux-6.1.188: 45188080 B, sha256 c7f899cbd24b856bca2a6db1736a48f90b4fe1f75cd3f53e775f36d8e8b00a40
+fetched https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261118-6d7cfa9c6b53-0/x86_64/ubuntu-24.04.squashfs: 98885632 B, sha256 3b142d0a524a6f85c1c3ffad5fe03af2f05e9d12c058126a3336b9db5fb6578d
+artifacts disk built: 12884901888 B ext4 image (firecracker, vmlinux, rootfs.ext4 2 GiB, snap, weed, harness)
+template 7000 disk streamed from thinkcentre-01: 8589934592 B, sha256 7bf258e4685a38ea160ef33f489ce8ef1d2d882d48be7d14e333bf2057327c91
+ASSERT PASS: 7104: imported volumes hash equal to their source, fenced NIC and firewall file in place, before boot
+boot 7104: guest agent ready in 129.3 s
+host VM ready: 2 Python 3.13.5 6.12.116+deb13-cloud-amd64
+ASSERT PASS: host VM has /dev/kvm (nested), python3 and the artifacts disk mounted at /fc
+  inner| exit=1
+inner log copied to p2-fc.log (5 lines)
+ASSERT FAIL: inner harness ended with exit=1
+destroyed 7104: VMID free, no volumes, no firewall file
+cleanup: removed workspace /root/castellan-p2/runs/run-kg_fext_
+exit=1
