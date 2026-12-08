@@ -2,11 +2,11 @@
 
 Updated 2026-11-19. The orchestrating thread owns this file. Lanes report through `docs/plan/handback/<lane>.md`.
 
-> **2026-12-09 — direction change.** [Concept r0.6](../concept.md) (now r0.6.5) re-centers Castellan on isolates (image → create → exec/files → snapshot → branch → destroy), with a hidden microVM as the default backend. The destination, gate checkpoint and waves W1–W14 below describe the r0.5 machine model and are **historical** until the r0.6.5 slice list (concept §8, A0–A8) is reviewed. Do not start new VM-provider work from this map; use [concept r0.6.5 §8](../concept.md#8-minimal-slices-for-agent-sandboxes-on-the-homelab).
+> **2026-12-09 — direction change.** [Concept r0.6](../concept.md) (now r0.6.6) re-centers Castellan on isolates (image → create → exec/files → snapshot → branch → destroy), with a hidden microVM as the default backend. The destination, gate checkpoint and waves W1–W14 below describe the r0.5 machine model and are **historical** until the r0.6.6 slice list (concept §8, A0–A8) is reviewed. Do not start new VM-provider work from this map; use [concept r0.6.6 §8](../concept.md#8-minimal-slices-for-agent-sandboxes-on-the-homelab).
 
 ## Destination
 
-Castellan v1 on the homelab: an isolate API, CLI and node agents running the microVM backend, with the r0.5 gate evidence (P1 accepted; P2 Tart measured, Proxmox/Firecracker HOLD) carried as input and the r0.6.5 slices A0–A8 green.
+Castellan v1 on the homelab: an isolate API, CLI and node agents running the microVM backend, with the r0.5 gate evidence (P1 accepted; P2 Tart measured, Proxmox/Firecracker HOLD) carried as input and the r0.6.6 slices A0–A8 green.
 
 ## Starting point
 

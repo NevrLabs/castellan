@@ -1,6 +1,6 @@
 # ADR 0007: isolate substrate
 
-**Status: Accepted (owner decision 2026-12-09).** Applies [CAST-CONCEPT-001 r0.6](../concept.md) §4, r0.6.5. Does not amend storage decisions in ADR 0001. The owner answered concept §11 Q10: a hidden microVM satisfies "steer clear from VMs".
+**Status: Accepted (owner decision 2026-12-09).** Applies [CAST-CONCEPT-001 r0.6](../concept.md) §4, r0.6.6. Does not amend storage decisions in ADR 0001. The owner answered concept §11 Q10: a hidden microVM satisfies "steer clear from VMs".
 
 ## Decision
 
@@ -17,7 +17,9 @@ A tenant-visible **isolate** runs, by default, in a hidden **Firecracker microVM
 
 ## Host wrapper
 
-Bare-metal KVM first. On a Proxmox node the microVM runs inside a small nested VM (`cpu: host`), which is the measured path. A privileged LXC with `/dev/kvm` passed through also works in principle, but it needs a privileged container and drops the nested VM as a second layer of defence, so it is not chosen.
+Bare-metal KVM first, on a node that is not shared with other work. On a Proxmox node the microVM runs inside a small nested VM (`cpu: host`), which is the measured path.
+
+A privileged LXC with `/dev/kvm` passed through works in principle, but it is **not chosen**: the container shares the Proxmox host kernel, so a microVM escape lands on a cluster node; the passthrough edits raw `lxc.*` host configuration, which needs its own OK; and it is unmeasured. This wrapper is not the retired `proxmox-lxc` adapter — that ran the workload in a container, this runs the microVM inside one.
 
 ## Consequences
 
@@ -27,7 +29,7 @@ Bare-metal KVM first. On a Proxmox node the microVM runs inside a small nested V
 - gVisor cannot be selected until its toolchain compatibility and snapshot materialisation are measured (concept §11 Q3).
 - The Stellarc-app consumer's substrate is open (concept §11 Q11); this ADR decides consumer 1 only.
 - The host wrapper is packaging, not a product object: bare metal, or a nested VM on Proxmox.
-- If the owner intends "no hardware virtualisation anywhere", this decision reverses the storage plan as well; it is Q10, an owner decision, not an implementation detail.
+- Q10 is answered: the owner confirmed on 2026-12-09 that a hidden microVM satisfies "steer clear from VMs". Reversing that would reverse the storage plan too, so it would be a new owner decision, not a tuning change.
 
 ## Alternatives
 
