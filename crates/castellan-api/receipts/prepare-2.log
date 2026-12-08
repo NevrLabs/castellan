@@ -1,0 +1,215 @@
+mode=prepare
++ date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version && pg_ctl --version
+Tue Dec  8 21:42:31 UTC 2026
+26.6.2
+arm64
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+binary: rustc
+commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+commit-date: 2026-11-09
+host: aarch64-apple-darwin
+release: 1.100.0
+LLVM version: 23.1.5
+cargo 1.100.0 (3acc79c0c 2026-11-05)
+cargo-zigbuild 0.24.1
+0.17.1
+pg_ctl (PostgreSQL) 16.15 (Homebrew)
+rc=0
++ test -f Cargo.lock || cargo generate-lockfile
+    Updating crates.io index
+     Locking 116 packages to highest Rust 1.100.0 compatible versions
+      Adding generic-array v0.14.7 (available: v0.14.9)
+      Adding matchit v0.8.4 (available: v0.8.6)
+      Adding sha2 v0.10.9 (available: v0.11.3)
+rc=0
++ shasum -a 256 Cargo.toml Cargo.lock src/*.rs tests/*.rs migrations/*.sql gate.sh
+1df2d602212a3f94bd68abe79e8dfb55d37af7eb39216eeb1b3106f92cc082d3  Cargo.toml
+beed211e9c018e82a599748701f54d1779bf130efe50de4ae1fcf506b2dadf05  Cargo.lock
+36fe16763e41971bc38d843cecc2550f5630f77b708efa7971cd8703bbff0011  src/adapter.rs
+fe457a0631307ded1f3bae447e8106183292ea0a3ce36b2ed1b6164419563dac  src/auth.rs
+f82a8f73e419cce4f9d0b43c6d7fc058ca3382a321fe7568a19ea1546b277597  src/catalog.rs
+2f7f7f6771c063867f79b4c4bf7338c81517ae5eaaf73f10e5ee4ea44cbac2cf  src/cli.rs
+c2898bdd4c8d8b125f712b6f8005900d70febcf0e6b54ff085a33c0fe40178b3  src/http.rs
+29b9ebb08eb0642f5e6caab842b49588cba76a7c653271cd37ef057511ef4841  src/lib.rs
+fdc85897888fb33b0dea8a1f3c10d0e1e2ae2035fc9cde1faf852e975091244b  src/main.rs
+a57c39b6a63b05c82a169f6d4cc1e647155f64ec752bbafabafa9aa759c81fe3  tests/api.rs
+10c099ddbb4170ac45c0c48de9659190e12e579424cd83f705ae45b9cb4731f7  migrations/0001_catalog.sql
+16b253b7dabec6e680d3be8ab6af9472c960fa3f16e7694b54c3a06b8aa50644  gate.sh
+rc=0
++ cargo fmt
+rc=0
+throwaway Postgres 50806 created in a run-owned directory
++ cargo test --locked --no-fail-fast -- --nocapture
+ Downloading crates ...
+  Downloaded sha2 v0.11.3
+  Downloaded block-buffer v0.12.2
+  Downloaded siphasher v1.0.4
+  Downloaded sync_wrapper v1.0.3
+  Downloaded whoami v2.1.3
+  Downloaded postgres-protocol v0.6.13
+  Downloaded ctutils v0.4.9
+  Downloaded pin-project-lite v0.2.19
+  Downloaded memchr v2.8.4
+  Downloaded unicode-properties v0.1.5
+  Downloaded byteorder v1.5.1
+  Downloaded postgres-types v0.2.15
+  Downloaded getrandom v0.4.4
+  Downloaded tokio-postgres v0.7.19
+  Downloaded http v1.6.0
+  Downloaded unicode-normalization v0.1.26
+  Downloaded hyper v1.13.1
+  Downloaded serde_json v1.0.157
+   Compiling libc v0.2.191
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling typenum v1.20.1
+   Compiling bytes v1.12.2
+   Compiling cfg-if v1.0.5
+   Compiling pin-project-lite v0.2.19
+   Compiling itoa v1.0.19
+   Compiling futures-core v0.3.34
+   Compiling cmov v0.5.4
+   Compiling serde_core v1.0.229
+   Compiling const-oid v0.10.3
+   Compiling version_check v0.9.5
+   Compiling smallvec v1.16.6
+   Compiling ctutils v0.4.9
+   Compiling getrandom v0.4.4
+   Compiling futures-sink v0.3.34
+   Compiling rand_core v0.10.1
+   Compiling memchr v2.8.4
+   Compiling generic-array v0.14.7
+   Compiling httparse v1.10.1
+   Compiling once_cell v1.21.4
+   Compiling http v1.6.0
+   Compiling tinyvec v1.13.3
+   Compiling hybrid-array v0.4.15
+   Compiling log v0.4.35
+   Compiling tracing-core v0.1.36
+   Compiling unicode-normalization v0.1.26
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.2
+   Compiling http-body v1.1.0
+   Compiling chacha20 v0.10.2
+   Compiling unicode-bidi v0.3.18
+   Compiling slab v0.4.12
+   Compiling percent-encoding v2.3.2
+   Compiling digest v0.11.3
+   Compiling tower-service v0.3.3
+   Compiling zmij v1.0.23
+   Compiling unicode-properties v0.1.5
+   Compiling futures-task v0.3.34
+   Compiling parking_lot_core v0.9.12
+   Compiling serde v1.0.229
+   Compiling bitflags v2.13.2
+   Compiling futures-util v0.3.34
+   Compiling objc2-core-foundation v0.3.2
+   Compiling stringprep v0.1.5
+   Compiling hmac v0.13.0
+   Compiling md-5 v0.11.0
+   Compiling tracing v0.1.44
+   Compiling atomic-waker v1.1.2
+   Compiling base64 v0.23.1
+   Compiling scopeguard v1.2.0
+   Compiling fallible-iterator v0.2.0
+   Compiling sync_wrapper v1.0.3
+   Compiling httpdate v1.0.3
+   Compiling siphasher v1.0.4
+   Compiling tower-layer v0.3.3
+   Compiling byteorder v1.5.1
+   Compiling serde_json v1.0.157
+   Compiling phf_shared v0.13.1
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling lock_api v0.4.14
+   Compiling objc2-system-configuration v0.3.2
+   Compiling form_urlencoded v1.2.3
+   Compiling http-body-util v0.1.5
+   Compiling mime v0.3.18
+   Compiling ryu v1.0.23
+   Compiling axum-core v0.5.6
+   Compiling digest v0.10.7
+   Compiling phf v0.13.1
+   Compiling serde_path_to_error v0.1.20
+   Compiling futures-channel v0.3.34
+   Compiling matchit v0.8.4
+   Compiling syn v3.0.10
+   Compiling mio v1.2.5
+   Compiling socket2 v0.6.5
+   Compiling cpufeatures v0.3.1
+   Compiling sha2 v0.11.3
+   Compiling rand v0.10.4
+   Compiling whoami v2.1.3
+   Compiling cpufeatures v0.2.17
+   Compiling sha2 v0.10.9
+   Compiling postgres-protocol v0.6.13
+   Compiling postgres-types v0.2.15
+   Compiling tokio-macros v2.7.2
+   Compiling serde_derive v1.0.229
+   Compiling async-trait v0.1.92
+   Compiling parking_lot v0.12.5
+   Compiling tokio v1.54.1
+   Compiling serde_urlencoded v0.7.1
+   Compiling hyper v1.13.1
+   Compiling tower v0.5.3
+   Compiling tokio-util v0.7.20
+   Compiling tokio-postgres v0.7.19
+   Compiling hyper-util v0.1.21
+   Compiling axum v0.8.9
+   Compiling castellan-api v0.1.0 (/Users/rpw/castellan-work/api)
+error[E0107]: missing generics for struct `axum::http::Request`
+   --> src/http.rs:88:24
+    |
+ 88 | async fn deadline(req: Request, next: Next) -> Response {
+    |                        ^^^^^^^ expected 1 generic argument
+    |
+note: struct defined here, with 1 generic parameter: `T`
+   --> /Users/rpw/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/http-1.6.0/src/request.rs:152:12
+    |
+152 | pub struct Request<T> {
+    |            ^^^^^^^ -
+help: add missing generic argument
+    |
+ 88 | async fn deadline(req: Request<T>, next: Next) -> Response {
+    |                               +++
+
+error[E0107]: missing generics for struct `axum::http::Request`
+   --> src/http.rs:92:29
+    |
+ 92 | async fn with_deadline(req: Request, next: Next, limit: std::time::Duration) -> Response {
+    |                             ^^^^^^^ expected 1 generic argument
+    |
+note: struct defined here, with 1 generic parameter: `T`
+   --> /Users/rpw/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/http-1.6.0/src/request.rs:152:12
+    |
+152 | pub struct Request<T> {
+    |            ^^^^^^^ -
+help: add missing generic argument
+    |
+ 92 | async fn with_deadline(req: Request<T>, next: Next, limit: std::time::Duration) -> Response {
+    |                                    +++
+
+error[E0107]: missing generics for struct `axum::http::Request`
+   --> src/http.rs:103:63
+    |
+103 | async fn authenticate(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
+    |                                                               ^^^^^^^ expected 1 generic argument
+    |
+note: struct defined here, with 1 generic parameter: `T`
+   --> /Users/rpw/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/http-1.6.0/src/request.rs:152:12
+    |
+152 | pub struct Request<T> {
+    |            ^^^^^^^ -
+help: add missing generic argument
+    |
+103 | async fn authenticate(State(state): State<AppState>, mut req: Request<T>, next: Next) -> Response {
+    |                                                                      +++
+
+For more information about this error, try `rustc --explain E0107`.
+error: could not compile `castellan-api` (lib) due to 3 previous errors
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `castellan-api` (lib test) due to 3 previous errors
+rc=101
+throwaway Postgres stopped; private run directory will be removed
+exit=101

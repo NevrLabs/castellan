@@ -1,0 +1,32 @@
+mode=prepare
++ date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version && pg_ctl --version
+Tue Dec  8 21:42:10 UTC 2026
+26.6.2
+arm64
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+binary: rustc
+commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+commit-date: 2026-11-09
+host: aarch64-apple-darwin
+release: 1.100.0
+LLVM version: 23.1.5
+cargo 1.100.0 (3acc79c0c 2026-11-05)
+cargo-zigbuild 0.24.1
+0.17.1
+pg_ctl (PostgreSQL) 16.15 (Homebrew)
+rc=0
++ shasum -a 256 Cargo.toml Cargo.lock src/*.rs tests/*.rs migrations/*.sql gate.sh
+1df2d602212a3f94bd68abe79e8dfb55d37af7eb39216eeb1b3106f92cc082d3  Cargo.toml
+shasum: Cargo.lock: No such file or directory
+36fe16763e41971bc38d843cecc2550f5630f77b708efa7971cd8703bbff0011  src/adapter.rs
+fe457a0631307ded1f3bae447e8106183292ea0a3ce36b2ed1b6164419563dac  src/auth.rs
+f82a8f73e419cce4f9d0b43c6d7fc058ca3382a321fe7568a19ea1546b277597  src/catalog.rs
+2f7f7f6771c063867f79b4c4bf7338c81517ae5eaaf73f10e5ee4ea44cbac2cf  src/cli.rs
+c2898bdd4c8d8b125f712b6f8005900d70febcf0e6b54ff085a33c0fe40178b3  src/http.rs
+29b9ebb08eb0642f5e6caab842b49588cba76a7c653271cd37ef057511ef4841  src/lib.rs
+fdc85897888fb33b0dea8a1f3c10d0e1e2ae2035fc9cde1faf852e975091244b  src/main.rs
+a57c39b6a63b05c82a169f6d4cc1e647155f64ec752bbafabafa9aa759c81fe3  tests/api.rs
+10c099ddbb4170ac45c0c48de9659190e12e579424cd83f705ae45b9cb4731f7  migrations/0001_catalog.sql
+f34c6577e45f7da83e012040c7d96decbec9bd0ec59a5e2311c92812ea747266  gate.sh
+rc=1
+exit=1

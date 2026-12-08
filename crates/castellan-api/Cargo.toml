@@ -1,0 +1,18 @@
+[package]
+name = "castellan-api"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Castellan control plane (A4a): Postgres catalog, HTTP API, token auth, tenant scoping, fake adapter"
+
+# Exact pins. The lock file is committed; `gate.sh` runs with --locked.
+[dependencies]
+axum = "=0.8.9"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.157"
+sha2 = "=0.10.9"
+tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
+tokio-postgres = "=0.7.19"
+
+[dev-dependencies]
+tower = { version = "=0.5.3", features = ["util"] }
