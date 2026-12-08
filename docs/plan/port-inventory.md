@@ -542,10 +542,10 @@ Added 2026-12-09. [Concept r0.6](../concept.md) makes the tenant object an isola
 
 | Disposition | Source (§2) | Checks (§3.1) | Other tracked (§3.3: 5 rows, 7 files) |
 |---|---|---|---|
-| keep | 1 (S4, split) | 3 (C8, C13, C14) | 4 rows (5 files) |
+| keep | 1 (S4, split) | 3 (C8, C13, C14) | 4 rows (6 files) |
 | merge | 1 (S2) | 3 (C4, C9, C15) | 0 |
 | defer | 2 (S5, S7) | 3 (C7, C12, C16) | 0 |
-| retire | 3 (S1, S3, S6) | 7 (C1, C2, C3, C5, C6, C10, C11) | 1 row (2 files) |
+| retire | 3 (S1, S3, S6) | 7 (C1, C2, C3, C5, C6, C10, C11) | 1 row (1 file) |
 | **total** | **7** | **16** | **5 rows / 7 files** |
 
 The four non-ported files (`Cargo.toml`, `Cargo.lock`, `.gitignore`, `CORE-RUNTIME-RECEIPT.md`) stay not ported.

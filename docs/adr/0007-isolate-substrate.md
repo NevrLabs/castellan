@@ -1,10 +1,10 @@
 # ADR 0007: isolate substrate
 
-**Status: Proposed.** Applies [CAST-CONCEPT-001 r0.6](../concept.md) §4, r0.6.2. Does not amend storage decisions in ADR 0001. The owner answers concept §11 Q10 (does a hidden microVM satisfy "steer clear from VMs") before the first live microVM boot (A0).
+**Status: Proposed.** Applies [CAST-CONCEPT-001 r0.6](../concept.md) §4, r0.6.3. Does not amend storage decisions in ADR 0001. The owner answers concept §11 Q10 (does a hidden microVM satisfy "steer clear from VMs") before the first live microVM boot (A0).
 
 ## Decision
 
-A tenant-visible **isolate** runs, by **proposed default**, in a hidden **Firecracker microVM** with the jailer. `gvisor` is a second adapter behind the same contract, `tart` an optional macOS-only adapter, and the Proxmox VM/LXC adapters are retired from the default path. V8 isolates, WASM/WASI and Linux namespaces + Landlock are not tenant boundaries. Adapters are disk-backed only.
+A tenant-visible **isolate** runs, by **proposed default**, in a hidden **Firecracker microVM** with the jailer. `gvisor` is a second adapter behind the same contract, and `tart` is an optional adapter — disabled, Linux only until Q12, macOS only after it. The Proxmox VM/LXC adapters are retired from the default path. V8 isolates, WASM/WASI and Linux namespaces + Landlock are not tenant boundaries. Adapters are disk-backed only.
 
 ## Why
 
