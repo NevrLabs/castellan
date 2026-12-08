@@ -1,497 +1,347 @@
-# Castellan: initial concept
+# Castellan: concept
 
 | Field | Value |
 |---|---|
-| Document | CAST-CONCEPT-001 r0.5 (approved with changes in review round 4; changes applied, see §11) |
+| Document | CAST-CONCEPT-001 **r0.6** |
 | Owner | NevrLabs |
-| Intended use | Agree the concept and the spike scope before implementation. Not an implementation spec |
-| Status | Draft. Storage engine evidenced by [spike 2026-11-18](spikes/2026-11-18-storage/RESULTS.md) (run v4, all assertions passed, one local sample); everything else is design intent |
+| Intended use | Agree what Castellan is, what an isolate runs on, and the first consumer slice. Not an implementation spec |
+| Status | Draft for review. Storage claims measured in [spike 2026-11-18](spikes/2026-11-18-storage/RESULTS.md) (run v4) and the provider spikes named in §5. Everything else is design intent or labelled unmeasured |
+| Supersedes | r0.5 (machine-centric). The r0.5 text and its closure maps remain in git history (`b5dfcbe:docs/concept.md` §11); its verdicts are summarised in §12 |
 
 ## 1. What Castellan is
 
-Castellan runs **long-lived machines** for agents and people on many kinds of hardware. It stores their disks in S3-compatible object storage as **deduplicated snapshots that keep only needed data**. New machines can **branch** from any snapshot or template.
+Castellan is the **abstraction layer for branchable, snapshotable, image-based sandboxes and isolates** — ephemeral or persistent — that people and agents lease on our own hardware. Later, it also deploys Stellarc-managed apps.
 
-Stellarc and other clients use Castellan as **one compute provider**, through its CLI or HTTP API. Castellan knows nothing about Stellarc internals.
+Owner direction, verbatim (2026-12-09):
+
+> "Castellan is the abstraction layer. should allow people to manage their infra for a branchable, snapshotable, image based, ephemereal sandbox and persistent sandbox/isolates. it will later also be used for deploying stellarc managed apps. we steer clear from VM and containers to make it easier to deploy and run apps. so isolates or sandbox is definitely better."
+
+The driving need behind this revision: *"I really need it working so we can actually have some sandbox/vm for agents."*
+
+So the primary object is the **isolate**: a leased unit of compute with its own filesystem, network identity and lifecycle, created from an image or a snapshot in seconds. It is not a machine you administer, and it is not a container you orchestrate. An isolate has no installer, no cloud-init, no VMID, no SSH-by-default and no user account to manage; it has an ID, a parent image or snapshot, a root filesystem, a policy, a lease and an owner. Backends — microVM, container-runtime, or macOS VM — are hidden adapters behind one contract (§6).
 
 **Goals**
-1. Leases: give a client a machine or a session on a machine, for a bounded time, and take it back cleanly.
-2. Disk snapshots: cheap, incremental, encrypted, in R2 or SeaweedFS. Old ones are easy to purge.
-3. Branching: start a machine from a template or from any snapshot, on any compatible provider.
-4. Provider-neutral: Firecracker microVMs, Proxmox VM, Proxmox LXC, Tart on macOS (Linux and macOS guests), with more later.
+1. Create an isolate from an image in seconds, exec into it, move files, snapshot it, branch it, destroy it.
+2. Keep every isolate's filesystem as deduplicated, encrypted S3 snapshots, so a snapshot costs only its changes and a branch costs only its differences.
+3. Hold a hostile workload inside one fence: no egress by default, no host access, no cross-tenant path.
+4. Lease ephemeral isolates (bounded TTL, destroyed at the end) and persistent isolates (parked, not destroyed, and resumed later).
+5. Expose all of it through one CLI, one HTTP API and one console; later expose a subset as an MCP/toolgw integration for agents.
 
-**Non-goals (for now)**
-- Memory snapshots, live migration, or forking a running VM. Disk snapshots only (owner decision).
+**Non-goals (v1)**
+- Memory snapshots, live migration, or forking a running isolate. Filesystem snapshots only (owner decision, unchanged).
 - Windows guests.
-- Public ingress. The relay/edge is a later Cloudflare-based layer.
-- Being an orchestrator for agents. Castellan runs machines; the agent runtime runs agents.
+- Public ingress. The relay/edge is a later Cloudflare layer, and only for the Stellarc-app consumer.
+- Being an agent runtime. Castellan provides sandboxes and tools; the agent loop lives in the agent.
+- Kubernetes, Helm or a pod abstraction. That is Stellarc's side of the line.
+- Users administering VMs or containers. If an operator has to think about a VMID or a container runtime, the abstraction has failed.
+- Interactive PTY sessions in v1. Exec is non-interactive with a bounded stream; a PTY is a later item (§11 Q7).
 
 ## 2. Glossary
 
 | Term | Meaning |
 |---|---|
-| **Tenant** | The isolation and billing unit. It owns machines, disks, snapshots and one storage repository with its own key |
-| **Machine** | A long-lived VM or container with one or more disks. It can stop, park, and wake for months |
-| **Session** | One client's use of a machine. Many sessions can share one machine (for example, one bot with many conversations). Each session gets its own OS user |
-| **Lease** | A time-bounded grant of a machine (machine lease) or of a session on a machine (session lease) to a client, with an expiry, renewal and release (§5.8) |
-| **Disk** | A named block device belonging to a machine |
-| **Snapshot** | An immutable, point-in-time copy of a disk, stored in the tenant's repository |
-| **Machine generation** | One capture of a whole machine: the snapshots of **all** its disks plus its platform bundle, taken from one capture and published together or not at all (§5.5) |
-| **Template** | A snapshot published as a starting point (for example "debian-13-base") |
-| **Branch** | A new machine whose disk starts from a snapshot or template |
-| **Provider** | A way of running machines: `firecracker`, `proxmox-vm`, `proxmox-lxc`, `tart` |
-| **Node** | One host that runs a node agent and one or more providers |
-| **Park** | Stop a machine, snapshot its disk and drop its local copy. Wake = restore and start |
-| **Pin** | A "do not purge" mark on a machine, disk or machine generation; it always protects whole machine generations (§5.6) |
+| **Tenant** | The isolation and billing unit. Owns images, isolates, snapshots, approvals and one S3 repository with its own key |
+| **Image** | An immutable, named root filesystem plus boot metadata, published from a snapshot. The unit you create an isolate from (`debian-13-agent`, `node-22`) |
+| **Isolate** | The compute unit. One tenant, one root filesystem, one policy, one lifecycle. Ephemeral or persistent |
+| **Ephemeral isolate** | Has a TTL. On lease end or expiry it is destroyed and its filesystem is discarded, unless the policy takes a final snapshot |
+| **Persistent isolate** | Has no destroy-on-expiry. On lease end it is **parked** (snapshotted, local copy dropped) and can be resumed later |
+| **Snapshot** | An immutable point-in-time capture of an isolate's members, published atomically. In v1 the members are the root filesystem and the platform bundle (§5.1) |
+| **Branch** | Creating a new isolate whose filesystem starts from a snapshot or image. The new isolate gets a fresh identity and boots quarantined (§9) |
+| **Lease** | A time-bounded grant of an isolate to a client, with expiry, renewal and release. Renewal can be refused by policy; expiry always wins |
+| **Policy** | The tenant-level or isolate-level rules: egress allow-list, TTL ceiling, resource class, snapshot retention, approval requirement, sensitive capabilities |
+| **Approval** | A recorded human or delegated grant that authorises creating isolates for a named image and resource class, up to a count and a TTL, until an expiry |
+| **Backend** | A way of running an isolate: `firecracker` (default), `gvisor`, `tart` (optional). Hidden behind the adapter contract (§6) |
+| **Node** | One enrolled host that runs backend adapters and moves disks between local storage and S3 |
+| **Park** | Snapshot a persistent isolate and drop its local copy. Resume = restore and start |
+| **Generation** | One atomic snapshot set: every member of an isolate, published together or not at all (§5.4) |
+| **Pin** | A "do not purge" mark on a snapshot generation. Pins protect whole generations, never single members |
 
-## 3. Architecture
+## 3. Object model and lifecycle
 
 ```mermaid
 flowchart LR
-  ST[Stellarc] --> API
-  CLI[castellan CLI] --> API
-  subgraph CP[Control plane]
-    API[HTTP API]
-    SCH[Scheduler and placement]
-    POL[Policy engine: retention, purge, quotas]
-    KMS[Tenant key store]
-    DB[(Postgres)]
+  subgraph Tenant
+    IMG[Image]
+    ISO[Isolate]
+    SNAP[Snapshot]
+    POL[Policy]
   end
-  subgraph Node[Node, one per host]
-    NA[Node agent]
-    PR[Providers: firecracker in nested VM, proxmox-vm, proxmox-lxc, tart]
-    Q[Snapshot queue]
-    CACHE[(Pack and index cache)]
-  end
-  S3[(S3: R2 or SeaweedFS, one repo per tenant)]
-  GA[Guest agent in each machine]
-
-  API --> SCH
-  API --> POL
-  API --> KMS
-  API --- DB
-  SCH -->|place, lifecycle| NA
-  POL -->|snapshot and purge jobs| NA
-  KMS -.->|per-job key| NA
-  NA -->|status, results| API
-  NA --> Q
-  Q -->|packs| S3
-  S3 -->|restore| CACHE
-  CACHE --> NA
-  NA --> PR
-  PR <-->|vsock, virtio-serial or SSH| GA
+  IMG -->|create| ISO
+  SNAP -->|branch| ISO
+  ISO -->|snapshot| SNAP
+  ISO --- POL
+  API[HTTP API and CLI] --> ISO
+  AGENT[MCP and toolgw, later] --> API
+  ST[Stellarc, later] --> API
+  CP[Control plane] --> API
+  CP --> DB[(Postgres catalog)]
+  CP -->|job| NA[Node agent]
+  NA --> BE[Backend adapter]
+  NA --> S3[(S3, one repo per tenant)]
 ```
 
-| Component | Responsibility | Notes |
+| Object | Is | From r0.5 |
 |---|---|---|
-| Control plane | Tenants, machines, sessions, leases, snapshots, templates, branches, permissions, audit, policy | Rust. Postgres (several nodes from the start). The only component clients talk to |
-| Node agent | Runs machines through providers. Moves disks between local storage and S3. Applies network fences | Rust, one per host. Enrolled with its own identity (§6). Never trusts the guest |
-| Providers | Translate create/start/stop/destroy/attach-disk/export-disk into the platform's API | One adapter each; they share a contract and conformance tests |
-| Storage engine | Chunk, deduplicate, compress, encrypt, pack and upload disk data; retention and prune | `rustic_core` (library), see §5 |
-| Guest agent | Exec, file transfer, session users, best-effort quiesce before a snapshot, identity reset after a branch | Small static binary. vsock on Firecracker; virtio-serial or SSH elsewhere. Untrusted: nothing it reports is a safety decision |
-| Network fence | Default-deny per machine; egress only through the allow-list proxy | Generalises the CT1130 fence and the Softnet fence built in the homelab |
-
-## 4. Providers
-
-| Provider | Runs | Isolation boundary | Arch | Disk at runtime | Enabled by |
-|---|---|---|---|---|---|
-| `firecracker` | Linux microVMs inside a Linux VM with nested KVM on Proxmox (the "Firecracker host") | microVM plus jailer (chroot, seccomp, cgroups, unprivileged uid); the Firecracker host VM is a second boundary | x86_64 | Raw root-filesystem image plus a **host-supplied kernel** (§5.3) | node config |
-| `proxmox-vm` | Full Linux VMs | VM | x86_64 | Proxmox volume via managed import | node config |
-| `proxmox-lxc` | System containers | **Shared host kernel (weaker)** | x86_64 | Proxmox rootfs volume (one filesystem, UID mapping for unprivileged) | `providers.proxmox_lxc.enabled` (default **false**) **and** tenant flag `allow_lxc` |
-| `tart` | Linux and macOS VMs on Apple silicon | VM (Virtualization.framework) | arm64 | Raw sparse disk file plus platform state (NVRAM/EFI store, hardware model, machine identifier) (§5.1) | node config |
-
-**Provider contract.** Each adapter implements all of the following, and the conformance suite (§9) runs on every one:
-
-`create(spec) · start · stop · destroy · capture(disks) -> handle · export(handle) -> raw stream · import(raw stream, descriptor) · release(handle) · fence_apply · fence_verify · health · capabilities()`
-
-- `capture` returns a **host-enforced, immutable view** of every disk of the machine (§5.4). `export` reads from that view, never from the live disk.
-- `capabilities()` declares: guest OS, CPU architecture, boot modes, `platform` (for Tart: the supported hardware models), `discard` (verified, see §5.2), consistent capture, session teardown (verified per guest OS, §6), max vCPU/RAM, isolation class.
-- The scheduler places a machine only where capabilities match the machine's **disk descriptor** (§5.3). LXC is never chosen for a tenant without `allow_lxc`, or when the operator switch is off. Both checks happen in the control plane, at placement time and again at create time.
-
-## 5. Storage model
-
-### 5.1 Engine and layout
-- **Engine:** `rustic_core` 0.14.0 plus `rustic_backend` 0.8.0 (OpenDAL S3), both Apache-2.0 OR MIT. Provides:
-  - deduplication, zstd compression;
-  - **AES-256-CTR with Poly1305-AES** authenticated encryption;
-  - pack files, index, retention (`ForgetGroups`/`KeepOptions` → exact snapshot IDs → `delete_snapshots`) and two-phase `prune`;
-  - byte-range reads (`Repository::open_file` / `read_file_at`).
-
-  All of this was verified against upstream source by review round 1. Library-level use is still to be exercised (P1).
-- **One repository per tenant** (`s3://<bucket>/<tenant-id>/`), each with its own master key (§6). Tenants never share chunks, so nobody can probe whether another tenant holds a particular file.
-- **Chunking: fixed 1 MiB.** It aligns with 1 MiB-aligned GPT partitions, which keeps partitions in whole chunks. Range reads do not depend on alignment.
-- **Packs: 32 MiB fixed** (`--set-datapack-size 32MiB --set-datapack-growfactor 0`). Without a growfactor of 0, pack size grows with the repository. Each backup still finalises its own packs, index and snapshot objects. S3 calls therefore scale with changed compressed bytes plus a per-snapshot constant, not with the chunk count (§5.4).
-- **Stored unit:** one file per disk per generation, `disk.raw`. It is backed up with the stable host field `disk-<disk-id>` and tags `machine=<id> gen=<n>`. The host field keeps rustic's parent detection stable per disk, never tied to a node hostname or path. A machine's disks are always captured, published, retained and restored together as one **machine generation** (§5.5). Retention is decided in the catalog per machine generation and executed as exact-ID `forget`s, never by rustic's own grouping.
-- **Platform bundle** stored once per machine generation, as a small file `platform.json`:
-  - the disk descriptor of every member disk (§5.3);
-  - the machine's NIC identities (MAC address per NIC), for every provider;
-  - for `tart`, the NVRAM/EFI variable store, hardware model and machine identifier.
-
-  Restoring a generation needs nothing from the node that made it.
-
-### 5.2 Only needed data
-| Mechanism | Effect | Evidence |
-|---|---|---|
-| Full zero chunks dedup to **one** compressed/encrypted zero blob plus references | Unwritten space costs almost nothing | spike v4: 3 GiB disk with 1.19 GiB allocated stored 273 MB packed |
-| Incremental by content | gen2 with 200 MiB of incompressible changes stored 210 MB | spike v4 |
-| Branches share their parent's chunks | A branch with 100 MiB of its own changes stored 105 MB | spike v4 |
-| Sparse restore (`--sparse by-content`) | Restored file allocates only the non-zero data | spike v4 S5: restore without client cache byte-identical, 1.25 GiB allocated of 3 GiB apparent (source 1.19 GiB) |
-| Discard/TRIM before a snapshot | Deleted files stop costing storage, **only where verified** | per-provider matrix below, P4 |
-
-**Discard matrix.** A provider advertises `discard` only after P4 has verified it on its pinned configuration. P4 checks that discarded ranges read back as zero from the raw export, and that the next snapshot's newly packed bytes drop. Unverified providers still work but are marked `reclaim=false`. Their snapshots grow until the disk is rewritten.
-
-| Provider | Path to verify |
-|---|---|
-| `firecracker` | Firecracker ≥ v1.17 with discard enabled on a writable **Sync** drive. The file backend punches holes. Guest `fstrim` |
-| `proxmox-vm` | `discard=on` on a thin-capable storage (LVM-thin or RBD). Guest `fstrim` |
-| `proxmox-lxc` | Host-side `pct fstrim` on the CT volume |
-| `tart` (Linux) | Guest `fstrim` through Virtualization.framework onto an APFS sparse file. **Verified, `reclaim=true`** ([spike P4 Tart](spikes/2026-11-18-p4-tart/RESULTS.md) F-P4T-1) |
-| `tart` (macOS) | macOS deletion/UNMAP path. **Measured, `reclaim=false`**: in two runs the next generation grew 147–151 MB, and the deleted file's blocks read zero in one run but 2,986 stayed nonzero in the other ([spike P4 Tart](spikes/2026-11-18-p4-tart/RESULTS.md) F-P4T-2, F-P4T-3) |
-
-### 5.3 One stored copy, many runtime formats
-
-Every Linux generation stores a **canonical full disk** (GPT, ESP, ext4 root) plus a versioned **disk descriptor**:
-- CPU architecture;
-- sector size;
-- partition table with offsets, types and UUIDs;
-- boot mode (UEFI, or a direct kernel for Firecracker);
-- kernel, initrd and command-line identity for direct boot;
-- LXC UID/GID mapping when the source was a container.
-
-Partition bounds read from the disk are **untrusted input**: they are validated against the disk size and checked for overlap before use.
-
-| Target | Import |
-|---|---|
-| `proxmox-vm` | Managed import into a newly allocated thin volume (`qm disk import` or the storage API). Zero ranges are skipped **only** on a freshly allocated, guaranteed-zero volume |
-| `firecracker` | Byte range of the validated root partition, plus the descriptor's kernel/initrd from the node's pinned kernel set |
-| `proxmox-lxc` | Root partition as the CT rootfs volume. UID/GID shift for unprivileged CTs |
-| `tart` | Sparse raw file on APFS plus the platform bundle |
-
-**Export back to canonical:** a Firecracker or LXC generation exports only its root filesystem. The node agent re-wraps it into the canonical layout:
-- the stored GPT and ESP of its source generation;
-- the new root partition contents;
-- its own descriptor.
-
-The round trip therefore never loses the boot partition.
-
-**Tart platform identity.**
-
-| Field | Wake (same machine) | Branch (new machine) |
-|---|---|---|
-| Hardware model | Preserved | Preserved; the target node must report it as supported (`capabilities().platform`) |
-| NVRAM/EFI variable store (auxiliary storage) | Preserved | Copied from the source generation; it is bound to the hardware model, which is unchanged |
-| Machine identifier (macOS ECID; Tart Linux stores none and its DMI UUID differed on every observed boot, so its identity is in-disk) | Preserved (macOS) | Regenerated |
-| MAC address (stored in the platform bundle, §5.1) | Preserved | Regenerated |
-
-A macOS guest boots with a regenerated machine identifier plus copied auxiliary storage: measured in [spike P2 Tart](spikes/2026-11-18-p2-tart/RESULTS.md) (F-P2T-2). A Tart Linux guest showed a different DMI UUID on every observed boot (F-P2T-1). Guest agents address member disks by a stable label, never by enumeration order (F-P2T-3, a design rule).
-
-**Placement compatibility:** a generation can branch onto a provider only if the architecture matches, the boot mode is supported and, for Tart, the hardware model is supported on the target node. x86_64 Linux runs on `firecracker`, `proxmox-vm` and `proxmox-lxc`. arm64 Linux runs on `tart`. macOS runs only on `tart`. Converting between architectures is out of scope.
-
-### 5.4 Capture, triggers and pooling
-
-**Consistency levels** (recorded on every generation):
-
-| Level | How | When |
-|---|---|---|
-| `stopped` | Machine confirmed stopped by the provider, then capture | stop, park, and any machine without a responsive guest agent |
-| `fs-quiesced` | Guest agent best-effort `fsfreeze` across **all** disks, then a host capture (short pause plus provider snapshot/clone), then thaw at once from an independent watchdog with a hard deadline (default 10 s) | running machines with a responsive agent |
-| `crash` | Host capture without quiesce. Used when the agent hangs, lies or times out | fallback; never labelled better than `crash` |
-
-The upload always reads the immutable captured view, so the freeze lasts only for the capture, not the upload. A guest cannot raise its own consistency level. If the agent fails, the level drops to `crash` or the job fails; it is never certified `fs-quiesced`.
-
-**Triggers (configurable)**
-| Setting | Default |
-|---|---|
-| Snapshot on stop/park | on (`stopped`) |
-| Snapshot on idle | after 30 min idle |
-| Scheduled snapshot | daily, for running machines |
-| On-demand | API/CLI |
-
-**Pooling (configurable).** Pooling works at three separate levels:
-1. **In-backup packing:** chunks travel in 32 MiB packs, so a snapshot's S3 PUTs track changed compressed bytes ÷ 32 MiB plus a few metadata objects (spike v4: 12/10/7 PUTs for 260/200/100 MiB packed, SeaweedFS server metric).
-2. **Same-machine coalescing:** non-urgent triggers for one machine inside a batch window (default 5 min) collapse into one machine generation.
-3. **Node upload queue:** at most N concurrent uploads per node (default 2), with park, stop and on-demand jobs first.
-
-Separate generations are never merged into shared packs. Request budgets are measured per workload in P6/P8, not assumed constant.
-
-### 5.5 Catalog, jobs and fencing (several nodes)
-- **Postgres is the source of truth** for tenants, machines, disks, generations, pins, trash and leases. The repository holds data; the catalog decides what exists.
-- **Every snapshot job** captures a whole machine and carries `{job_id, tenant, machine_id, generation, member disk_ids, node_id, fencing_token}`. It goes through `staged → repo-committed → catalog-committed`:
-  1. The node uploads every member disk and the platform bundle, and gets one rustic snapshot ID per member (repo-committed only when **all** members are).
-  2. The control plane records the machine generation, with its member snapshot IDs, in one transaction, but only if the job's fencing token is still current.
-  3. Only then may local disks be dropped (for park), and only all of them together.
-- **A failed member fails the generation.** No machine generation is published, every local disk is kept, and the member snapshots that did upload are orphans for reconciliation. Wake and branch always restore one complete machine generation; disks from different generations are never mixed.
-- **Per-machine writer lease** in Postgres, with a monotonically increasing fencing token. A node whose lease expired must stop. If it still uploads, the catalog refuses its result and reconciliation forgets the orphan snapshots by exact ID.
-- **Reconciliation** runs on start and periodically:
-  - repository snapshots with no catalog record, older than the maximum job age, are forgotten by exact ID;
-  - catalog records whose repository snapshot is missing are flagged `lost` and alerted, never silently dropped.
-- **Maintenance owner:** one fenced lease per tenant runs `forget` and `prune`. Nobody else deletes.
-
-### 5.6 Retention, purge and prune safety (configurable per tenant, machine or generation)
-
-| Policy | Default |
-|---|---|
-| Keep snapshots | last **7 daily + 4 weekly** machine generations per machine |
-| Idle purge | machines (including detached ones, see `destroy` below) unused for **90 days** |
-| Warning | at day 76, to the tenant/owner |
-| Trash grace | **7 days**, fully restorable |
-| Pin | a pinned machine, disk or machine generation is never purged and is exempt from keep rules. **The unit is always the whole machine generation:** pinning a disk pins every generation that contains it; pinning a generation keeps all its member snapshots and its platform bundle |
-
-**Lifecycle rules**
-- **The recovery unit is the machine generation** (§5.5). Retention, pin, purge, trash, undo and expire all act on whole machine generations; no operation ever removes one member snapshot while another member of the same generation is kept.
-- **Purge** is a catalog **tombstone only**, at one of two scopes: **idle purge** tombstones a whole machine (all its unpinned generations); **generation delete** (`snapshot delete`, or retention dropping a generation) tombstones one machine generation. Both keep every member snapshot and the platform bundle, respect pins and readers, and can be **undone** for 7 days with no data movement.
-- **Expire** happens after the grace, under the tenant maintenance lease. In one catalog transaction it computes the set of machine generations to remove, drops any generation that is pinned, not in trash or has an in-flight reader (restore, branch, upload), and only then `forget`s the exact member snapshot IDs of the generations left in the set.
-- **Prune** is two-phase:
-  1. Unused packs are marked.
-  2. They are deleted only after `keep_marked` (rustic default **23 h**).
-
-  `--instant-delete` is never used while any job can access the repository.
-- **Job deadline:** every backup, restore or branch job has a hard maximum age of **12 h**, well under `keep_marked`. A job past its deadline is fenced and its result refused.
-- **Reclaim timing:**
-  - logical space is free one prune cycle plus `keep_marked` after expire;
-  - SeaweedFS frees physical space only after its own `volume.vacuum` compaction;
-  - R2 bills deleted objects immediately.
+| Tenant | Isolation and billing unit, one repository and key | Survives |
+| Image | Named root filesystem plus boot metadata, published from a snapshot | Replaces **template**; same storage, no separate machinery |
+| Isolate | The leased compute unit | Replaces **machine**; `session` is dropped |
+| Snapshot | Atomic generation of every member, immutable | Replaces **machine generation**; same atomicity rules |
+| Branch | Operation that creates an isolate from a snapshot with a new identity | Survives, now the main way to reuse work |
+| Lease | Grant with expiry, renewal, release | Survives; expiry semantics differ by isolate kind (§5.6) |
+| Policy | Egress, TTL, resources, retention, approvals, capabilities | Survives and gains approvals and capabilities |
+| Volume | A separately attachable data disk | **Deferred** (§11 Q5). v1 has exactly one root filesystem |
+| Session | A second OS user on a shared machine | **Dropped.** One tenant per isolate, no shared-machine sessions |
+| Provider | Firecracker, Proxmox VM, Proxmox LXC, Tart | Becomes **backend adapter**; Proxmox adapters leave the default path (§6) |
 
 ```mermaid
 stateDiagram-v2
-  [*] --> Running
+  [*] --> Creating: create from image or snapshot
+  Creating --> Ready: restored and fence verified
+  Creating --> Failed: restore or fence failed
+  Ready --> Running: exec or service start
   Running --> Stopped: stop
   Stopped --> Running: start
-  Stopped --> Parking: park
-  Running --> Parking: park or idle
-  Parking --> Parked: generation committed
-  Parking --> Stopped: capture or upload failed
-  Parked --> Waking: wake
-  Waking --> Running: restored, verified, started
-  Waking --> Parked: restore or start failed
-  Parked --> Trash: purge
-  Trash --> Parked: undo
-  Trash --> [*]: expire
-  Running --> Parked: destroy
-  Stopped --> Parked: destroy
-  Parked --> Trash: destroy --with-disks
-  note right of Running
-    stop failed: stays Running, no capture
-  end note
-  note right of Stopped
-    start failed: stays Stopped
-  end note
+  Running --> Snapshotting: snapshot or park
+  Stopped --> Snapshotting: snapshot or park
+  Snapshotting --> Running: snapshot committed, still running
+  Snapshotting --> Parked: park, local copy dropped
+  Snapshotting --> Stopped: snapshot failed, local copy kept
+  Parked --> Creating: resume on any compatible node
+  Running --> Destroyed: destroy, ephemeral expiry
+  Stopped --> Destroyed: destroy, ephemeral expiry
+  Parked --> Destroyed: destroy
+  Destroyed --> [*]
 ```
 
-| Transition | What happens |
+Lifecycle rules that do not bend:
+- **Destroy keeps snapshots.** Destroying an isolate removes backend resources and local disks; published snapshots remain until retention or an explicit delete.
+- **Ephemeral expiry destroys.** The filesystem is discarded unless `snapshot_on_end` is set, which takes one final generation first.
+- **Persistent expiry parks.** Lease end never destroys a persistent isolate. It parks, and the idle-purge clock (§5.7) applies.
+- **A failed snapshot keeps local state.** No local disk is dropped until the generation is committed in the catalog. There is no "clean up anyway".
+- **Branch always regenerates identity.** Host keys, machine-id, MAC, agent credentials are replaced before the fence is verified and before any lease (§9).
+- **Resume is not migration.** A parked isolate resumes on any node whose backend advertises the required capabilities; it does not move a running one.
+
+## 4. What an isolate is underneath
+
+Six requirements drive the choice. Each candidate is judged against all six; only the first five matter for the default backend, and macOS decides whether Tart is a *need* or an *option*.
+
+| # | Requirement |
 |---|---|
-| park / idle | Stop, capture (`stopped`), upload, commit the machine generation to the catalog. Local disks are dropped **only after** the commit |
-| stop failed | The provider cannot confirm the stop (including during park): the machine stays `Running`, the job fails and is alerted. Nothing is captured as `stopped` and no local data is touched |
-| start failed | Stays `Stopped`; local disks untouched |
-| capture or upload failed | Stays `Stopped` with every local disk intact |
-| wake | Admission check (§5.7), restore the whole machine generation, verify hashes, then start |
-| restore or start failed | Stays `Parked`. Partial local restores are removed; the repository copy is untouched |
-| purge | Idle purge: whole machine unused for 90 days with no pinned generation, catalog tombstone only; pinned generations stay visible and the machine stays out of trash. A generation delete or retention drop tombstones that one generation the same way, without changing the machine's state |
-| undo | Within 7 days: visible again, no data movement |
-| destroy | Provider resources and local disks removed; the machine generations remain, so the machine is `Parked` (detached). With `--with-disks` it goes straight to `Trash` |
-| expire | Recheck pins and readers per generation, `forget` the exact member IDs of whole generations only, two-phase prune |
+| R1 | Runs a real shell, a real filesystem tree, and real toolchains (git, node, python, go, rust, package managers) for coding agents |
+| R2 | Runs long-lived services for the Stellarc-app consumer (a server process, its listen port, graceful stop) |
+| R3 | Snapshots and branches cheaply, in the storage model we already measured |
+| R4 | Fences a hostile agent: the workload may be actively trying to escape |
+| R5 | Needs no macOS guest for v1 |
+| R6 | Operable on the homelab: akasha Proxmox cluster, thinkcentre Linux nodes, MacBook |
 
-`destroy` removes the machine's runtime (provider resources, local disks). Its machine generations stay in the catalog as a **detached machine**, which is in state `Parked`: still wakeable (onto any compatible node) or branchable as a whole, following the idle purge clock. `destroy --with-disks` purges the detached machine straight into trash. A parked machine cannot be `start`ed; it must be woken.
+### 4.1 Comparison
 
-### 5.7 Wake capacity (full restore, no lazy boot in v1)
+| Criterion | Firecracker microVM | gVisor / `runsc` | V8 isolate | WASM / WASI | Namespaces + Landlock/seccomp |
+|---|---|---|---|---|---|
+| R1 real shell and toolchains | Yes: own Linux kernel, standard userland | Usually yes: user-space kernel implements the Linux ABI; some syscalls, block-device filesystems and KVM-in-sandbox are unsupported (gVisor compatibility doc, DOC) | **No**: no processes, no filesystem, no `exec`; JS only | **No**: no `fork`/`exec`, no general shell; WASI is capability-based syscalls for a module | Yes: same host kernel and userland |
+| R2 long-lived services | Yes | Yes | Not in the workload's shape | Possible for narrow services, not for a general app with shell tooling | Yes |
+| R3 snapshot unit | Raw ext4 root image + platform bundle: **exactly the measured pipeline** | Root filesystem tree or its own image; the host-visible writable layer must be materialised into a snapshot — unproven here | Heap snapshot, not a filesystem | Module plus preopened dirs | Directory tree |
+| R4 fence vs hostile agent | **Hardware virtualisation + jailer**: strongest available without a second machine | Syscall interception in user space (`systrap`, `kvm`, `ptrace` platforms): strong, but a Sentry bug is a host-kernel path | In-process heap isolation; a V8 bug is a host-process path | Module sandbox plus capability discipline; no process boundary | **Weakest**: shared kernel; Landlock restricts filesystem and some network access, not kernel attack surface |
+| KVM needed | Yes (nested KVM proven on akasha) | No (systrap works in a VM without nested virt) | No | No | No |
+| R5 macOS guest | No (Linux guests only) | No (Linux only) | n/a | n/a | n/a |
+| R6 homelab operability | One `firecracker` process per isolate plus a jailer; nested path proven on akasha, thinkcentre KVM unverified | One `runsc` per isolate; simplest host footprint, no kernel images | Needs a host JS runtime fabric; new platform to build | Needs a WASI runtime fabric; new platform to build | Trivial to run, hardest to defend |
+| Key risk | Kernel and Firecracker CVEs; more moving parts per host | Syscall compatibility gaps for arbitrary agent toolchains; its snapshot path is unproven for us | Cannot run the workload at all | Cannot run the workload at all | One kernel LPE escapes the tenant |
 
-| Limit | Default |
-|---|---|
-| Max disk size | 100 GiB apparent |
-| Max used data | 50 GiB |
-| Local reserve | restore admitted only if free space ≥ 1.2 × the disk's used data + 10 GiB |
-| Concurrent restores per node | 2 |
-| Aggregate reserve | admission subtracts the reservations of every in-flight restore on the node before checking free space |
-| Pack/index cache per node | 20 GiB, LRU (provisional, unmeasured) |
-| Restore bandwidth per node | shared fairly across in-flight restores; cap set from P8 (unmeasured) |
-| Partial restores | written to a temp path and removed on failure |
-| Pin during restore | the generation being restored is a reader, so expire cannot remove it |
+Measured evidence we already hold, which the table depends on:
+- A Firecracker microVM round trip **from S3 including the kernel** completed on akasha nested on Proxmox (exit 0), with restart reconciliation ([P2 Firecracker](spikes/2026-11-19-p2-proxmox/RESULTS.md), F-FC-1..4). Cold wake restored in **9.8 s** and a separate boot sample settled in **4.0 s**; the platform member was **12,155,753 packed bytes** ([inner log](spikes/2026-11-19-p2-proxmox/p2-fc.log), lines 17–19, 37–38; historical log, review HOLD on custody, not on the round trip).
+- A 3 GiB raw disk with 1.19 GiB allocated stored **272,807,570 packed bytes**; a +200 MiB generation stored 209,770,361 B; a +100 MiB branch stored 104,903,541 B; a sparse restore took **1.74 s** wall and was byte-identical ([storage spike v4](spikes/2026-11-18-storage/RESULTS.md), S2–S5). That unit is a **raw block image**, which is what a microVM boots and what our store already handles.
+- gVisor, V8 and WASI have **no measurement in this repository**. Their rows above rest on vendor documentation (labelled DOC) and on the shape of the workload.
 
-If capacity is short, the wake is refused and the machine stays parked; nothing is lost. Cold wake time is measured in P5/P8 against targets set after the first R2 run, for a Linux and a macOS machine.
+### 4.2 Decision
 
-### 5.8 Leases
+**Default backend: a hidden Firecracker microVM.**
 
-| | Machine lease | Session lease |
+1. It is the only candidate that satisfies R1–R4 without qualification. Agents need a real shell and a real toolchain set; V8 and WASI cannot provide that at all. Namespaces share the host kernel, which is the wrong fence for code that may be adversarial.
+2. The measured storage pipeline is a raw disk image. MicroVM root filesystems are raw disk images, so the 273 MB-for-3 GiB result, the branch cost, and the sparse restore apply without a new storage design. Every other candidate needs a new snapshot unit and a new measurement to prove it.
+3. The round trip is already proven from S3 to a booted microVM on exactly the hardware we have, including the kernel member [P2 FC]. Nested KVM works on akasha; that is the hardest environmental assumption in this document, and it is measured.
+4. The fence is hardware virtualisation plus the jailer (chroot, seccomp, cgroups, unprivileged uid). That is the strongest boundary we can offer a tenant without a physical machine per tenant.
+5. The cost of the choice is operational, not architectural: one Firecracker process per isolate and a host that must provide KVM.
+
+**"You said steer clear of VMs."** The directive is about what Castellan *is* and what operators touch, not about the instruction set used to isolate. A microVM behind the isolate contract is precisely "VMs at most a hidden backend": no VMID, no cloud-init, no installer, no guest OS to administer, no VM lifecycle in the API. If the owner instead means "no hardware virtualisation anywhere", that reverses this decision and the whole storage plan with it, because the measured snapshot pipeline assumes a raw disk image; it is recorded as a decision for the owner in §10 and ADR 0007.
+
+**Second adapter: `gvisor`.** Same contract, no KVM requirement, so it covers a host where nested virtualisation is unavailable and offers higher density. It is not in the first slice list because its snapshot path (materialising the writable layer into the stored unit) is unproven and its toolchain compatibility for arbitrary agent images is unmeasured. It must pass its own spike before it becomes selectable.
+
+**macOS: no for v1.** Tart stays in the tree as an optional adapter for the one case it uniquely serves (a macOS guest, later), disabled by default and not built in the first slices. Nothing in the agent-sandbox consumer needs macOS.
+
+**Rejected:** V8-style isolates and WASM/WASI as the default substrate, because they fail R1 outright. Linux namespaces + Landlock + seccomp are retained as a **development convenience only** (running the node agent's own tests), never as a tenant boundary for untrusted code.
+
+## 5. Storage model (carried from r0.5, renamed)
+
+The engine, dedup and purge rules are unchanged and measured; only the object names moved.
+
+### 5.1 Engine and stored layout
+- **Engine:** `rustic_core` 0.14.0 + `rustic_backend` 0.8.0 (OpenDAL S3), Apache-2.0 OR MIT: dedup, zstd, AES-256-CTR + Poly1305-AES, pack files, two-phase prune, byte-range reads. Library-level use is proven for the crate's bounded read path; the full P1 criterion is accepted on the reviewed baseline ([store handback](plan/handback/store.md)).
+- **One repository per tenant**, its own master key. No cross-tenant dedup, so chunk existence cannot leak between tenants.
+- **Fixed 1 MiB chunks, fixed 32 MiB packs** (`--set-datapack-growfactor 0`), so S3 calls track changed compressed bytes plus a per-snapshot constant.
+- **Stored unit:** `root.raw` (ext4, the isolate's filesystem) and `platform.json` (arch, sector size, partition table, boot mode, kernel/initrd/cmdline reference for direct-boot backends, MAC, and later Tart NVRAM as its own member). Stable host field per member, tags `isolate=<id> gen=<n>`.
+- **A snapshot is one generation:** all members captured, published, retained and restored together, or not at all.
+
+### 5.2 Only needed data (measured)
+
+| Mechanism | Effect | Evidence |
 |---|---|---|
-| Grants | Exclusive use of a whole machine (management access, all sessions) | One OS user on a shared machine (§6) |
-| Expiry or release | All of the lease's credentials are revoked and its open streams closed at once. Then the machine is **parked** (default) or **stopped** (per lease option). The disks are always kept, and no data is deleted | The session is torn down (§6); the machine keeps running for its other sessions |
-| Persistent data | Stays on the machine's disks; the next lease of the same machine sees it | The user's home directory stays on the disk until the machine is destroyed or the session user is removed by policy |
-| After a control-plane or node restart | Expiries are stored in Postgres. Missed expiries are replayed on start before any new lease is issued | The guest agent replays pending teardowns on start (§6) |
-| Relation to idle purge | None. Purge follows the 90-day idle clock of §5.6, not lease expiry | None |
+| Full zero chunks dedup to one blob | Unwritten space costs almost nothing | 3 GiB disk, 1.19 GiB allocated → 273 MB packed |
+| Incremental by content | +200 MiB stored 210 MB | storage spike v4, S3 |
+| Branches share the parent's chunks | +100 MiB branch stored 105 MB | storage spike v4, S4 |
+| Sparse restore (`--sparse by-content`) | Restored file allocates only non-zero data | 1.25 GiB allocated of 3 GiB apparent, byte-identical, 1.74 s loopback |
+| Discard/TRIM before a snapshot | Deleted files stop costing storage where verified | Tart Linux `reclaim=true`; Tart macOS `reclaim=false` ([P4 Tart](spikes/2026-11-18-p4-tart/RESULTS.md)) |
 
-Session leases are issued by the holder of the machine lease, or directly by the control plane on a machine the operator marked shared. When a machine lease ends, every session opened under it ends with it.
+Firecracker discard is **not measured**. Until it is, a `firecracker` backend advertises `reclaim=false`: snapshots grow until the filesystem is rewritten. The spike's `fstrim` + hole-punch path is the candidate to measure (§8 A3).
 
-## 6. Security model
+### 5.3 One stored copy, many runtime formats
+Every Linux isolate stores a canonical full disk (GPT, ESP, ext4 root) plus a versioned descriptor. Partition bounds read from the disk are untrusted input and validated before use. Targets:
+- `firecracker`: the validated root-partition byte range, plus kernel/initrd/cmdline from the platform member and a pinned kernel inventory.
+- `gvisor`: the same canonical disk, mounted or unpacked as the sandbox root (materialisation unproven, §11 Q3).
+- `tart`: sparse raw file plus platform state, macOS only.
 
-| Boundary / threat | Control |
-|---|---|
-| Client → API | Every client authenticates as a principal. Every action is authorised against the resource's tenant; a tenant ID in a request is never trusted on its own |
-| Node → control plane | Each node is enrolled with its own identity and talks over mutually authenticated TLS. Jobs are bound to `{tenant, machine, generation, member disks, node, fencing token}` and are idempotent; replays and stale nodes are refused (§5.5) |
-| Machine ↔ machine | The VM is the boundary. LXC needs the operator switch **and** tenant `allow_lxc` |
-| Tenant ↔ tenant storage | Separate repository and master key per tenant; no cross-tenant dedup. S3 credentials are scoped per tenant prefix. Where the store cannot scope prefixes, use a **separate bucket and credential per tenant** or a scoped broker; never one global key in nodes. Delete permission is held only by the maintenance owner where the store allows |
-| Key custody | Each tenant repository has a long-lived master key. Holders: the control plane key store (wrapped by a root key) and, **while a job runs**, the executing node. Either can decrypt the whole tenant repository while it holds the key. "Per-job" means delivery and authorisation, not a cryptographically expiring key. The node keeps keys in memory only: never on disk, in logs or in the cache. Rotation rewraps the key file; it does not re-encrypt data. **No external tenant until the Q6 acceptance criteria pass** |
-| Object-store compromise | Confidentiality and integrity are detected through authenticated encryption. **Not** protected: availability, deletion, or rollback to older valid objects. Mitigation is a second copy (Q8) |
-| Shared-machine sessions | **Invariant (every guest OS):** each session is its own OS user, and on release or expiry no process of that user survives, its credentials are revoked and its streams are closed. **Linux:** the user's processes run in its own systemd scope (cgroup); the guest agent kills the scope, escalating to SIGKILL after 10 s. **macOS:** the guest agent runs `launchctl bootout user/<uid>`, then SIGKILLs any remaining process of the uid; this is unverified, so the Tart macOS provider declares session teardown unsupported and **shared sessions on macOS are refused** until P7 passes there. The agent checks that no process of the uid remains and replays pending teardowns after its own restart. Sessions on one machine are declared mutually trusting; a session with root could recreate access, so **shared sessions never get root** |
-| Branch from snapshot | The clone boots **quarantined**: no network except the management path, no lease. Before networking or services start, trusted first-boot provisioning resets the SSH host keys, machine-id, hostname, MAC and cloud-init instance-id, removes the source's session users and agent credentials, and pins the new management identity. The lease is issued only after the node verifies the new host key and that the source credentials are refused. VMGenID only signals the clone; it scrubs nothing |
-| Snapshot contents | A snapshot carries every secret on its disk; sanitation covers only the management identity. Sharing or publishing a snapshot as a template needs the owner's explicit approval, with the retained-secrets warning shown, and is audited. Deleting a guest file is not secure erasure: deleted data may remain in older generations and, on `reclaim=false` providers, in later ones too (P4 Tart macOS, F-P4T-3). Removing Castellan's copies needs every referencing generation expired, then prune and backend reclaim to complete (§5.6); independent copies are out of reach |
-| Guest compromise | Guest output is untrusted: bounded I/O, strict pinned host keys, no guest-initiated control. A guest cannot raise a snapshot's consistency level or influence placement |
-| Network | A per-provider fence is applied **before boot**. Default deny. Allowed: management channels **initiated by the node agent** toward the guest (table below), return traffic for them only, the egress proxy address and port, and constrained DNS. Connections initiated by the guest toward the node, the control plane or a hypervisor API are denied. IPv6 is filtered the same way or disabled. Blocked: other guests on the same or other nodes, node and control-plane hosts, the hypervisor API, S3, metadata, private and overlay ranges, and direct public IPs. On Tart, Softnet runs with explicit block-all plus allow rules; its defaults allow public IPv4 and are not used. The nested Firecracker host VM has its own fence. `fence_verify` with known-live controls must pass before the machine is handed to a client. The fence is enforced **outside** the guest, so guest root changing routes or addresses does not widen it. If the fence's process or ruleset is missing (for example Softnet exits), the node stops the machine and the lease fails closed |
+### 5.4 Catalog, jobs and fencing
+- **Postgres is the source of truth** for tenants, images, isolates, snapshots, members, pins, trash, leases, approvals and jobs. The repository holds bytes; the catalog decides what exists.
+- **Every snapshot job** carries `{job_id, tenant, isolate_id, generation, member ids, node_id, fencing_token}` and goes `staged → repo-committed → catalog-committed`. Local state is dropped only after the catalog commit, only for that isolate, and only with the fencing token still current.
+- **A failed member fails the generation.** Nothing is published, every local disk is kept, uploaded members are orphans reconciled by exact ID.
+- **Per-isolate writer lease** with a monotonically increasing fencing token. A stale node's result is refused; reconciliation forgets its orphans by exact ID.
+- **Reconciliation** on start and periodically: repository snapshots with no catalog record are forgotten by exact ID; catalog records whose bytes are missing are flagged `lost` and alerted.
+- **One fenced maintenance owner per tenant** runs forget and prune. Nobody else deletes.
 
-**Management channels** (the only connections the fence allows into a guest, all initiated by the node agent):
+### 5.5 Retention and purge (per tenant, image or snapshot)
+Defaults unchanged from r0.5: last 7 daily + 4 weekly generations per isolate; idle purge for persistent isolates unused for 90 days, with a warning at day 76; 7-day trash; pins protect whole generations. Purge is a catalog tombstone; expire rechecks pins and readers, then forgets exact member IDs; prune is two-phase with `keep_marked` ≥ 23 h and never `--instant-delete` while a job can reach the repository. Job deadline 12 h.
 
-| Provider | Node agent runs on | Channel to the guest | Platform API (guest never reaches it) | Where the fence attaches (outside the guest) |
-|---|---|---|---|---|
-| `firecracker` | Inside the Firecracker host VM | vsock to the guest agent; no IP path | Firecracker API socket on the host VM. The control plane reaches the node agent over mTLS | **Inner:** nftables in the host VM on each microVM's tap device (forward and input chains): default drop, allow only the proxy address:port and the resolver, no input from the tap to the host VM. **Outer:** the host VM is a **trusted node**, not a tenant guest, so the tenant-guest rules of §6 do not apply to it. Its own fence (Proxmox firewall on its tap, policy DROP) allows: control plane ↔ node agent mTLS, node agent → tenant S3 endpoints for jobs, and node → proxy/resolver; it denies everything else, including any traffic arriving from microVM taps |
-| `proxmox-vm` | The Proxmox node | virtio-serial (QEMU guest agent), plus SSH from the node agent to the guest's fenced address for sessions | Proxmox API on the node, called by the node agent only | The guest NIC sits on a dedicated SDN vnet whose only gateway is the Castellan router (nftables, default deny; the homelab CT1130 pattern), plus the Proxmox firewall on the VM's tap with policy DROP and the same allow rules |
-| `proxmox-lxc` | The Proxmox node | `pct exec` from the host; no network path | Proxmox API on the node | The CT's veth on the same vnet and router as `proxmox-vm`, plus the Proxmox firewall on the veth with policy DROP |
-| `tart` | The Mac | SSH from the Mac to the guest, admitted by the Softnet rule `in proto tcp @host port 22` | `tart` CLI on the Mac | Softnet on the Mac: `--net-softnet-block 0.0.0.0/0` plus allow rules for SSH in and the proxy address:port out. Softnet forwards IPv4 and ARP only, so IPv6 is dropped |
+### 5.6 Leases
+| | Ephemeral isolate | Persistent isolate |
+|---|---|---|
+| Grants | Exclusive use for a TTL ≤ the policy ceiling | Exclusive or shared-by-approval use, renewing |
+| Expiry or release | Revoke credentials, close streams, **destroy** the isolate; optionally one final snapshot | Revoke credentials, close streams, **park** the isolate; nothing deleted |
+| Data after | Discarded, or kept as the final snapshot | Kept as the parked generation; resume restores it |
+| Restart | Expiries are in Postgres and replayed before any new lease | Same |
+| Idle purge | Not applicable | 90-day clock, unchanged |
 
-At every attachment point IPv6 is dropped unless filtered by the same rules, and DNS is allowed only to the fence's own resolver. Exact commands and versions are fixed in P7.
+### 5.7 Capacity (provisional, unmeasured for microVMs)
+Restore is admitted only when free space ≥ 1.2 × the isolate's used data + 10 GiB, minus the reservations of in-flight restores; at most 2 concurrent restores per node; a 20 GiB LRU pack cache. These are r0.5 numbers carried forward as provisional limits and must be re-measured on the microVM path (§8 A8). A refused start leaves the isolate parked; nothing is lost.
 
-Return traffic for these connections is allowed statefully; every connection a guest opens toward the node, the host VM, the control plane or a platform API is dropped.
+## 6. Backend adapters
 
-## 7. Client interface (sketch)
+| Adapter | Runs | Isolation | Status |
+|---|---|---|---|
+| `firecracker` | Linux microVM in a host with KVM (nested on Proxmox proven) | microVM + jailer, host VM as second boundary | **Default**, first slices |
+| `gvisor` | OCI root filesystem under `runsc` | user-space kernel + host seccomp | Second, after its own spike |
+| `tart` | Linux or macOS VM on Apple silicon | Virtualization.framework + Softnet | Optional, disabled, not built |
+| `proxmox-vm` | Full VM on Proxmox | VM | **Retired from the default path.** Predecessor driver is input to the port plan only |
+| `proxmox-lxc` | System container | Shared host kernel | **Retired.** Never offered for hostile workloads |
+
+Contract (each adapter implements all of it; conformance tests run per adapter):
+
+`create(spec) · start · stop · destroy · exec · put_file · get_file · export_root() -> raw stream · import_root(raw stream, descriptor) · snapshot_members() · release · fence_apply · fence_verify · health · capabilities()`
+
+- `capabilities()` declares arch, boot modes, reclaim, max vCPU/RAM, isolation class, and supported guest OS. Placement matches capabilities to the image descriptor.
+- `export_root` reads a host-enforced immutable view, never a live filesystem.
+- Adapters never touch Postgres and never decide tenant policy.
+
+## 7. Consumers
+
+### 7.1 Agent sandboxes (first)
+
+The first consumer is an agent that wants a workspace: create from an image, run commands, move files, checkpoint, fork the checkpoint, throw it away.
 
 ```
-castellan machine create --tenant T --template debian-13-base --provider auto --disk 20G
-castellan machine branch --from-snapshot S [--provider firecracker]
-castellan machine stop|start|park|wake M
-castellan machine destroy M [--with-disks]
-castellan machine lease M --ttl 24h | renew L | release L
-castellan session open M --ttl 2h   -> {user, credentials, endpoint}
-castellan session close SID
-castellan snapshot create|list|pin|unpin|delete --machine M    # whole machine generations; delete = purge of one generation
-castellan disk list|pin|unpin D                             # pins every generation containing D
-castellan machine purge|undo M                              # whole machine (detached or parked)
-castellan template publish --snapshot S --name NAME     # owner approval, retained-secrets warning
-castellan policy set --tenant T retention.daily=7 retention.weekly=4 purge.idle_days=90
+castellan isolate create --image debian-13-agent --ttl 4h --approval APR-123
+castellan isolate exec ISO -- /bin/sh -lc 'cargo test'
+castellan isolate put ISO ./src /workspace/src
+castellan isolate get ISO /workspace/report.json -o ./report.json
+castellan isolate snapshot ISO --name before-refactor
+castellan isolate branch SNAP --ttl 2h --approval APR-124
+castellan isolate destroy ISO
 ```
 
-The HTTP API mirrors the CLI one-to-one. Stellarc calls it as a provider.
+Rules:
+- **Create is approval-gated.** A create is admitted only when the tenant policy allows the image and resource class *and* a matching approval exists (tenant, image, max TTL, max count, expiry). Agents receive narrow approvals; a human issues them through the console or CLI. The approval ID is recorded in the audit row and the job.
+- **Exec is bounded and streamed.** Output is capped before any parse, stderr is drained, one deadline, kill then reap. Exit code and truncation flag are reported. No PTY in v1.
+- **Files are the API, not SSH.** Transfer goes through the node agent and the backend channel (vsock for Firecracker); the isolate is not reachable from the network by default.
+- **Reachability later:** the same verbs as an MCP tool set behind toolgw, with the approval gate intact. Until the HTTP API is stable there is no MCP surface, so the tool contract cannot fork.
 
-## 8. Relationship to the homelab Castellan (infra-scripts PR #10)
+### 7.2 Stellarc app deployment (later, not built in these slices)
 
-The existing Rust gateway in `IEatCodeDaily/infra-scripts` (PR #10) is the **proof of the provider layer**. Reusable pieces, to be ported here after this concept is approved:
-- bounded child I/O (`exec.rs`);
-- strict pinned-host-key SSH with per-lease mux and a fail-closed socket guard;
-- Proxmox driver (slot ranges, `still_ours` before destructive calls, warm pool, memory admission);
-- Tart driver plus Softnet fence;
-- CT1130 nft fence;
-- egress proxy;
-- live smoke harnesses and receipts discipline.
+A Stellarc app needs: a long-lived persistent isolate, a declared listen port, ingress through the relay/edge, a rollout that creates a new generation, health-checks it, shifts traffic, then destroys the old one, plus a persistent data path. Castellan provides the compute and snapshot primitives; Stellarc owns app definition, traffic and rollout policy. Nothing in §8 builds this, and nothing in the isolate contract blocks it.
 
-Each fence is re-verified against §6 before reuse. PBS-backed named disks are **superseded** by §5 and are not ported.
+## 8. Minimal slices for agent sandboxes on the homelab
 
-## 9. Spike plan
+Each slice is sized for one builder session, ends in a named proof, and keeps the previous slice usable. A slice marked **approval** needs explicit owner OK for live work before it runs.
 
-Status: **P1 passed** ([spike P1 2026-11-18](spikes/2026-11-18-p1-library/RESULTS.md); findings F-P1-1 to F-P1-4). **P2 passed for Tart Linux and Tart macOS**, including a coordinator restart that reconciles from the persisted catalog ([spike P2 Tart](spikes/2026-11-18-p2-tart/RESULTS.md); F-P2T-1 to F-P2T-5; review [spikes P1/P2/P4](reviews/2026-11-18-spikes-review-p1-p2-p4.md) applied); **P4 run for Tart** ([spike P4 Tart](spikes/2026-11-18-p4-tart/RESULTS.md)): Linux `reclaim=true`, macOS `reclaim=false`. **P2 passed for proxmox-vm, proxmox-lxc and firecracker** ([spike P2 Proxmox + Firecracker](spikes/2026-11-19-p2-proxmox/RESULTS.md); F-PVE-1 to F-PVE-4, F-LXC-1 to F-LXC-4, F-FC-1 to F-FC-4). Key points: a CT member is verified as a tree manifest, not a volume hash; CT readiness is "systemd settled"; the Firecracker kernel lives in the platform member; branch identity reset is a P7 provisioning step on every provider. All four providers have now passed P2. P4 on Proxmox and Firecracker is next (homelab scratch guests approved 2026-11-19). P3, P5–P8 are planned.
+| Slice | Outcome | Proof | Approval |
+|---|---|---|---|
+| **A1** MicroVM adapter | `castellan` node code can create, exec in, put/get files on, and destroy one Firecracker isolate on a KVM host | Receipt: create → exec `uname -a` and a file write → get_file → destroy; no leaked tap/jail on destroy | **Yes**: first live run on akasha scratch (or a thinkcentre node) |
+| **A2** Image build | `image build` runs a base rootfs to ext4, boots it, snapshots it to S3, publishes a named image | Build `debian-13-agent`; wipe local state; create an isolate from the image alone; exec succeeds | **Yes**: live host, image base download |
+| **A3** Snapshot and branch | `isolate snapshot` / `isolate branch` through the store | Snapshot a running isolate, destroy local state, branch from the snapshot, root bytes equal before boot, new host key and machine-id after boot; `reclaim` measured or explicitly `false` | **Yes**: live host |
+| **A4** Control plane, CLI, approval gate, leases | One CLI over the HTTP API with Postgres catalog: create/exec/files/snapshot/branch/destroy, approvals, TTL expiry destroys ephemeral and parks persistent, restart replay | Create without approval is refused; with approval succeeds; TTL expiry destroys; restart mid-create reconciles without leaking a microVM | **Yes**: live host |
+| **A5** Egress fence | Deny-all by default, allow-list proxy, fence applied before boot, verified before lease | `fence_verify` deny rows with live controls (public IP, LAN, metadata, S3, node, control plane), allowed proxy path, killing the fence stops the isolate and fails the lease | **Yes**: network rules on the host; standing HOLD §9 applies |
+| **A6** Agent tool surface | HTTP API stable for create/exec/files/snapshot/branch/destroy with token auth, then an MCP/toolgw adapter | An agent creates, edits and tests a repo in a sandbox through the tool surface; approval is still enforced | **Yes**: live host |
+| **A7** Persistent park/resume | Park a persistent isolate, drop local state, resume days later on any compatible node | Park → resume byte-identical, exec succeeds, identity preserved | **Yes**: live host |
+| **A8** Concurrency and admission | N isolates per node with capacity admission and tenant isolation | 3 concurrent isolates, one hostile test (escape, egress, cross-tenant read), admission refuses the over-capacity request, no cross-tenant path | **Yes**: live host load |
 
-| Step | Pass criterion |
+**Usable when A1, A2 and A4 are green** (create from an image, exec, files, destroy, approval). A3 and A5 are what make it safe and cheap; A6 is what makes it reachable by an agent; A7/A8 scale it. A1 is the only slice that can start today, and it is the one the driving need waits on.
+
+## 9. Security and safety defaults
+
+| Rule | Default |
 |---|---|
-| P1 Library | Through `rustic_core` (not the CLI):<br>• init with fixed 1 MiB chunks and fixed 32 MiB packs<br>• backup, cold restore byte-identical (SHA-256)<br>• exact-ID forget, two-phase prune<br>• range reads that cross chunk and partition boundaries match the source bytes |
-| P2 Providers | On every provider, **including Tart Linux and Tart macOS**, with a machine of **two disks**: create → exec → capture → destroy **all local state** (including Tart NVRAM/config) → restore the machine generation from S3 alone → SHA-256 of every restored disk equals the captured one **before** boot → boot → exec. Wake: every NIC's MAC (and, on Tart, the machine identifier) equals the stored platform bundle. Branch: the clone gets new MACs (and, on Tart, a new machine identifier), on both Tart guest OSes. Failure case: kill the upload of one member disk; no machine generation is published, both local disks remain, and a restart reconciles the orphan snapshot |
-| P3 Cross-provider | x86_64: `proxmox-vm` → `firecracker` → back to canonical → `proxmox-vm`, and `proxmox-vm` → `proxmox-lxc` → back. arm64: `tart` Linux round trip. Each hop boots and passes exec, and the descriptor survives |
-| P4 Only-needed-data | On a machine at rest, take generation g0. Write a unique, incompressible, fsynced 1 GiB file and take g1 (adds ≥ 1 GiB packed). Delete the file, trim (per §5.2) and take g2. Pass: the raw export of g2 reads zero over the file's former ranges, and g2 adds < 50 MiB packed over g1. Expire g1 and prune: the 1 GiB becomes logically free. Run per provider; a failure marks `reclaim=false` |
-| P5 Park/wake/purge | Park then wake: every disk byte-identical before boot. Machine lease **release and expiry** each park the machine (or stop it, per option), close its streams, end its detached jobs and sessions, and keep its disks; both also hold across a control-plane restart and a node restart during the operation. Two-disk generation {A, B}: pinning A keeps B and the platform bundle through expire; purge then undo of the machine restores both disks; a detached machine (after `destroy`) wakes as a whole. Purge then undo on day 6.9 restores. A pinned disk racing expire is not deleted. Kill node or control plane at each step: no data loss, reconcile is clean. After expire + `keep_marked` + prune, ≥ 95 % of the purged disk's unique packed bytes are logically free. On SeaweedFS, physical space returns after vacuum |
-| P6 Pooling + concurrency | 3 GiB disk with ≤ 200 MiB changed: ≤ 15 PUTs per snapshot (cold and warm cache, retries counted). Forced overlap of 4 backups with 2 prune runs in which **at least one pack is marked, one repacked and one marked pack deleted** during the backups (receipts from `repoinfo --json` and S3 DELETE counts): all rc 0, `check --read-data` clean, every generation restores byte-identical. Also: a backup stalled past the job deadline is fenced and its upload refused; a cancelled backup leaves no catalog record and its orphan is forgotten by reconciliation; a restore reader that outlives its deadline is refused; a backup that re-uses a pack marked by a concurrent prune makes the next prune **recover** that pack (receipt: `recover` count ≥ 1, pack still present, restore byte-identical); a fault-injected retry of a snapshot job publishes exactly one machine generation, and the attempts are counted. A stale writer (expired token) is refused |
-| P7 Security | • LXC refused when switch off or tenant not trusted<br>• wrong-tenant API call refused<br>• cross-prefix S3 DELETE denied<br>• replayed job refused<br>• branch: source credentials refused during first boot, new host key differs, lying/failed agent keeps the clone quarantined<br>• session **close and expiry** kill existing streams and detached processes, on Linux and (before macOS sessions are enabled) on macOS, also when the guest agent, the node agent or the control plane restarts during the teardown<br>• fence on **tenant guests**: every blocked route in §6 denied with known-live controls; every management channel in §6 works; a guest-initiated connection to the node is dropped; guest root changing its routes and addresses gains nothing; killing the fence process (for example Softnet) stops the machine<br>• Firecracker outer host: its allow list (mTLS, tenant S3, proxy/resolver) works, everything else is denied, and traffic from a microVM tap to the host is dropped |
-| P8 R2 | Repeat P5 and P6 on R2: ≥ 5 cold and 5 warm samples, each for a Linux and a macOS machine, with the node's pack cache emptied for cold samples. Record p50/p95 wake time, request counts and node bandwidth; set the v1 budgets and the §5.7 provisional limits from them |
+| **Fail closed** | Missing or failed fence → stop the isolate and fail the lease. Unconfirmed stop → stays running, job fails and alerts. Unreadable ownership record → not absence; keep everything |
+| **Egress** | Deny by default: no DNS unless the fence's resolver, no public IPs, no LAN, no node, no control plane, no S3, no metadata, no peer isolates. Only the proxy address and port, and only through the allow-list |
+| **Sensitive capabilities** | Off by default: no KVM in the isolate, no host mounts, no raw sockets, no privileged mode, no device passthrough, no nested containers, no inbound connections |
+| **Tenant isolation** | Separate repository and key per tenant. Every API action authorized against the resource's tenant; a tenant ID in a request is never trusted on its own. Cross-tenant reads, execs, snapshots and deletes are refused in tests, not by convention |
+| **Hostile guest** | Guest output is untrusted: bounded I/O, strict pinned host keys, no guest-initiated control. A guest cannot raise its snapshot's consistency level or influence placement |
+| **Branch quarantine** | A branch boots with no network except the management path and no lease; identity is reset before anything else; the lease is issued only after the new identity is verified |
+| **Runtime evidence** | Every lease has a fence-verify result; every snapshot has a job record and member hashes; every exec has a bounded receipt. A green build is not evidence of a running system |
+| **Secrets** | Never in chat, logs or files. Requested through `request_secret`; held in memory by the node only while a job runs |
+| **Key custody** | No external tenant until the r0.5 Q6 acceptance criteria pass (root-key backup and restore drill, node revocation, leaked-key drill) |
 
-Firecracker hosts run as nested VMs on the existing Proxmox cluster. The Mac provides `tart`.
+**Standing HOLDs (owner approval required before any live change):**
+- No Proxmox host or cluster networking mutation: SDN apply, host firewall, bridges, iptables/nftables on the host, `br_netfilter`. Per-isolate fences inside our own host namespace are in scope only after the owner approves the A5 live run.
+- No EBS create, resize or delete.
+- No flashing or reconfiguring field hardware.
 
-## 10. Open questions and risks
+## 10. Relationship to the predecessor gateway
+
+The homelab gateway (`~/work/castellan-pr`, branch `feat/castellan`, 6.5k lines, 619 cited lines in the port inventory) is Castellan's **predecessor**, not a separate product. Under r0.6 most of it no longer maps onto the primary object, because it managed Proxmox VMs and Tart VMs. The per-file re-disposition is [port-inventory §12](plan/port-inventory.md#12-re-disposition-under-concept-r06-isolate-model).
+
+Live-proven assets worth carrying, with their status:
+
+| Asset | Why it survives | Where it goes |
+|---|---|---|
+| Proxmox router fence (F1, nftables default-deny + jump account) | Only live-proven egress fence with reboot and leak sampling | Rule shape for the host fence around microVM taps; unchanged if it is ever reused for Proxmox |
+| Per-VM Proxmox firewall check (F2) | Static ownership and policy check, including the datacenter-switch gap it exposes | Pattern for "the fence is verified, not assumed" |
+| Softnet fence on Tart (F3) | Live-proven deny/allow matrix and probe verdict logic | Tart adapter only |
+| Egress proxy (F4) | Live-proven allow-list, private-range deny, TLS check | Shared egress proxy for every backend |
+| Bounded child I/O and SSH exec (`exec.rs`) | Overflow, deadline, process-group and mux pitfalls with receipts | Node transport module; SSH matters only for Tart |
+| Warm pool (Proxmox) | 1.3 s median claim in predecessor receipts; not re-measured here | **Deferred.** Revisit only if measured microVM start misses the agent's need |
+| PBS named-disk lessons | Record-before-side-effect, exact custody, restore-then-hash, two-phase delete | Applicable to every destructive path; the PBS tier itself is retired |
+| Fence oracles (live control in the same window, "refused means a live host was reached", fence loss stops the isolate) | Correct oracles are the hard part | Reused verbatim |
+
+Everything else in the gateway — Proxmox slot/VMID allocation, linked clones, reapers that destroy on lease end, local-directory ownership, process-wide statics, the loopback bearer API, PBS disks — conflicts with r0.6 and does not port.
+
+## 11. Open questions and risks
 
 | ID | Item | Plan |
 |---|---|---|
-| Q1 | Template storage is duplicated per tenant (about 273 MB per Debian base per tenant, spike v4, one sample) | Accept for v1. Revisit with a shared read-only template repo if tenant count makes it material |
-| Q2 | Lazy boot (start before the whole disk is restored) | Not v1. Evaluate overlaybd/ublk on Firecracker nodes, or an NBD server over `rustic_core` range reads |
-| Q3 | Concurrency safety and maintenance ownership at many concurrent jobs | Job deadline below `keep_marked`, one fenced maintenance owner per tenant (§5.5–5.6). Prove in P6 |
-| Q4 | SeaweedFS physical reclaim after deletes | Schedule `volume.vacuum`; measure in P5 |
-| Q5 | Firecracker discard per version | Pin the release that passes P4 (≥ v1.17, Sync engine) |
-| Q6 | Key custody, root-key backup and recovery | **Hold:** no external tenant until all pass: (1) root key backed up offline in two places, and a drill restores a tenant repository from the catalog backup plus the root-key backup alone on a new control plane; (2) revoking a node removes its enrolment, refuses its jobs within 1 min and fences its writer leases; (3) a leaked key-file password is handled by `key add` + `key remove` (rewrap) plus rotating the tenant's S3 credentials, with the old password refused afterwards; a leaked **master key** cannot be revoked by rewrap, so the drill copies the tenant to a new repository with a new master key (`rustic copy`) and deletes the old one; (4) loss of a tenant key without a backup is declared as loss of that tenant's data, and the owner signs this off |
-| Q7 | Disk resize across snapshots | Grow-only in v1 |
-| Q8 | Second copy against object-store loss or rollback | Optional `rustic copy` to a second store per tenant, after v1 |
+| Q1 | Template duplication per tenant (~273 MB per base image per tenant, measured once) | Accept for v1; shared read-only image repo if tenant count makes it material |
+| Q2 | Lazy boot / copy-on-write restore for a faster branch | Not v1. The measured restore is already 1.74 s for 3 GiB on loopback; measure on the real store first |
+| Q3 | gVisor toolchain compatibility and its snapshot materialisation | Its own spike before the adapter is selectable |
+| Q4 | Is there any real macOS need? | Not for the agent consumer. Revisit only if Xcode/iOS work appears |
+| Q5 | Attachable data volumes (a volume that outlives an isolate and attaches to another) | Deferred. v1 has one root filesystem; snapshots already provide persistence across branches |
+| Q6 | Key custody and root-key recovery | r0.5 Q6 hold stands: no external tenant until the drill passes |
+| Q7 | PTY / interactive terminal for agents | After A6; not a safety issue, a stream-contract issue |
+| Q8 | MicroVM density and cold-start on the real cluster | Measure in A8; the 9.8 s / 4.0 s numbers are one historical nested sample |
+| Q9 | Firecracker discard / `reclaim` | Measure in A3; until then `reclaim=false` and storage grows |
+| Q10 | Owner intent behind "steer clear from VMs" | ADR 0007 records the default; reverse only by an explicit owner decision, because it reverses the storage plan too |
 
-## 11. Review record
+## 12. Review record
 
-| Round | Reviewed | Verdict | Disposition |
-|---|---|---|---|
-| 1 | `3187bb8` (r0.1) | HOLD: 1 BLOCKER, 17 MAJOR, 2 MINOR | Applied in r0.2; closure map below |
-| 2 | `6d4d683` (r0.2) | HOLD: 0 BLOCKER, 6 MAJOR, 4 MINOR | Applied in r0.3; closure map below |
-| 3 | `c0c3b5a` (r0.3) | HOLD: 0 BLOCKER, 2 MAJOR, 4 MINOR | Applied in r0.4; closure map below |
-| 4 | `da17ae7` (r0.4) | **APPROVE-WITH-CHANGES**: 0 BLOCKER, 0 MAJOR, 5 MINOR | The five listed edits applied in r0.5; closure map below |
-
-| Finding | Closed in |
-|---|---|
-| F01 job deadline vs prune grace | §5.6 job deadline, two-phase prune, no instant delete; §5.5 maintenance owner; P6 |
-| F02 S3 calls not constant | §5.1 fixed packs (growfactor 0); §5.4 three-level pooling; P6/P8 budgets |
-| F03 zero-chunk wording, crates, crypto name | §5.1, §5.2 |
-| F04–F06 spike evidence overstated | Spike v2 re-run with assertions; superseded in r0.3 by strict v3 (R2-01); v1 claims without a log marked narrated |
-| F07 cross-provider boot contract | §4 arch column, §5.3 descriptor, canonical disk, round trip, bounds validation, managed Proxmox import; P3 |
-| F08 Tart platform state | §4, §5.1 platform bundle; P2 destroys all local state |
-| F09 TRIM per provider | §5.2 discard matrix and `reclaim=false`; P4 |
-| F10 capture consistency | §4 `capture` contract; §5.4 consistency levels, watchdog thaw, untrusted agent |
-| F11 purge vs trash (BLOCKER) | §5.6 tombstone purge, expire rechecks, two-phase prune; state diagram; P5 |
-| F12 catalog atomicity, fencing, retention grouping | §5.1 stable disk host field; §5.5 jobs, fencing tokens, reconciliation |
-| F13 key custody | §6 key custody row; Q6 hold |
-| F14 wake capacity | §5.7 |
-| F15 client/node authority, S3 scope | §6 first rows, storage row, object-store row; P7 |
-| F16 network fence | §6 network row; `fence_apply`/`fence_verify` in §4; P7 |
-| F17 session teardown | §6 shared-machine sessions; P7 |
-| F18 clone sanitation gate | §6 branch row (quarantine); P7 |
-| F19 pass criteria | §9 rewritten, labelled planned |
-| F20 diagrams/contract/states | §3 diagram (SSH, nested host), §4 contract, §5.6 state diagram and destroy semantics, Q3 renamed |
-
-**Round 2** (`6d4d683`, r0.2): HOLD, 0 BLOCKER, 6 MAJOR, 4 MINOR; round-1 closure 8 CLOSED, 12 PARTIAL. Report: [reviews/2026-11-18-concept-review-r2.md](reviews/2026-11-18-concept-review-r2.md). Applied in r0.3:
-
-| Finding | Severity | Closed in |
+| Round | Reviewed | Verdict |
 |---|---|---|
-| R2-01 v2 harness masks failures | MAJOR | Spike v3 (`spike3.sh`): every rustic rc checked, per-command stdout/stderr kept, exact-ID absence, phase-1 mark / phase-2 delete asserted from `repoinfo --json` and S3 DELETEs, fatal tenant-empty check. Run exit 0. RESULTS rewritten from v3; v2 kept as superseded |
-| R2-02 stale 22-pack summary, wrong log lines, tarball hash | MINOR | RESULTS setup cites `spike3.log:4-19`; tarball hash now logged; pack size called a target; ADR uses v3's 23 pack files and labels v1's 22 |
-| R2-03 counter windows, "exact" reclaim, 1.7 GiB bound | MINOR | RESULTS reports per-operation and per-step S3 counts separately; freed bytes are exact live-index bytes with the 4,031,628 B pre-existing unused part named; bound stated as 1,700,000 KiB |
-| R2-04 multi-disk machine generation | MAJOR | Glossary "machine generation"; §5.1 stored unit and platform bundle; §5.4 same-machine coalescing; §5.5 all-members commit, failed member fails the generation, per-machine writer lease; §5.6 retention per machine generation, transition table; §6 node row; §7 CLI; P2 two-disk partial-upload case |
-| R2-05 machine-lease take-back | MAJOR | Glossary; new §5.8 leases (expiry parks or stops, disks kept, restart replay, no link to idle purge); §6 sessions never get root; §7 CLI; P5 |
-| R2-06 Tart wake vs branch identity | MAJOR | §5.3 Tart platform identity table (preserve on wake, regenerate machine ID and MAC on branch, hardware model must be supported); `capabilities().platform` in §4; placement rule; P2 covers Tart Linux and macOS |
-| R2-07 Linux-only session teardown | MAJOR | §6 sessions: portable invariant, Linux and macOS mechanisms, macOS shared sessions refused until P7 passes; `capabilities()` session teardown; P7 |
-| R2-08 management initiator | MAJOR | §6 network row (node-agent-initiated channels only, guest-initiated dropped, fence outside the guest, fail closed on fence loss) and management-channel table per provider; P7 allowed-path, route-change and fence-kill cases |
-| R2-09 capacity and key-recovery gates | MINOR | §5.7 aggregate reserve, cache and bandwidth limits (provisional, unmeasured), Linux and macOS wake samples; Q6 acceptance criteria; P8 |
-| R2-10 P4/P6 predicates, state diagram | MINOR | P4 generations defined; P6 requires mark, repack and delete during overlap plus stalled, cancelled and expired-reader cases; diagram `park or idle`, `stop failed`, `restore or start failed` with table rows |
+| r0.1–r0.5 | `3187bb8`, `6d4d683`, `c0c3b5a`, `da17ae7` + P2 disposition edits | Four rounds: 1 BLOCKER, 23 MAJOR, 13 MINOR total, all applied. Detailed closure maps are kept in the r0.5 text (`b5dfcbe:docs/concept.md` §11) |
+| Spike reviews | P1/P2/P4 Tart, P2 Proxmox + Firecracker, store, disk | P1 accepted; Tart measured; Proxmox and Firecracker P2 **HOLD** on custody/qualification, round trip exit 0. These remain inputs, not clearances |
+| r0.6 round 1 | pending | pending |
 
-**Round 3** (`c0c3b5a`, r0.3): HOLD, 0 BLOCKER, 2 MAJOR, 4 MINOR. R2 closure: 2 CLOSED, 8 PARTIAL. Report: [reviews/2026-11-18-concept-review-r3.md](reviews/2026-11-18-concept-review-r3.md). Applied in r0.4. The partial R2 items close through these R3 fixes:
-
-| Finding | Severity | Closed in |
-|---|---|---|
-| R3-01 v3 parse/metrics fail-open, aggregate phase checks | MAJOR | Spike v4: `spike4_check.py` (selftest with 14 negative controls runs first; residual gaps in round 4, R4-01, recorded as limit L13), metrics endpoint and body validated, forget checks absence plus kept IDs, phase 1/2 asserted on exact pack-ID sets and marked IDs, S7 prune through `run`. Exit 0. RESULTS rewritten from v4; v3 marked superseded with its gaps named (also closes R2-01) |
-| R3-02 pins/trash can split a machine generation | MAJOR | Glossary pin; §5.5 writer lease; §5.6 unit = machine generation for retention, pin, purge, trash, undo, expire; expire computes the whole set in one transaction; `destroy` leaves a detached machine (Parked), not orphan disks; transition table; §7 CLI; P5 two-disk pin/undo/detached cases (also closes R2-04) |
-| R3-03 release/restart and recovered-pack/retry cases | MINOR | P5 machine release and expiry with control-plane and node restarts; P6 recovered pack and fault-injected retry; P7 session close and expiry across guest-agent, node-agent and control-plane restarts (also closes R2-05, R2-07, R2-10) |
-| R3-04 MAC has no durable home | MINOR | §5.1 platform bundle stores every NIC's MAC; §5.3 table points to it; P2 compares on wake, differs on branch (also closes R2-06) |
-| R3-05 payload vs objects, HEAD metric, narrated attempts | MINOR | RESULTS: live payload and pack objects reported separately; pending bytes labelled indexed payload; counter source named, HEAD=0 called a metric gap (L11); final, baseline and delta stated; failed v3 attempts marked narrated; ADR states both payload and object bytes (also closes R2-03) |
-| R3-06 per-provider fence attachment | MINOR | §6 management table gains "where the fence attaches" (inner and outer Firecracker, vnet router plus Proxmox firewall on tap or veth, Softnet), with IPv6 and DNS rules (also closes R2-08) |
-
-**Round 4** (`da17ae7`, r0.4): APPROVE-WITH-CHANGES, 0 BLOCKER, 0 MAJOR, 5 MINOR. Report: [reviews/2026-11-18-concept-review-r4.md](reviews/2026-11-18-concept-review-r4.md). The reviewer's five exact edits are applied in r0.5:
-
-| Finding | Severity | Applied |
-|---|---|---|
-| R4-01 checker accepts bad metrics and trailing JSON junk | MINOR | RESULTS: the fail-closed claim is qualified, the checker scope is stated (JSON, metrics, forget, pack sets; other assertions inline), new limit L13; the fix moves to the P1 harness. v4's files are unchanged so they still match the log |
-| R4-02 purge scope; destroy missing from the diagram | MINOR | §5.6 two purge scopes (idle purge of a machine, delete of one generation), both keep all members and the bundle through undo; diagram and table gain `destroy → Parked` and `destroy --with-disks → Trash` |
-| R4-03 Firecracker outer-host exception | MINOR | §6 table: the outer host is a trusted node with its own explicit allow list, and the stale "admits only" wording is removed; P7 separates tenant-guest checks from outer-host checks |
-| R4-04 provenance wording | MINOR | RESULTS: v3's S7 issue described as wrapper wording; v3/v4 comparison states the gen1 delta (+1 raw MiB, +600,532 packed B); L6 says "coincided with"; Q1 now 273 MB (v4) |
-| R4-05 11 blobs, not 12; 4,031,546 B source | MINOR | RESULTS S9 and L5: 11 blobs; 4,031,546 B cited as a live-payload subtraction, S7's 4.4 MiB reported separately |
-
-Per the review loop, the reviewer's clearance was conditional on exactly these edits, so no further review round is required for them. The concept is approved to drive the planned spikes P1–P8 (concept stage, not a production release).
-
-**Spike review (P1, P2 Tart, P4 Tart)** ([report](reviews/2026-11-18-spikes-review-p1-p2-p4.md): HOLD, 2 MAJOR, 8 MINOR). The two MAJOR findings were fixed in the harnesses and the P2/P4 Tart lanes rerun; the MINOR findings were applied as wording, provenance logging or new oracles.
-
-| Finding | Severity | Closure |
-|---|---|---|
-| S-01 restart reconciliation untested | MAJOR | P2 harness: persisted `catalog.json`, coordinator as its own process group killed with SIGKILL mid-upload, a new process reconciles; rerun on Linux and macOS |
-| S-02 cleanup beyond own resources | MAJOR | P2/P4: per-run `mkdtemp` workspace is the only deleted directory, disks created exclusively. P1: the runner owns a fresh `run-*` dir and the program refuses an existing work root (P1 rerun). Probe script deleted. `test_harness.py` exercises the real P2/P4 refusal paths with stubbed Tart (re-check PARTIAL → closed) |
-| S-03 wrappers exit 0 | MINOR | P1/P2 wrappers exit with the child rc; P1 not rerun (log `exit=` is authoritative) |
-| S-04 L12 overclaim | MINOR | P1 RESULTS and storage L12: det1/det2 counts only, "plausible, inferred". The P1 rerun measured 13 duplicates (run 3: 5) over the same 1,083 distinct blobs, which strengthens the explanation without proving the v3/v4 history |
-| S-05 provenance | MINOR | run.sh logs rustc, source and platform-file sizes; P1 unlogged facts marked narrated |
-| S-06 units and scaling | MINOR | P2 F-P2T-5 uses exact KiB/GB and marks scaling inferred |
-| S-07 prune membership | MINOR | P2/P4 report prune by counts; exact sets only claimed for P1 |
-| S-08 stale-content oracle | MINOR | P4 now compares former blocks with original digests; rerun found 0 stale on both OSes |
-| S-09 mechanism claims | MINOR | Hole punching, encryption, "every boot" and disk-numbering wording marked inferred/narrated |
-| S-10 erasure wording | MINOR | §6 snapshot-contents row distinguishes expiry, prune and backend reclaim |
-
-Re-check ([report](reviews/2026-11-18-spikes-review-p1-p2-p4-recheck.md): 9 CLOSED, 1 PARTIAL, 2 new MINOR). S-02's remainder was fixed as above. N-01: the harness reaps the coordinator's process group before any abort cleanup, covered by `test_harness.py` with a negative control. N-02: 32.16 GB. The re-check's verdict was conditional on these exact fixes, so no further round is required.
+The r0.5 sections that r0.6 rewrites without changing a decision: §1–§4 (machine → isolate, provider → backend), §7 (client interface), §8 (gateway relationship), §9 (spike plan → slice list). Sections whose decisions are carried unchanged: storage engine and layout, generation atomicity, fencing tokens, retention and purge, leases (with expiry semantics split by isolate kind), fence oracles, key-custody hold.
