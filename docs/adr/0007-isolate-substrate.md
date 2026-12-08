@@ -1,10 +1,10 @@
 # ADR 0007: isolate substrate
 
-**Status: Proposed.** Applies [CAST-CONCEPT-001 r0.6](../concept.md) §4, r0.6.4. Does not amend storage decisions in ADR 0001. The owner answers concept §11 Q10 (does a hidden microVM satisfy "steer clear from VMs") before the first live microVM boot (A0).
+**Status: Accepted (owner decision 2026-12-09).** Applies [CAST-CONCEPT-001 r0.6](../concept.md) §4, r0.6.5. Does not amend storage decisions in ADR 0001. The owner answered concept §11 Q10: a hidden microVM satisfies "steer clear from VMs".
 
 ## Decision
 
-A tenant-visible **isolate** runs, by **proposed default**, in a hidden **Firecracker microVM** with the jailer. `gvisor` is a second adapter behind the same contract, and `tart` is an optional adapter — disabled, Linux only until Q12, macOS only after it. The Proxmox VM/LXC adapters are retired from the default path. V8 isolates, WASM/WASI and Linux namespaces + Landlock are not tenant boundaries. Adapters are disk-backed only.
+A tenant-visible **isolate** runs, by default, in a hidden **Firecracker microVM** with the jailer. `gvisor` is a second adapter behind the same contract, and `tart` is an optional adapter — disabled, Linux only until Q12, macOS only after it. The Proxmox VM/LXC adapters are retired from the default path. V8 isolates, WASM/WASI and Linux namespaces + Landlock are not tenant boundaries. Adapters are disk-backed only.
 
 ## Why
 
@@ -15,6 +15,10 @@ A tenant-visible **isolate** runs, by **proposed default**, in a hidden **Firecr
 | The full round trip from S3, including the kernel, to a booted microVM is proven on akasha nested on Proxmox; 9.8 s restore plus a 4.0 s boot sample | [P2 Firecracker](../spikes/2026-11-19-p2-proxmox/RESULTS.md) F-FC-1..4 |
 | Hardware virtualisation is the strongest boundary we can offer a tenant without a physical machine — a judgement, not a measurement. The **jailer was not used in the spike**, so the fence is proposed, not proven | P2 RESULTS FC-L2; A1 proves the jailer |
 
+## Host wrapper
+
+Bare-metal KVM first. On a Proxmox node the microVM runs inside a small nested VM (`cpu: host`), which is the measured path. A privileged LXC with `/dev/kvm` passed through also works in principle, but it needs a privileged container and drops the nested VM as a second layer of defence, so it is not chosen.
+
 ## Consequences
 
 - The isolate contract, not the backend, is the public object. No VMID, cloud-init, installer or VM lifecycle appears in the API, CLI or console.
@@ -22,6 +26,7 @@ A tenant-visible **isolate** runs, by **proposed default**, in a hidden **Firecr
 - A Firecracker process and a jailer exist per isolate, so density and cold-start need measurement (concept §8 A8).
 - gVisor cannot be selected until its toolchain compatibility and snapshot materialisation are measured (concept §11 Q3).
 - The Stellarc-app consumer's substrate is open (concept §11 Q11); this ADR decides consumer 1 only.
+- The host wrapper is packaging, not a product object: bare metal, or a nested VM on Proxmox.
 - If the owner intends "no hardware virtualisation anywhere", this decision reverses the storage plan as well; it is Q10, an owner decision, not an implementation detail.
 
 ## Alternatives
