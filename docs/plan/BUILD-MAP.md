@@ -25,7 +25,11 @@ Rules for the table: one `devin-swe` lane at a time; `gpt` and `glm` are overflo
 | pve-tc01 | present | 8 | 39 GiB / 31 GiB | 3.97 | `fxk3s-01` (k3s control plane), `talos`, `fxcompute-01`, a stopped template |
 | pve-tc02 | present | 8 | 31 GiB / 24 GiB | 1.52 | `fxk3s-02` (k3s control plane), `hasst`, `fxk3s-w2`, `rivet-spike-01`, plus Docker on the host |
 
-Concept §6.1 prefers a thinkcentre node **that is not shared with other work**, and says to stop and ask if a precondition fails. Both nodes carry a k3s control-plane VM (etcd), and `fxcluster-homelab-operations` already says to keep sandbox load off those nodes. tc02 also runs Docker, whose `FORWARD DROP` is the exact hazard behind the 2026-11-15 outage. Neither node meets the "unshared" precondition, so **no live slice starts** until the owner picks a host (owner decision D1 in the PR description). Offline halves do not need one.
+Concept §6.1 prefers a thinkcentre node **that is not shared with other work**, and says to stop and ask if a precondition fails. Both nodes carry a k3s control-plane VM (etcd), and `fxcluster-homelab-operations` already says to keep sandbox load off those nodes. tc02 also runs Docker, whose `FORWARD DROP` is the exact hazard behind the 2026-11-15 outage. Neither node meets the "unshared" precondition, so **no live slice starts**. Owner decision D1 (below) is: no host, offline only. Offline halves do not need one.
+
+## Owner decision D1 (2026-12-09): no live host, offline only
+
+The owner declined every host option (tc01 nested VM, tc02, akasha). **The akasha HOLD stays. Do not touch tc01, tc02 or akasha, and do not create any VM.** Offline halves of A0, A1, A2, A4a and A4b proceed; every live half is **parked** until the owner lifts a host in writing. The earlier tc01 nested-VM grant is superseded and void (its pre-flight failed anyway, below). Nothing in this table with "live half" or "live" may start on the strength of an earlier approval.
 
 ## Out of scope for these lanes
 
