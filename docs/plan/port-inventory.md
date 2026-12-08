@@ -1,5 +1,7 @@
 # Port inventory: homelab Castellan gateway → Castellan v1
 
+> **Superseded for dispositions by §12 (concept r0.6).** Sections 1–11 were written against concept r0.5 and its machine model; they remain as the gateway pin, citations and receipt record. Every `concept.md:N` citation in §0–§11 refers to **r0.5** at `b5dfcbe:docs/concept.md`, not to the current r0.6 file, whose line numbers differ. §12 supersedes the keep/merge/retire decisions; nothing here is deleted.
+
 Lane L5 `port` (ticket: [MAP.md](MAP.md), "L5 `port`"). This file is both the report and the lane handback. Written 2026-11-19; every citation re-read against the pinned HEAD and the report corrected on 2026-11-20 (§9.1). Read-only lane: no build, no host access, nothing run from the gateway repository.
 
 **Status: COMPLETE.** Acceptance item 1 is verified. Item 2 is verified mechanically (every citation resolves); that each cited range supports its sentence rests on one reader's re-read, with no second check (§9). Ten items need the parent (§10).
@@ -15,7 +17,7 @@ Lane L5 `port` (ticket: [MAP.md](MAP.md), "L5 `port`"). This file is both the re
 | Tracked files under `castellan/` | 843: 7 source, 16 in `checks/`, 4 manifest/top-level, 816 under `receipts/` |
 | Not in the repository | `.gitignore:3-5` excludes `receipts/**/*.tar`, the retained binaries and every `*private*` file. Receipts link to them; they cannot be checked from HEAD |
 
-**Path roots used in citations.** `src/…`, `checks/…`, `receipts/…` are relative to `/home/rpw/work/castellan-pr/castellan/`. `REPO/…` is relative to `/home/rpw/work/castellan-pr/` (files outside the ticket's read scope; only the cited lines were read). `concept.md:N` is `/home/rpw/projects/castellan/docs/concept.md`.
+**Path roots used in citations.** `src/…`, `checks/…`, `receipts/…` are relative to `/home/rpw/work/castellan-pr/castellan/`. `REPO/…` is relative to `/home/rpw/work/castellan-pr/` (files outside the ticket's read scope; only the cited lines were read). `concept.md:N` is **`b5dfcbe:docs/concept.md`** (r0.5, the revision these dispositions were written against), not the current working-tree `docs/concept.md`, which is r0.6 and renumbered.
 
 **Evidence labels.**
 
@@ -536,32 +538,42 @@ The first version of this report was written before its citations were re-checke
 
 Added 2026-12-09. [Concept r0.6](../concept.md) makes the tenant object an isolate (image → create → exec/files → snapshot → branch → destroy) and the backend a hidden adapter, with a Firecracker microVM as the default and `gvisor` second. §2, §3 and §7 above stay as the record of the r0.5 machine model; **this section supersedes their dispositions for r0.6**. Nothing in §1–§11 is deleted: the gateway pin, the citations and the receipts remain the evidence.
 
-**Why most dispositions change.** §2 ported two Proxmox drivers and one Tart driver because r0.5 made VMs the product object. r0.6 retires the Proxmox adapters from the default path, so their driver code has no target; what survives is the ownership/fence discipline and the fences themselves. The transport layer survives because every backend needs bounded child I/O and an exec channel.
+**Why most dispositions change.** §2 ported two Proxmox drivers and one Tart driver because r0.5 made VMs the product object. r0.6 retires the Proxmox adapters from the default path, so their driver code has no target; what survives is the ownership/fence discipline and the fences themselves. The transport layer survives because every backend needs bounded child I/O.
+
+| Disposition | Source (§2) | Checks (§3.1) | Other tracked (§3.3, 5) |
+|---|---|---|---|
+| keep | 1 (S4, split) | 3 (C8, C13, C14) | 4 |
+| merge | 1 (S2) | 3 (C4, C9, C15) | 0 |
+| defer | 2 (S5, S7) | 3 (C7, C12, C16) | 0 |
+| retire | 3 (S1, S3, S6) | 7 (C1, C2, C3, C5, C6, C10, C11) | 1 |
+| **total** | **7** | **16** | **5** |
+
+The four non-ported files (`Cargo.toml`, `Cargo.lock`, `.gitignore`, `CORE-RUNTIME-RECEIPT.md`) stay not ported.
 
 | Old ID | File | r0.5 | r0.6 | What it becomes |
 |---|---|---|---|---|
-| S1 | `src/main.rs` | retire | **retire** | Control-plane HTTP API (W8 successor). Lessons: 32 KiB body cap, one `Authorization` header, deadline, unknown route ≠ stub |
+| S1 | `src/main.rs` | retire | **retire** | Control-plane HTTP API (historical wave W8, now slice A4a). Lessons: 32 KiB body cap, one `Authorization` header, deadline, unknown route ≠ stub |
 | S2 | `src/core.rs` | merge | **merge** | Node-agent config validation (`validate_argv`, strict parsing) and catalog idempotency by key + payload fingerprint; reserve-before-side-effect ordering |
 | S3 | `src/db.rs` | retire | **retire** | Postgres replaces it. Lessons stand: refuse a foreign schema, never reset, in-flight work becomes `lost`, expiry fires on a backwards clock |
-| S4 | `src/exec.rs` | keep | **keep (split)** | Bounded child I/O, process groups, deadlines and the exec flow port to the node transport (used by Firecracker vsock exec and file transfer). The SSH mux, jump hop and `ssh_noauth` become **defer**: Tart-only, built with the Tart adapter |
+| S4 | `src/exec.rs` | keep | **keep (split)** | **Bounded child I/O only**: overflow, deadline, process groups, kill-then-reap. It contains no vsock or file-transfer code; the vsock stream layer is new (slice A0). `execute`, the SSH mux, jump hop and `ssh_noauth` become **defer**: Tart-only. Never executed on Linux; A1 adds the first Linux test run |
 | S5 | `src/proxmox.rs` | merge | **defer** | No target under the default backend. Port only if a Proxmox adapter is ever requested; the reusable half is the PVE client, `ours`/`still_ours`, memory admission and the `fenced` static check |
 | S6 | `src/proxmox/disk.rs` | retire | **retire** | Stands. `clone_disks_only` and the test seam have no caller once S5 is deferred; the custody lessons move to the snapshot path (§6.2 of this file) |
-| S7 | `src/tart.rs` | merge | **defer** | Optional macOS adapter, disabled by default, not built in slices A1–A8. The Softnet policy builder, digest pin, destroy semantics and exit-marker rule are the parts to port when it is built |
+| S7 | `src/tart.rs` | merge | **defer** | Optional macOS adapter, disabled by default, not built in slices A0–A8. The Softnet policy builder, digest pin, destroy semantics and exit-marker rule are the parts to port when it is built |
 | C1 | `checks/gate.py` | retire | **retire** | Superseded by the conformance runner |
 | C2 | `checks/gate_selfcheck.py` | retire | **retire** | Goes with C1 |
 | C3 | `checks/pbs_smoke.py` | retire | **retire** | PBS tier retired; the idea "a backup counts only after a restore hashes equal" is carried as a rule |
-| C4 | `checks/proxmox_gate.py` | merge | **merge** | One conformance runner for every backend; macOS-only tools and lock discipline replaced by the shared-lock pattern |
-| C5 | `checks/proxmox_hash_helper_install.sh` | merge | **retire (mechanism), keep (discipline)** | A microVM exports a host-side file, so the forced-command helper is unnecessary. Keep the refusal list (stopped, expected volume, belongs to this VMID, block device) as the export precondition |
+| C4 | `checks/proxmox_gate.py` | merge | **merge** | One conformance runner for every backend; macOS-only tools and lock discipline replaced by the shared-lock pattern. Never executed on Linux |
+| C5 | `checks/proxmox_hash_helper_install.sh` | merge | **retire** | A microVM exports a host-side file, so the forced-command helper is unnecessary. Its refusal list (stopped, expected volume, the volume belongs to this isolate, block device) carries as the export precondition |
 | C6 | `checks/proxmox_mem_helper_install.sh` | retire | **retire** | The node agent reads `/proc/meminfo` directly |
 | C7 | `checks/proxmox_mux_smoke.py` | keep | **defer** | Tart-only SSH mux regression; no mux on the microVM path |
 | C8 | `checks/proxmox_router.nft` | keep | **keep (shape)** | Default-drop forward and input chains, per-packet allow set, SNAT. Reused as the rule shape for the host fence around microVM taps; addresses are literals and must be generated |
-| C9 | `checks/proxmox_router_install.sh` | keep | **merge** | Keep the fail-closed boot order (forwarding off until the ruleset loads, jump-only account) as the install contract for the A5 fence; do not apply it to the Proxmox cluster (standing HOLD) |
+| C9 | `checks/proxmox_router_install.sh` | keep | **merge** | Keep the fail-closed boot order (forwarding off until the ruleset loads) as the install contract for the A5 fence; do not apply it to the Proxmox cluster (standing HOLD) |
 | C10 | `checks/proxmox_smoke.py` | merge | **retire (adapter), keep (cleanup oracle)** | `ours` and exact-target `failure_cleanup` port into the conformance runner; the Proxmox warm phase retires with the adapter |
 | C11 | `checks/smoke.py` | retire | **retire** | Its two worth-keeping assertions (output withheld after revocation, one process per state) are re-created in the API tests |
 | C12 | `checks/ssh_smoke.py` | merge | **defer** | The only host-key-mismatch oracle; needed only when the Tart adapter is built |
 | C13 | `checks/tart_fence_matrix.json` | keep | **keep** | Target/control row shape for `fence_verify`; becomes per-node data |
-| C14 | `checks/tart_fence_probe.py` | keep | **keep** | Guest-side probe and verdict logic; delivered by the node, not by a shell |
-| C15 | `checks/tart_gate.py` | merge | **merge** | The conformance runner: non-blocking lock, capacity floors, serial phases, one exit file per phase |
+| C14 | `checks/tart_fence_probe.py` | keep | **keep** | **Supplementary** guest-side probe and verdict logic; a tenant-controlled image can forge it, so the authoritative `fence_verify` verdict is host-side (tap counters or capture, live control in the same window, oracle P-63) |
+| C15 | `checks/tart_gate.py` | merge | **merge** | The conformance runner: non-blocking lock, capacity floors, serial phases, one exit file per phase. Never executed on Linux |
 | C16 | `checks/tart_smoke.py` | merge | **defer** | Tart-only lifecycle and fence phases |
 | — | `Cargo.toml`, `Cargo.lock`, `.gitignore`, `CORE-RUNTIME-RECEIPT.md` | not ported | **not ported** | Unpinned ranges, per-crate locks, history |
 | §3.3 | `receipts/egress-proxy-20261116/fence/fence_live.py` | — | **keep** | Promote to the fence harness for A5: allow → deny → canonical cycle with a live control in the same window |
@@ -571,12 +583,13 @@ Added 2026-12-09. [Concept r0.6](../concept.md) makes the tenant object an isola
 | §3.3 | `REPO/scripts/castellan-linux-template-build.sh` | — | **retire** | Builds a Proxmox template and its per-VM firewall; the image build (A2) replaces it |
 
 **Live-proven assets to carry** (all receipt-backed in this file, none re-run here):
-1. **Proxmox router fence (F1)** — default deny, reboot proof, 348 leak samples, established-flow revocation. The only live-proven egress fence we have; its rule shape is the input to A5.
-2. **Per-VM firewall check (F2)** — proves that a static policy check can pass while enforcement is off (the datacenter switch). That is the reason `fence_verify` must be live and per isolate.
-3. **Softnet fence on Tart (F3)** — deny/allow matrix, proxy-only phase, fence-kill stops the machine. Tart adapter only.
-4. **Egress proxy (F4)** — allow-list, private-range deny, verified-TLS success. Shared.
-5. **Bounded exec (`exec.rs`)** — overflow, deadline, process-group and mux pitfalls with receipts; ports as the node transport.
-6. **Warm pool** — 1.3 s median claim in predecessor receipts, **not re-measured**. Deferred: microVM cold start is 9.8 s restore + 4.0 s boot in one historical nested sample, which may be enough; measure before adding a pool.
-7. **PBS named-disk lessons** — record before the side effect, custody by recorded fact, restore-then-hash before trusting a backup, two-phase delete, exact IDs. The tier retires; these rules apply to every snapshot and destroy path.
+1. **Proxmox router fence (F1)** — **partially** live-proven: default deny, reboot proof and established-flow revocation, but the canonical verdict was HOLD (4 HOLD rows, 8 UNVERIFIED, N8/N10/N11 untested). Its rule shape is the input to A5.
+2. **Per-VM firewall check (F2)** — proves that a static policy check can pass while enforcement is off (the datacenter switch). That is the reason `fence_verify` must be host-side and live.
+3. **Softnet fence on Tart (F3)** — deny/allow matrix, proxy-only phase, fence-kill stops the machine; macOS guests only, no Tart Linux run. Tart adapter only.
+4. **Egress proxy (F4)** — allow-list, private-range deny, verified-TLS success; one global allow-list, no tenant identity. Shared.
+5. **Bounded exec (`exec.rs`)** — overflow, deadline and process-group pitfalls with receipts; **never executed on Linux**. Ports the child-I/O half only; the vsock stream is new (A0).
+6. **Warm pool** — 1.265 s best case on a quiet host, 2.845 s under load, p50 1.95 s in the first receipt; it measures the first command after claiming a pre-booted spare, not a create. **Deferred**; revisit if A1's measured start misses the agent's need.
+7. **Memory admission (`mem_guard`, `pressure_ok`)** — refuses on stale or missing telemetry and charges work in flight. Carried to the node agent; used by A8.
+8. **PBS named-disk lessons** — record before the side effect, custody by recorded fact, restore-then-hash before trusting a backup, two-phase delete, exact IDs. The tier retires; these rules apply to every snapshot and destroy path.
 
 **What does not carry:** Proxmox slot/VMID allocation, linked clones, the reapers that destroy on lease end (X-1 to X-3), local-directory ownership (X-4), fixed slot mapping (X-5), process-wide statics (X-6), the exec allowlist (X-7), compile-time "isolated" (X-8), one global egress allow-list without tenant identity (X-9), the loopback bearer API (X-10). Every one of them contradicts a rule in concept r0.6 §3, §5 or §9.

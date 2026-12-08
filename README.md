@@ -2,13 +2,13 @@
 
 Branchable, snapshotable, image-based sandboxes and isolates for agents and people — ephemeral or persistent — with cheap, deduplicated filesystem snapshots in S3 and branching from any snapshot.
 
-Castellan is a NevrLabs project. Stellarc and other clients use it as a compute provider through its CLI and HTTP API; later it also deploys Stellarc-managed apps.
+Castellan is a NevrLabs project. Stellarc and other clients use it through its CLI and HTTP API; later it also deploys Stellarc-managed apps.
 
-**Status:** concept r0.6 and provider spikes. The first slice (microVM adapter) is not built. No live control plane or CLI yet.
+**Status:** concept r0.6.1 and provider spikes. The first slice (guest agent and microVM adapter) is not built. No live control plane or CLI yet.
 
-The tenant object is an **isolate**: create from an image, exec, move files, snapshot, branch, destroy. The backend is hidden ([ADR 0007](docs/adr/0007-isolate-substrate.md)); the default is a Firecracker microVM.
+The tenant object is an **isolate**: create from an image, exec, move files, snapshot, branch, destroy. The backend is hidden. The **proposed** default is a Firecracker microVM ([ADR 0007](docs/adr/0007-isolate-substrate.md), status *proposed*; the owner answers concept §11 Q10 before live work).
 
-Open the [operator console demo](docs/ui/index.html) as a local file. It shows sample machines, storage, disks, leases, and access. Token creation and revocation are simulated and reset on reload. No frontend build is needed. See the [UI baseline](docs/adr/0002-operator-ui.md) and [reviewed inventory and token design](docs/adr/0003-console-inventory-and-token-management.md); the live control plane is not implemented.
+The operator console demo at `docs/ui/index.html` is untracked work in progress and predates r0.6: it still shows the machine model. Open it as a local file; token creation and revocation are simulated and reset on reload. No frontend build is needed. See the UI baseline and inventory/token design (ADRs 0002 and 0003, also untracked in this branch).
 
 - [Concept r0.6](docs/concept.md)
 - [Work map](docs/plan/MAP.md)

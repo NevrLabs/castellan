@@ -1,33 +1,34 @@
 # ADR 0007: isolate substrate
 
-**Status: Proposed.** Applies [CAST-CONCEPT-001 r0.6](../concept.md) §4. Does not amend storage decisions in ADR 0001.
+**Status: Proposed.** Applies [CAST-CONCEPT-001 r0.6](../concept.md) §4, r0.6.1. Does not amend storage decisions in ADR 0001. The owner answers concept §11 Q10 (does a hidden microVM satisfy "steer clear from VMs") before slice A1 runs live.
 
 ## Decision
 
-A tenant-visible **isolate** runs, by default, in a hidden **Firecracker microVM** with the jailer. `gvisor` is a second adapter behind the same contract, `tart` an optional macOS-only adapter, and the Proxmox VM/LXC adapters are retired from the default path. V8 isolates, WASM/WASI and Linux namespaces + Landlock are not tenant boundaries.
+A tenant-visible **isolate** runs, by **proposed default**, in a hidden **Firecracker microVM** with the jailer. `gvisor` is a second adapter behind the same contract, `tart` an optional macOS-only adapter, and the Proxmox VM/LXC adapters are retired from the default path. V8 isolates, WASM/WASI and Linux namespaces + Landlock are not tenant boundaries. Adapters are disk-backed only.
 
 ## Why
 
 | Reason | Evidence |
 |---|---|
-| Agents need a real shell, filesystem and toolchains; V8 and WASI cannot provide them, and namespaces share the kernel with the host | concept §4.1 |
-| The measured snapshot pipeline is a raw disk image (3 GiB / 1.19 GiB allocated → 273 MB packed; +200 MiB → 210 MB; +100 MiB branch → 105 MB; sparse restore 1.74 s, byte-identical), and a microVM root is a raw disk image | [storage spike v4](spikes/2026-11-18-storage/RESULTS.md) |
-| The full round trip from S3, including the kernel, to a booted microVM is already proven on akasha nested on Proxmox | [P2 Firecracker](spikes/2026-11-19-p2-proxmox/RESULTS.md) F-FC-1..4 |
-| Hardware virtualisation plus the jailer is the strongest fence available to a tenant without a physical machine | concept §4.2 |
+| Agents need a real shell, filesystem and toolchains; V8 and WASI cannot provide them, and namespaces share the kernel with the host. R1, R2 and R4 are unmeasured for every candidate | concept §4.1 |
+| The measured snapshot pipeline operates on a raw disk image, which is a microVM's unit. The measurements were taken on an arm64 GPT disk on the MacBook, not on a microVM root | [storage spike v4](../spikes/2026-11-18-storage/RESULTS.md) |
+| The full round trip from S3, including the kernel, to a booted microVM is proven on akasha nested on Proxmox; 9.8 s restore plus a 4.0 s boot sample | [P2 Firecracker](../spikes/2026-11-19-p2-proxmox/RESULTS.md) F-FC-1..4 |
+| Hardware virtualisation is the strongest boundary available to a tenant without a physical machine. The **jailer was not used in the spike**, so the fence is proposed, not proven | P2 RESULTS FC-L2; A1 proves the jailer |
 
 ## Consequences
 
 - The isolate contract, not the backend, is the public object. No VMID, cloud-init, installer or VM lifecycle appears in the API, CLI or console.
-- A host must provide KVM; nested KVM is proven on akasha and unverified on the thinkcentre nodes.
+- A host must provide KVM. Nested KVM is proven on akasha and unverified on the thinkcentre nodes; **every measured run was nested**, so a bare-metal KVM node is preferable for production until A1 measures the target.
 - A Firecracker process and a jailer exist per isolate, so density and cold-start need measurement (concept §8 A8).
-- gVisor cannot be selected until its toolchain compatibility and snapshot materialisation are measured (§11 Q3).
-- If the owner intends "no hardware virtualisation anywhere", this decision reverses the storage plan as well; it is Q10 in the concept and an owner decision, not an implementation detail.
+- gVisor cannot be selected until its toolchain compatibility and snapshot materialisation are measured (concept §11 Q3).
+- The Stellarc-app consumer's substrate is open (concept §11 Q11); this ADR decides consumer 1 only.
+- If the owner intends "no hardware virtualisation anywhere", this decision reverses the storage plan as well; it is Q10, an owner decision, not an implementation detail.
 
 ## Alternatives
 
 | Option | Rejected because |
 |---|---|
 | gVisor default | Syscall compatibility for arbitrary agent toolchains is unmeasured; its snapshot unit is unproven; a Sentry bug is a host-kernel path |
-| V8 / WASM / WASI | No processes, no general filesystem, no `exec`; fails the workload |
+| V8 / WASM / WASI | No processes, no general filesystem, no `exec`; fails the agent workload |
 | Namespaces + Landlock/seccomp | Shared kernel; one LPE escapes the tenant |
 | Proxmox VM/LXC as the default | VM management is the abstraction the owner rejected; LXC shares the host kernel |
