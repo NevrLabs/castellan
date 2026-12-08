@@ -30,3 +30,19 @@ Concept §6.1 prefers a thinkcentre node **that is not shared with other work**,
 ## Out of scope for these lanes
 
 Stellarc app deployment (concept §7.2), the Tart adapter, the gVisor adapter, a second node, Proxmox cluster/SDN/firewall changes, and anything in `docs/spikes/`, `docs/ui/`, `docs/design/` or the untracked `crates/castellan-store` and `crates/castellan-disk` work, which belongs to the thread that owns it.
+
+## Live-host pre-flight, pve-tc01 (2026-12-08T21:37Z, read-only, measured)
+
+Supervisor decision (owner, 21:35Z): a dedicated nested VM on pve-tc01, at most 4 GiB RAM and 2 vCPU, nothing outside it. **Stop if memory headroom is under 6 GiB after the VM, or if etcd latency is up.**
+
+| Reading | Value |
+|---|---|
+| `MemAvailable` | 7,443,332 kB (7.1 GiB); `MemFree` 5,004,852 kB (4.8 GiB); MemTotal 39.1 GiB |
+| Headroom after a 4 GiB VM | about 3.1 GiB (`MemAvailable` minus 4 GiB) |
+| Swap | 17.8 GiB total, 10.3 GiB free, so about 7.5 GiB in use |
+| PSI avg300 (some): memory / io / cpu | 0.00 / 1.38 / 22.19 |
+| Load | 4.67 / 4.19 / 4.29 on 4 threads |
+| Guest memory caps | fxk3s-01 8 GiB, talos 16 GiB, fxcompute-01 16 GiB (balloon 8 GiB); balloon 0 on the first two |
+| etcd fsync latency | **not measured**: the etcd metrics endpoint returned nothing from fxk3s-01 over the client-cert path |
+
+**Result: FAIL, stop.** 3.1 GiB of headroom is under the 6 GiB floor. No VM was created and nothing was changed on the host. Raising headroom means shrinking another guest (talos or fxcompute-01) or moving work off tc01, and neither is inside the grant. Offline halves of every slice are unaffected.
