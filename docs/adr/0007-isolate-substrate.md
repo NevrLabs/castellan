@@ -1,6 +1,6 @@
 # ADR 0007: isolate substrate
 
-**Status: Proposed.** Applies [CAST-CONCEPT-001 r0.6](../concept.md) §4, r0.6.1. Does not amend storage decisions in ADR 0001. The owner answers concept §11 Q10 (does a hidden microVM satisfy "steer clear from VMs") before slice A1 runs live.
+**Status: Proposed.** Applies [CAST-CONCEPT-001 r0.6](../concept.md) §4, r0.6.2. Does not amend storage decisions in ADR 0001. The owner answers concept §11 Q10 (does a hidden microVM satisfy "steer clear from VMs") before the first live microVM boot (A0).
 
 ## Decision
 
@@ -13,7 +13,7 @@ A tenant-visible **isolate** runs, by **proposed default**, in a hidden **Firecr
 | Agents need a real shell, filesystem and toolchains; V8 and WASI cannot provide them, and namespaces share the kernel with the host. R1, R2 and R4 are unmeasured for every candidate | concept §4.1 |
 | The measured snapshot pipeline operates on a raw disk image, which is a microVM's unit. The measurements were taken on an arm64 GPT disk on the MacBook, not on a microVM root | [storage spike v4](../spikes/2026-11-18-storage/RESULTS.md) |
 | The full round trip from S3, including the kernel, to a booted microVM is proven on akasha nested on Proxmox; 9.8 s restore plus a 4.0 s boot sample | [P2 Firecracker](../spikes/2026-11-19-p2-proxmox/RESULTS.md) F-FC-1..4 |
-| Hardware virtualisation is the strongest boundary available to a tenant without a physical machine. The **jailer was not used in the spike**, so the fence is proposed, not proven | P2 RESULTS FC-L2; A1 proves the jailer |
+| Hardware virtualisation is the strongest boundary we can offer a tenant without a physical machine — a judgement, not a measurement. The **jailer was not used in the spike**, so the fence is proposed, not proven | P2 RESULTS FC-L2; A1 proves the jailer |
 
 ## Consequences
 

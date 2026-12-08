@@ -540,13 +540,13 @@ Added 2026-12-09. [Concept r0.6](../concept.md) makes the tenant object an isola
 
 **Why most dispositions change.** §2 ported two Proxmox drivers and one Tart driver because r0.5 made VMs the product object. r0.6 retires the Proxmox adapters from the default path, so their driver code has no target; what survives is the ownership/fence discipline and the fences themselves. The transport layer survives because every backend needs bounded child I/O.
 
-| Disposition | Source (§2) | Checks (§3.1) | Other tracked (§3.3, 5) |
+| Disposition | Source (§2) | Checks (§3.1) | Other tracked (§3.3: 5 rows, 7 files) |
 |---|---|---|---|
-| keep | 1 (S4, split) | 3 (C8, C13, C14) | 4 |
+| keep | 1 (S4, split) | 3 (C8, C13, C14) | 4 rows (5 files) |
 | merge | 1 (S2) | 3 (C4, C9, C15) | 0 |
 | defer | 2 (S5, S7) | 3 (C7, C12, C16) | 0 |
-| retire | 3 (S1, S3, S6) | 7 (C1, C2, C3, C5, C6, C10, C11) | 1 |
-| **total** | **7** | **16** | **5** |
+| retire | 3 (S1, S3, S6) | 7 (C1, C2, C3, C5, C6, C10, C11) | 1 row (2 files) |
+| **total** | **7** | **16** | **5 rows / 7 files** |
 
 The four non-ported files (`Cargo.toml`, `Cargo.lock`, `.gitignore`, `CORE-RUNTIME-RECEIPT.md`) stay not ported.
 
@@ -556,9 +556,9 @@ The four non-ported files (`Cargo.toml`, `Cargo.lock`, `.gitignore`, `CORE-RUNTI
 | S2 | `src/core.rs` | merge | **merge** | Node-agent config validation (`validate_argv`, strict parsing) and catalog idempotency by key + payload fingerprint; reserve-before-side-effect ordering |
 | S3 | `src/db.rs` | retire | **retire** | Postgres replaces it. Lessons stand: refuse a foreign schema, never reset, in-flight work becomes `lost`, expiry fires on a backwards clock |
 | S4 | `src/exec.rs` | keep | **keep (split)** | **Bounded child I/O only**: overflow, deadline, process groups, kill-then-reap. It contains no vsock or file-transfer code; the vsock stream layer is new (slice A0). `execute`, the SSH mux, jump hop and `ssh_noauth` become **defer**: Tart-only. Never executed on Linux; A1 adds the first Linux test run |
-| S5 | `src/proxmox.rs` | merge | **defer** | No target under the default backend. Port only if a Proxmox adapter is ever requested; the reusable half is the PVE client, `ours`/`still_ours`, memory admission and the `fenced` static check |
+| S5 | `src/proxmox.rs` | merge | **defer** | No target under the default backend. Port only if a Proxmox adapter is ever requested; the reusable half is the PVE client, `ours`/`still_ours` and the `fenced` static check. **`mem_guard`/`pressure_ok` are carried to the node agent now, regardless of this deferral** |
 | S6 | `src/proxmox/disk.rs` | retire | **retire** | Stands. `clone_disks_only` and the test seam have no caller once S5 is deferred; the custody lessons move to the snapshot path (§6.2 of this file) |
-| S7 | `src/tart.rs` | merge | **defer** | Optional macOS adapter, disabled by default, not built in slices A0–A8. The Softnet policy builder, digest pin, destroy semantics and exit-marker rule are the parts to port when it is built |
+| S7 | `src/tart.rs` | merge | **defer** | Optional macOS adapter, disabled by default, not built in slices A0–A8. The Softnet policy builder, digest pin, destroy semantics and exit-marker rule are the parts to port when it is built. Its admission checks (`pressure_ok`, `admit`) inform the node agent's admission now |
 | C1 | `checks/gate.py` | retire | **retire** | Superseded by the conformance runner |
 | C2 | `checks/gate_selfcheck.py` | retire | **retire** | Goes with C1 |
 | C3 | `checks/pbs_smoke.py` | retire | **retire** | PBS tier retired; the idea "a backup counts only after a restore hashes equal" is carried as a rule |
