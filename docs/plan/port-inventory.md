@@ -540,7 +540,7 @@ Added 2026-12-09. [Concept r0.6](../concept.md) makes the tenant object an isola
 
 **Why most dispositions change.** §2 ported two Proxmox drivers and one Tart driver because r0.5 made VMs the product object. r0.6 retires the Proxmox adapters from the default path, so their driver code has no target; what survives is the ownership/fence discipline and the fences themselves. The transport layer survives because every backend needs bounded child I/O.
 
-| Disposition | Source (§2) | Checks (§3.1) | Other tracked (§3.3: 5 rows, 7 files) |
+| Disposition | Source (§2) | Checks (§3.1) | Other tracked (§3.3 has 6 rows / 7 files; merged here to 5) |
 |---|---|---|---|
 | keep | 1 (S4, split) | 3 (C8, C13, C14) | 4 rows (6 files) |
 | merge | 1 (S2) | 3 (C4, C9, C15) | 0 |

@@ -1,6 +1,6 @@
 # ADR 0007: isolate substrate
 
-**Status: Proposed.** Applies [CAST-CONCEPT-001 r0.6](../concept.md) §4, r0.6.3. Does not amend storage decisions in ADR 0001. The owner answers concept §11 Q10 (does a hidden microVM satisfy "steer clear from VMs") before the first live microVM boot (A0).
+**Status: Proposed.** Applies [CAST-CONCEPT-001 r0.6](../concept.md) §4, r0.6.4. Does not amend storage decisions in ADR 0001. The owner answers concept §11 Q10 (does a hidden microVM satisfy "steer clear from VMs") before the first live microVM boot (A0).
 
 ## Decision
 
