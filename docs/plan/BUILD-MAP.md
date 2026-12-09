@@ -75,7 +75,37 @@ Scripts: [d3_member.sh](preflight/d3_member.sh) (per member, windowed WAL fsync 
 
 ### D3 evidence
 
-Settle start: 2026-12-09 17:01 WIB. A 5 s smoke sample at 17:01 (too short to count) read fxk3s-01 17.2 ms (n=23), fxk3s-02 3.5 ms (n=22), fxk3s-03 195 ms (n=8, on akasha); fxk3s-01 run-queue mean 2.2 (max 4); tc01 `MemAvailable` 10.4 GiB, CPU PSI avg300 20.3. The real measurement is scheduled for 17:32 WIB (`d3_run.sh 60 3`); its numbers and verdict are appended below. No VM exists until then.
+Settle start: 2026-12-09 17:01 WIB. A 5 s smoke sample at 17:01 (too short to count) read fxk3s-01 17.2 ms (n=23), fxk3s-02 3.5 ms (n=22), fxk3s-03 195 ms (n=8, on akasha); fxk3s-01 run-queue mean 2.2 (max 4); tc01 `MemAvailable` 10.4 GiB, CPU PSI avg300 20.3. The real measurement is scheduled for 17:32 WIB (`d3_run.sh 60 3`); its numbers and verdict follow.
+
+**D3 measurement, 2026-12-09 17:32:54 to 17:36:55 WIB** (31 minutes after the settle start; `d3_run.sh 60 3`, all three members sampled in the same three 60 s windows; raw output [d3_run_1732.out](preflight/d3_run_1732.out)):
+
+| Member (host) | Window | WAL fsync mean | n | Rule (a) <= 10 ms | fxk3s run-queue mean |
+|---|---|---|---|---|---|
+| fxk3s-01 (tc01) | 1 | 14.65 ms | 298 | FAIL | 0.98 |
+| fxk3s-01 (tc01) | 2 | 21.72 ms | 277 | FAIL | 0.80 |
+| fxk3s-01 (tc01) | 3 | 13.21 ms | 296 | FAIL | 1.33 |
+| fxk3s-02 (tc02) | 1 | 10.04 ms | 323 | FAIL (by 0.04 ms) | 0.84 |
+| fxk3s-02 (tc02) | 2 | 8.56 ms | 301 | pass | 1.22 |
+| fxk3s-02 (tc02) | 3 | 19.53 ms | 311 | FAIL | 1.25 |
+| fxk3s-03 (akasha) | 1 | 30.24 ms | 262 | FAIL | 0.17 |
+| fxk3s-03 (akasha) | 2 | 25.03 ms | 278 | FAIL | 0.30 |
+| fxk3s-03 (akasha) | 3 | 68.71 ms | 211 | FAIL | 0.38 |
+
+| Other rule | Reading | Result |
+|---|---|---|
+| (b) fxk3s-01 run-queue under 4.0 | window means 0.80 to 1.33 | PASS |
+| (c) tc01 memory | `MemAvailable` 10,818,452 kB (10.32 GiB), so about 6.3 GiB after a 4 GiB VM | PASS (floor 6 GiB, margin 0.3 GiB) |
+| tc01 load / PSI | load 3.23 / 3.00 / 3.56; CPU some avg300 14.0; io avg300 2.0; memory 0.00 | context |
+| tc01 guests | fxk3s-01 and talos running; fxcompute-01 and template 7000 stopped | unchanged |
+
+**Verdict: D3 FAILED. Rule (a) failed in 8 of 9 windows, on all three members. No VM was created; nothing was changed on tc01, tc02 or akasha; no retry was made.** Per D3, the supervisor now places the microVM host elsewhere or parks the live half.
+
+What the numbers say, and do not say:
+- The run-queue is low everywhere (under 1.4), so fxk3s-01's slow fsync is **not** CPU saturation on the guest. It was 11 to 16 ms before the settle window and is 13 to 22 ms after it, so the settle window did not help.
+- fxk3s-02 on tc02 and fxk3s-03 on akasha are also slow, so the cause is not specific to tc01 or to fxcompute-01's shutdown. fxk3s-03 is the worst (25 to 69 ms) and lives on akasha, which is outside our grant.
+- What is not measured: the cause (shared etcd write load, thin-LV or ZFS write latency, backups, or something else). Every window used an interval mean; a p99 was not read.
+- Rule (c) passes narrowly: 0.3 GiB above the floor, with about 4.6 GiB of swap in use (swap free 13.1 GiB of 17.8 GiB), so a 4 GiB VM would eat most of the margin.
+- Script quirk: the `rq_mean_max` column's second number (max run-queue) printed 0 in every window because of an awk comparison bug in [d3_member.sh](preflight/d3_member.sh); only the mean is valid.
 
 ## Out of scope for these lanes
 
