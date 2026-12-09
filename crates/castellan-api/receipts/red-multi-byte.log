@@ -1,6 +1,9 @@
+$ case: multi-byte
+$ check: a_multi_byte_argv_with_a_small_cap_does_not_break_the_adapter
+$ revert: reverted multi-byte in src/adapter.rs
 mode=tests
 + date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version && pg_ctl --version
-Wed Dec  9 00:52:17 UTC 2026
+Wed Dec  9 19:39:43 UTC 2026
 26.6.2
 arm64
 rustc 1.100.0 (0ef1bc386 2026-11-09)
@@ -18,30 +21,31 @@ rc=0
 + test -f Cargo.lock || cargo generate-lockfile
 rc=0
 + shasum -a 256 Cargo.toml Cargo.lock src/*.rs tests/*.rs migrations/*.sql gate.sh red.py
-1df2d602212a3f94bd68abe79e8dfb55d37af7eb39216eeb1b3106f92cc082d3  Cargo.toml
+6005d33c328b080aabf7cf1c3ccb83ab41731f13b196cbbaaa1c866e5acaeed9  Cargo.toml
 beed211e9c018e82a599748701f54d1779bf130efe50de4ae1fcf506b2dadf05  Cargo.lock
-fb367cf6b0537d63c9c6957735d47da6f46a68c3cae895a41071d12dfed01d65  src/adapter.rs
+0678e8efb8d651bb0a4da91102f2f5997af7812935dc8c396a4851cf88c85b13  src/adapter.rs
 b92af0a0bc480fafecbc749151b9296732f40cd8cc0538b3b5e5514cefa58ef2  src/auth.rs
-14fe38fbb6d6ac58d38422c26c1dfa7f43a7a695b1efcfedbfb734aabec21c51  src/catalog.rs
-fe1a3b4ad03a1619aa07e87b67d2de77acc7f6081888e059fc3d2f6d190a12d9  src/cli.rs
-6ed38e2699fbb6b039162fb8fda9214086cfa24eeea526ad3667b0a637d6e502  src/http.rs
-4efc5f46c954ae84ee33a2ce12f63d60ef1d865c81ae7be7cfe70dca12f294c7  src/lib.rs
-cc22a09f0fe8098cfb85554469d0e59f7a44437d5bbc25a0f06970307359d2a5  src/main.rs
-4b93646f27391ff1cbc70c14be2580ad92f1841d137380b89fbfc1ad65fc4d6f  tests/api.rs
-bcb96462963f665e79c5d0bf3dc7cde487681d6eca48809221ca856edeeadd66  migrations/0001_catalog.sql
-2e430a615a5b88fefac9a4ddc0987016f47b648417f85bdbc27956eb8ebbfcfe  gate.sh
-c76c243b7de5743386f2fc059559caf4e521b9b9b556d471c41c49816f972260  red.py
+369694b25295311a11f429006a447e8dc6b801cc1b5aa2de0e0ff3374b09b9f3  src/catalog.rs
+1507b20b2e234bc9dca65850680dccc68ebaa1d2253d3c1b7fd51a39f66bd6e3  src/cli.rs
+c71c8be74ff428a60e068fbf670d26352132703f6cf8352ceb70ee5b9513b199  src/http.rs
+a71d1be8a14aaa61391b2b77bc57f02cf2c8384cc3b508efb52df536a16ffe1e  src/lib.rs
+93d69cc1c609b66acc65e97d96b6011703f25dda68ec2e568e68453c4328ae99  src/main.rs
+9a04af635cd1011d1f014cc82f701732360de098f102b04f3ec667da5d247477  tests/api.rs
+c374d5434a24f0404020f058d078dbc921dd14e1327ba1233900420e2adcafb7  migrations/0001_catalog.sql
+5b283dcfdc816c30ac5369beb83bc66a4e7bdcc01c2408d2eaaf16b84f693150  migrations/0002_approvals_leases.sql
+7866e304d0be3f9f0fa5d9922b338a2630dec949441994d3b158027580527340  gate.sh
+45b5ee44eb87bbef98a4eb1890fae4f8594bd5b0bc5367eb742184155b08c242  red.py
 rc=0
-throwaway Postgres 52995 created in a run-owned directory
-filter=a_multi_byte_argv_with_a_small_cap (a filter that matches nothing exits 0: read the counts)
-+ cargo test --locked --no-fail-fast -- --nocapture a_multi_byte_argv_with_a_small_cap
+throwaway Postgres 49716 created in a run-owned directory
+filter=a_multi_byte_argv_with_a_small_cap_does_not_break_the_adapter (a filter that matches nothing exits 0: read the counts)
++ cargo test --locked --no-fail-fast -- --nocapture a_multi_byte_argv_with_a_small_cap_does_not_break_the_adapter
    Compiling castellan-api v0.1.0 (/Users/rpw/castellan-work/api)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.15s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.65s
      Running unittests src/lib.rs (target/debug/build/castellan-api/5416a27eaa2a6250/out/castellan_api-5416a27eaa2a6250)
 
 running 0 tests
 
-test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 21 filtered out; finished in 0.00s
 
      Running unittests src/main.rs (target/debug/build/castellan-api/f82521de57e31880/out/castellan_api-f82521de57e31880)
 
@@ -53,12 +57,12 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
 running 1 test
 
-thread 'tokio-rt-worker' (69686663) panicked at src/adapter.rs:180:16:
+thread 'tokio-rt-worker' (72088612) panicked at src/adapter.rs:328:16:
 assertion failed: self.is_char_boundary(new_len)
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 castellan-api: adapter failure: adapter task failed
 
-thread 'a_multi_byte_argv_with_a_small_cap_does_not_break_the_adapter' (69686639) panicked at tests/api.rs:1241:9:
+thread 'a_multi_byte_argv_with_a_small_cap_does_not_break_the_adapter' (72088608) panicked at tests/api.rs:1606:9:
 assertion `left == right` failed: cap 7: {"error":"adapter_failure"}
   left: 500
  right: 200
@@ -69,7 +73,7 @@ failures:
 failures:
     a_multi_byte_argv_with_a_small_cap_does_not_break_the_adapter
 
-test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 34 filtered out; finished in 0.09s
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.08s
 
 error: test failed, to rerun pass `--test api`
    Doc-tests castellan_api

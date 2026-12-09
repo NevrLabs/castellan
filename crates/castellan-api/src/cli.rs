@@ -164,12 +164,23 @@ pub async fn run(base: &str, token: &str, args: &[String]) -> Result<(u16, Strin
         }
         ("sandbox", "branch") => {
             let id = segment(&some(0, "snapshot id required")?);
+            let mut body = json!({});
+            if let Some(approval) = flags.get("approval") {
+                body["approval"] = json!(approval);
+            }
+            if let Some(ttl) = flags.get("ttl") {
+                let ttl: i64 = ttl.parse().map_err(|_| Error::BadRequest("invalid_ttl"))?;
+                body["ttl_seconds"] = json!(ttl);
+            }
+            if let Some(class) = flags.get("resource-class") {
+                body["resource_class"] = json!(class);
+            }
             send(
                 base,
                 token,
                 "POST",
                 &format!("/v1/snapshots/{id}/branches"),
-                Some("{}".into()),
+                Some(body.to_string()),
                 Some(&key(&flags)),
             )
             .await
@@ -208,19 +219,86 @@ pub async fn run(base: &str, token: &str, args: &[String]) -> Result<(u16, Strin
             )
             .await
         }
+        // A grant needs its ceilings: the server refuses an empty body (400), so the CLI
+        // sends the real contract instead of a request that can only fail.
         ("approval", "mint") => {
+            let image = some(0, "image required")?;
+            let (ttl, concurrent, lifetime, expires) = approval_body(&flags)?;
+            let mut body = json!({
+                "image": image,
+                "max_ttl_seconds": ttl,
+                "max_concurrent": concurrent,
+                "max_lifetime": lifetime,
+                "expires_at": expires,
+            });
+            if let Some(class) = flags.get("resource-class") {
+                body["resource_class"] = json!(class);
+            }
             send(
                 base,
                 token,
                 "POST",
                 "/v1/approvals",
-                Some("{}".into()),
+                Some(body.to_string()),
+                None,
+            )
+            .await
+        }
+        ("approval", "widen") => {
+            let id = segment(&some(0, "approval id required")?);
+            let (ttl, concurrent, lifetime, expires) = approval_body(&flags)?;
+            let body = json!({
+                "max_ttl_seconds": ttl,
+                "max_concurrent": concurrent,
+                "max_lifetime": lifetime,
+                "expires_at": expires,
+            });
+            send(
+                base,
+                token,
+                "PATCH",
+                &format!("/v1/approvals/{id}"),
+                Some(body.to_string()),
+                None,
+            )
+            .await
+        }
+        ("approval", "revoke") => {
+            let id = segment(&some(0, "approval id required")?);
+            send(
+                base,
+                token,
+                "DELETE",
+                &format!("/v1/approvals/{id}"),
+                None,
                 None,
             )
             .await
         }
         _ => Err(Error::BadRequest("unknown_command")),
     }
+}
+
+/// The four ceilings every approval body carries, from `--max-ttl`, `--max-concurrent`,
+/// `--max-lifetime` and `--expires-at`. A missing flag is a usage error, not a silent 1.
+fn approval_body(flags: &BTreeMap<String, String>) -> Result<(i64, i32, i32, i64)> {
+    let num = |name: &str| -> Result<i64> {
+        flags
+            .get(name)
+            .ok_or(Error::BadRequest("approval flags required"))
+            .and_then(|v| {
+                v.parse()
+                    .map_err(|_| Error::BadRequest("invalid_approval_limits"))
+            })
+    };
+    let ttl = num("max-ttl")?;
+    let concurrent: i32 = num("max-concurrent")?
+        .try_into()
+        .map_err(|_| Error::BadRequest("invalid_approval_limits"))?;
+    let lifetime: i32 = num("max-lifetime")?
+        .try_into()
+        .map_err(|_| Error::BadRequest("invalid_approval_limits"))?;
+    Ok((ttl, concurrent, lifetime, num("expires-at")?))
 }
 
 struct Parsed {

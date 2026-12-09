@@ -1,6 +1,9 @@
+$ case: start-undo
+$ check: a_failed_start_undoes_the_claim_and_a_second_start_reaches_the_backend
+$ revert: reverted start-undo in src/http.rs
 mode=tests
 + date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version && pg_ctl --version
-Wed Dec  9 15:41:32 UTC 2026
+Wed Dec  9 19:43:05 UTC 2026
 26.6.2
 arm64
 rustc 1.100.0 (0ef1bc386 2026-11-09)
@@ -18,26 +21,26 @@ rc=0
 + test -f Cargo.lock || cargo generate-lockfile
 rc=0
 + shasum -a 256 Cargo.toml Cargo.lock src/*.rs tests/*.rs migrations/*.sql gate.sh red.py
-1df2d602212a3f94bd68abe79e8dfb55d37af7eb39216eeb1b3106f92cc082d3  Cargo.toml
+6005d33c328b080aabf7cf1c3ccb83ab41731f13b196cbbaaa1c866e5acaeed9  Cargo.toml
 beed211e9c018e82a599748701f54d1779bf130efe50de4ae1fcf506b2dadf05  Cargo.lock
-3177be3ddf47eab62a3d646cb5086ed1cab5f7afa925f7fdd8508c6577df2a88  src/adapter.rs
+8d81a80881d1041b32139c95ec77872fabcc113d297364c0d8d7c0e118b972c2  src/adapter.rs
 b92af0a0bc480fafecbc749151b9296732f40cd8cc0538b3b5e5514cefa58ef2  src/auth.rs
-e4ffe53bfecd4ac05f9cbcf11bf6d65dee441aa117d23ec0b2fad90a4e38a0b3  src/catalog.rs
-d911c50f3ab9feef6a93db815943e3cf1d10c10a841e999c3f4e71ae066a961c  src/cli.rs
-394ec1d7600dcd3c1b94244d5d1e4eac5a6c5c540ece7320373def40e4de9d08  src/http.rs
-098630a92d2eb4d2e20ae1abf2ceb0d08c1cf4d106e8830310042dde18dd18ef  src/lib.rs
-f9ef2209a11b3f0cc2274c4210e94673da3b2e968a408bcc2b54df4521015757  src/main.rs
-f89527e779f7313daffb77a4c792213b9fca6019d0569c4bf17ea1e5f79177e5  tests/api.rs
+369694b25295311a11f429006a447e8dc6b801cc1b5aa2de0e0ff3374b09b9f3  src/catalog.rs
+1507b20b2e234bc9dca65850680dccc68ebaa1d2253d3c1b7fd51a39f66bd6e3  src/cli.rs
+c840f665e174e7ae9127e7fae72a1936294e9e1ee86f583274813412bc0e248c  src/http.rs
+a71d1be8a14aaa61391b2b77bc57f02cf2c8384cc3b508efb52df536a16ffe1e  src/lib.rs
+93d69cc1c609b66acc65e97d96b6011703f25dda68ec2e568e68453c4328ae99  src/main.rs
+9a04af635cd1011d1f014cc82f701732360de098f102b04f3ec667da5d247477  tests/api.rs
 c374d5434a24f0404020f058d078dbc921dd14e1327ba1233900420e2adcafb7  migrations/0001_catalog.sql
-899321425d639a49a6db446465a20dfe97fd1c4bd598c550121b0d3508514a6d  migrations/0002_approvals_leases.sql
-2e430a615a5b88fefac9a4ddc0987016f47b648417f85bdbc27956eb8ebbfcfe  gate.sh
-05e9e0bf5582e4f13defaf713688995e114fb766f27b456a64b01ca5f52b1e36  red.py
+5b283dcfdc816c30ac5369beb83bc66a4e7bdcc01c2408d2eaaf16b84f693150  migrations/0002_approvals_leases.sql
+7866e304d0be3f9f0fa5d9922b338a2630dec949441994d3b158027580527340  gate.sh
+45b5ee44eb87bbef98a4eb1890fae4f8594bd5b0bc5367eb742184155b08c242  red.py
 rc=0
-throwaway Postgres 59752 created in a run-owned directory
-filter=a_failed_start_undoes (a filter that matches nothing exits 0: read the counts)
-+ cargo test --locked --no-fail-fast -- --nocapture a_failed_start_undoes
+throwaway Postgres 49916 created in a run-owned directory
+filter=a_failed_start_undoes_the_claim_and_a_second_start_reaches_the_backend (a filter that matches nothing exits 0: read the counts)
++ cargo test --locked --no-fail-fast -- --nocapture a_failed_start_undoes_the_claim_and_a_second_start_reaches_the_backend
    Compiling castellan-api v0.1.0 (/Users/rpw/castellan-work/api)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.51s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.98s
      Running unittests src/lib.rs (target/debug/build/castellan-api/5416a27eaa2a6250/out/castellan_api-5416a27eaa2a6250)
 
 running 0 tests
@@ -55,7 +58,7 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 running 1 test
 castellan-api: adapter failure: injected
 
-thread 'a_failed_start_undoes_the_claim_and_a_second_start_reaches_the_backend' (71058815) panicked at tests/api.rs:3686:5:
+thread 'a_failed_start_undoes_the_claim_and_a_second_start_reaches_the_backend' (72117471) panicked at tests/api.rs:3799:5:
 assertion `left == right` failed
   left: "running"
  right: "stopped"
@@ -67,7 +70,7 @@ failures:
 failures:
     a_failed_start_undoes_the_claim_and_a_second_start_reaches_the_backend
 
-test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 70 filtered out; finished in 0.12s
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.11s
 
 error: test failed, to rerun pass `--test api`
    Doc-tests castellan_api

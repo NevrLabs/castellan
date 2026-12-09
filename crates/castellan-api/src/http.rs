@@ -11,9 +11,16 @@
 //! deadline: a hung backend answers 504 instead of pinning an async worker. Create, branch
 //! and snapshot run in a spawned task, so a dropped request future (deadline, disconnecting
 //! client) cannot leave the backend and the catalog disagreeing — the task also frees its
-//! idempotency key and settles a pending row it did not publish. Destroy is the exception:
-//! it runs inside the request, backend first, and a retry converges on `NotFound`, so a
+//! idempotency key and settles a pending row it did not publish. `start` is the same shape:
+//! the claim, the backend call and the undo run in the task. Destroy is the exception: it
+//! runs inside the request, backend first, and a retry converges on `NotFound`, so a
 //! dropped future costs one retry and never a live guest behind a `destroyed` row.
+//!
+//! Every guest-facing route (exec, put, get, start, snapshot) reads the sandbox's lease
+//! before it touches the backend: an expired or revoked lease withdraws access at once,
+//! whether or not the sweep has run (concept §7.1). `serve` runs both sweeps before it
+//! answers and then on a fixed period, so a lease that expires while the process runs is
+//! revoked and its guest destroyed without a restart.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -54,7 +61,10 @@ pub fn router_with(db: Db, adapter: Arc<dyn Adapter>, deadline: Duration) -> Rou
         .route("/v1/tokens", post(mint_token).get(list_tokens))
         .route("/v1/tokens/{id}", delete(revoke_token))
         .route("/v1/approvals", post(mint_approval))
-        .route("/v1/approvals/{id}", patch(widen_approval))
+        .route(
+            "/v1/approvals/{id}",
+            patch(widen_approval).delete(revoke_approval),
+        )
         .route("/v1/sandboxes", post(create_sandbox).get(list_sandboxes))
         .route(
             "/v1/sandboxes/{id}",
@@ -89,27 +99,97 @@ pub fn loopback_only(addr: std::net::SocketAddr) -> Result<()> {
     Ok(())
 }
 
+/// How often `serve` re-runs both sweeps while it is up. A startup constant and a
+/// parameter of [`serve_with`], so a check can drive the interval instead of waiting for it.
+pub const SWEEP_INTERVAL: Duration = Duration::from_secs(30);
+
 pub async fn serve(
     listener: tokio::net::TcpListener,
     db: Db,
     adapter: Arc<dyn Adapter>,
 ) -> std::io::Result<()> {
+    serve_with(listener, db, adapter, SWEEP_INTERVAL).await
+}
+
+/// The same server with the sweep period as a parameter.
+pub async fn serve_with(
+    listener: tokio::net::TcpListener,
+    db: Db,
+    adapter: Arc<dyn Adapter>,
+    period: Duration,
+) -> std::io::Result<()> {
+    // One control plane per catalog. Without this the second `serve` would fail the first
+    // one's in-flight creates and then destroy their guests (R9(4)).
+    match db.try_instance_lock().await {
+        Ok(true) => {}
+        Ok(false) => {
+            eprintln!("castellan-api: another control plane holds this catalog; refusing to start");
+            return Err(std::io::Error::other("catalog is held by another instance"));
+        }
+        Err(e) => {
+            eprintln!("castellan-api: instance lock: {e}");
+            return Err(std::io::Error::other("catalog instance lock failed"));
+        }
+    }
     // Reconcile before the first request, and not in `Db::open`: `bootstrap` opens the same
     // catalog while this process may be running, and must not fail live creates.
-    if let Err(e) = db.reconcile_startup().await {
-        eprintln!("castellan-api: reconcile: {e}");
-        return Err(std::io::Error::other("catalog reconcile failed"));
+    let stopped = match db.reconcile_startup().await {
+        Ok(stopped) => stopped,
+        Err(e) => {
+            eprintln!("castellan-api: reconcile: {e}");
+            return Err(std::io::Error::other("catalog reconcile failed"));
+        }
+    };
+    // A row the reconcile moved to `stopped` may name a guest that is still booted: make the
+    // guest match the row (both `stop` idempotence and the trait make this safe).
+    for (tenant, id) in stopped {
+        if let Err(e) = adapter.stop(&tenant, &id) {
+            eprintln!("castellan-api: stop of reconciled row {id}: {e:?}");
+        }
     }
     // Expiries are replayed before any new lease (§5.6), and a guest a dead process left
-    // behind a `failed` row is destroyed by exact id before anything can ask for it.
-    let now = crate::now_ms();
-    if let Err(e) = sweep_leases(&db, adapter.as_ref(), now).await {
-        eprintln!("castellan-api: lease sweep: {e}");
+    // behind a `failed` row is destroyed by exact id before anything can ask for it. A
+    // catalog that cannot be swept is not a catalog to serve from.
+    if let Err(e) = sweep_once(&db, &adapter).await {
+        eprintln!("castellan-api: startup sweep: {e}");
+        return Err(std::io::Error::other("startup sweep failed"));
     }
-    if let Err(e) = sweep_failed(&db, adapter.as_ref()).await {
-        eprintln!("castellan-api: failed-row sweep: {e}");
-    }
+    tokio::spawn(sweep_loop(db.clone(), adapter.clone(), period));
     axum::serve(listener, router(db, adapter)).await
+}
+
+/// Both sweeps, once. The report is logged here: a guest that survived its TTL is an alert,
+/// not a counter nobody reads.
+pub async fn sweep_once(db: &Db, adapter: &Arc<dyn Adapter>) -> Result<()> {
+    let report = sweep_leases(db, adapter.clone()).await?;
+    if !report.failed.is_empty() {
+        eprintln!(
+            "castellan-api: ALERT: {} expired lease(s) could not destroy their guest: {:?}",
+            report.failed.len(),
+            report.failed
+        );
+    }
+    let report = sweep_failed(db, adapter.clone()).await?;
+    if !report.failed.is_empty() {
+        eprintln!(
+            "castellan-api: ALERT: {} failed row(s) could not destroy their guest: {:?}",
+            report.failed.len(),
+            report.failed
+        );
+    }
+    Ok(())
+}
+
+/// The periodic pass. A TTL is never advisory, so expiry is not a restart-only event: the
+/// loop re-runs both sweeps on the served interval. A clock that cannot be read skips the
+/// pass (fail closed: nothing is treated as expired) and says so.
+async fn sweep_loop(db: Db, adapter: Arc<dyn Adapter>, period: Duration) {
+    loop {
+        tokio::time::sleep(period).await;
+        if let Err(e) = sweep_once(&db, &adapter).await {
+            eprintln!("castellan-api: periodic sweep: {e}");
+        }
+    }
 }
 
 /// Bind a listener only on loopback: the rule is a function with a call site, so it is not
@@ -121,13 +201,16 @@ pub async fn bind(addr: SocketAddr) -> Result<tokio::net::TcpListener> {
         .map_err(|e| Error::Db(e.to_string()))
 }
 
-/// TTL sweep: one testable pass, not a background loop. For each expired lease it revokes
-/// access first (`revoked_at`), then destroys the guest, then ends the lease and the sandbox.
-/// A failed destroy leaves the lease revoked and unreleased, so the next pass retries it.
+/// TTL sweep: one testable pass, run at startup and then on the served interval. For each
+/// expired lease it revokes access first (`revoked_at`), then destroys the guest, then ends
+/// the lease and the sandbox. A failed destroy leaves the lease revoked and unreleased, so
+/// the next pass retries it.
 ///
-/// ponytail: the adapter call runs inline. The offline fake is instant; the live half must
-/// wrap it in `spawn_blocking` (A1's adapter is blocking).
-pub async fn sweep_leases(db: &Db, adapter: &dyn Adapter, now: i64) -> Result<SweepReport> {
+/// The clock is [`Db::now`]: a clock that cannot be read fails the pass instead of reading
+/// as time 0 and never expiring anything. The adapter call goes through `spawn_blocking`,
+/// so a periodic pass cannot pin an async worker.
+pub async fn sweep_leases(db: &Db, adapter: Arc<dyn Adapter>) -> Result<SweepReport> {
+    let now = db.now()?;
     let leases = db.expired_leases(now).await?;
     let mut report = SweepReport {
         seen: leases.len(),
@@ -135,8 +218,9 @@ pub async fn sweep_leases(db: &Db, adapter: &dyn Adapter, now: i64) -> Result<Sw
     };
     for lease in leases {
         db.revoke_lease(&lease.tenant_id, &lease.id, now).await?;
-        match adapter.destroy(&lease.tenant_id, &lease.sandbox_id) {
-            Ok(()) | Err(AdapterError::NotFound) => {
+        let (tenant, sandbox) = (lease.tenant_id.clone(), lease.sandbox_id.clone());
+        match run_adapter(adapter.clone(), move |a| a.destroy(&tenant, &sandbox)).await {
+            Ok(()) | Err(Error::NotFound) => {
                 db.finish_expiry(&lease.tenant_id, &lease.id, &lease.sandbox_id, now)
                     .await?;
                 report.destroyed += 1;
@@ -156,17 +240,19 @@ pub async fn sweep_leases(db: &Db, adapter: &dyn Adapter, now: i64) -> Result<Sw
 }
 
 /// P2 sweep: every `failed` row's guest is destroyed by exact id. `NotFound` is success —
-/// there is nothing to kill — and the row is closed; a real failure is logged and reported.
-pub async fn sweep_failed(db: &Db, adapter: &dyn Adapter) -> Result<SweepReport> {
+/// there is nothing to kill — and the row is closed with its keys; a real failure is logged
+/// and reported, and the row stays `failed` so the next pass retries it.
+pub async fn sweep_failed(db: &Db, adapter: Arc<dyn Adapter>) -> Result<SweepReport> {
     let rows = db.failed_sandboxes().await?;
     let mut report = SweepReport {
         seen: rows.len(),
         ..Default::default()
     };
     for (tenant, id) in rows {
-        match adapter.destroy(&tenant, &id) {
-            Ok(()) | Err(AdapterError::NotFound) => {
-                db.set_status(&tenant, &id, Status::Destroyed).await?;
+        let (t, i) = (tenant.clone(), id.clone());
+        match run_adapter(adapter.clone(), move |a| a.destroy(&t, &i)).await {
+            Ok(()) | Err(Error::NotFound) => {
+                db.close_destroyed(&tenant, &id).await?;
                 report.destroyed += 1;
             }
             Err(e) => {
@@ -404,6 +490,7 @@ async fn create_sandbox(
                 sandbox_id: id.clone(),
                 image: body.image.clone(),
                 kind: body.kind.clone(),
+                resource_class: body.resource_class.clone(),
             };
             let task = tokio::spawn(create_now(state.clone(), principal.clone(), key, spec));
             // The key is freed inside the task, not here: a future dropped at the deadline
@@ -550,12 +637,15 @@ async fn exec(
         .sandbox(&principal.tenant_id, &id)
         .await?
         .ok_or(Error::NotFound)?;
+    // The lifecycle state answers first (a destroyed row is not "expired"), then the lease,
+    // which withdraws access at once for a row that still looks usable (concept §7.1).
     if body.argv.is_empty() || body.argv.len() > 64 || body.argv.iter().any(|a| a.len() > 4096) {
         return Err(Error::BadRequest("invalid_argv"));
     }
     if !matches!(sandbox.status, Status::Ready | Status::Running) {
         return Err(Error::Conflict("sandbox_not_ready"));
     }
+    state.db.lease_usable(&principal.tenant_id, &id).await?;
     // Ready -> Running is a transition two first-execs can race for. Losing the compare-and-
     // set is fine only if the row really is running now: a snapshot that got there first
     // must not be exec'd.
@@ -593,9 +683,10 @@ async fn exec(
 
 /// §3 `Ready -> Running` (first exec or service start) and `Stopped -> Running` (start);
 /// `running` is idempotent. `ready` and `running` both name a **booted** guest, so a
-/// `ready` start moves only the catalog. The claim is taken before any backend call, so two
-/// starts — or a start and a snapshot — cannot both act on one row: the loser gets
-/// `sandbox_busy`.
+/// `ready` start moves only the catalog. The `stopped` claim, the backend call and the undo
+/// all run in a spawned task, so a request future dropped at the deadline cannot leave
+/// `running` over a stopped guest: two starts — or a start and a snapshot — cannot both act
+/// on one row, and the loser gets `sandbox_busy` from the task.
 async fn start_sandbox(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
@@ -606,6 +697,15 @@ async fn start_sandbox(
         .sandbox(&principal.tenant_id, &id)
         .await?
         .ok_or(Error::NotFound)?;
+    // A row that cannot be started answers with its state; a row that can is then checked
+    // against its lease, because a start is guest-facing.
+    if !matches!(
+        sandbox.status,
+        Status::Running | Status::Ready | Status::Stopped
+    ) {
+        return Err(Error::Conflict("sandbox_not_startable"));
+    }
+    state.db.lease_usable(&principal.tenant_id, &id).await?;
     match sandbox.status {
         // Already up: idempotent, and never a second start on a running guest.
         Status::Running => {}
@@ -621,18 +721,6 @@ async fn start_sandbox(
             }
         }
         Status::Stopped => {
-            // Claim first: a snapshot that claimed the row is a 409, not a guest started
-            // inside its capture window.
-            if !state
-                .db
-                .set_status_from(&principal.tenant_id, &id, Status::Stopped, Status::Running)
-                .await?
-            {
-                return Err(Error::Conflict("sandbox_busy"));
-            }
-            // The claim, the backend call and the undo run in a spawned task, as create
-            // does: a request future dropped at the deadline cannot leave the undo unrun,
-            // which would put `running` over a stopped guest (Q1).
             let task = tokio::spawn(start_now(
                 state.clone(),
                 principal.tenant_id.clone(),
@@ -645,11 +733,21 @@ async fn start_sandbox(
     Ok(Json(json!({ "id": id, "status": "running" })))
 }
 
-/// One `start` of a stopped guest after the route's claim. `start` leaves the guest as it
-/// was, so a failure undoes the claim only when nothing else has claimed the row since.
-/// The row reads `running` while this runs: the ADR states that `running` after a start
-/// means "start issued", and exec or snapshot in that window may be refused by the backend.
+/// One `start` of a stopped guest: the claim, the backend call and the undo. `start` leaves
+/// the guest as it was, so a failure undoes the claim only when nothing else has claimed the
+/// row since. The row reads `running` while this runs: the ADR states that `running` after a
+/// start means "start issued", and exec or snapshot in that window may be refused by the
+/// backend.
 async fn start_now(state: AppState, tenant: String, id: String) -> Result<()> {
+    // Claim first, inside the task: a snapshot that claimed the row is a 409, not a guest
+    // started inside its capture window.
+    if !state
+        .db
+        .set_status_from(&tenant, &id, Status::Stopped, Status::Running)
+        .await?
+    {
+        return Err(Error::Conflict("sandbox_busy"));
+    }
     let (t, i) = (tenant.clone(), id.clone());
     if let Err(e) = run_adapter(state.adapter.clone(), move |a| a.start(&t, &i)).await {
         let _ = state
@@ -686,6 +784,7 @@ async fn put_file(
     if !matches!(sandbox.status, Status::Ready | Status::Running) {
         return Err(Error::Conflict("sandbox_not_ready"));
     }
+    state.db.lease_usable(&principal.tenant_id, &id).await?;
     if !valid_path(&query.path) {
         return Err(Error::BadRequest("invalid_path"));
     }
@@ -717,6 +816,7 @@ async fn get_file(
     if !matches!(sandbox.status, Status::Ready | Status::Running) {
         return Err(Error::Conflict("sandbox_not_ready"));
     }
+    state.db.lease_usable(&principal.tenant_id, &id).await?;
     if !valid_path(&query.path) {
         return Err(Error::BadRequest("invalid_path"));
     }
@@ -773,6 +873,7 @@ async fn snapshot(
             &snapshot_id,
             &id,
             &body.name,
+            sandbox.status,
         )
         .await?;
     match reserve {
@@ -852,10 +953,6 @@ async fn snapshot_now(
     let tenant = principal.tenant_id.clone();
     let sandbox_id = spec.sandbox_id.clone();
     let snapshot_id = spec.snapshot_id.clone();
-    if !matches!(status, Status::Ready | Status::Running | Status::Stopped) {
-        fail_snapshot(&state, &principal, &key, &tenant, &snapshot_id).await;
-        return Err(Error::Conflict("sandbox_not_ready"));
-    }
     if !state
         .db
         .set_status_from(&tenant, &sandbox_id, status, Status::Snapshotting)
@@ -933,9 +1030,13 @@ async fn snapshot_now(
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct BranchBody {
-    /// Refused in A4a: TTL belongs to leases (A4b).
+    /// A branch is a create (concept §7.1): its own approval, class and TTL.
     #[serde(default)]
-    ttl_seconds: Option<u64>,
+    approval: Option<String>,
+    #[serde(default)]
+    ttl_seconds: Option<i64>,
+    #[serde(default = "default_class")]
+    resource_class: String,
 }
 
 async fn branch(
@@ -947,9 +1048,6 @@ async fn branch(
 ) -> Result<Response> {
     let key = idem_key(&headers)?;
     let body: BranchBody = parse(&body)?;
-    if body.ttl_seconds.is_some() {
-        return Err(Error::BadRequest("ttl_seconds_is_a4b"));
-    }
     let snap = state
         .db
         .snapshot(&principal.tenant_id, &id)
@@ -968,6 +1066,9 @@ async fn branch(
             &fingerprint,
             &sandbox_id,
             &snap.id,
+            body.approval.as_deref(),
+            &body.resource_class,
+            body.ttl_seconds,
         )
         .await?;
     match reserve {
@@ -985,6 +1086,7 @@ async fn branch(
                 tenant: principal.tenant_id.clone(),
                 sandbox_id: sandbox_id.clone(),
                 snapshot_id: snap.id.clone(),
+                resource_class: body.resource_class.clone(),
             };
             let task = tokio::spawn(branch_now(state.clone(), principal.clone(), key, spec));
             // The key is freed inside the task: a dropped request future must not spend it.
@@ -1073,10 +1175,7 @@ async fn destroy_sandbox(
         Ok(()) | Err(Error::NotFound) => {}
         Err(e) => return Err(e),
     }
-    state
-        .db
-        .set_status(&principal.tenant_id, &id, Status::Destroyed)
-        .await?;
+    state.db.close_destroyed(&principal.tenant_id, &id).await?;
     state
         .db
         .release_active_lease(&principal.tenant_id, &id, crate::now_ms())
@@ -1227,9 +1326,7 @@ async fn mint_approval(
     refuse_agent(&principal)?;
     let body: ApprovalBody = parse(&body)?;
     let now = crate::clock_ms()?;
-    if body.max_ttl_seconds < 1 || body.max_concurrent < 1 || body.max_lifetime < 1 {
-        return Err(Error::BadRequest("invalid_approval_limits"));
-    }
+    check_limits(body.max_ttl_seconds, body.max_concurrent, body.max_lifetime)?;
     if body.expires_at <= now {
         return Err(Error::BadRequest("expiry_in_the_past"));
     }
@@ -1273,19 +1370,48 @@ async fn widen_approval(
 ) -> Result<Json<crate::catalog::Approval>> {
     refuse_agent(&principal)?;
     let body: WidenBody = parse(&body)?;
-    Ok(Json(
-        state
-            .db
-            .widen_approval(
-                &principal.tenant_id,
-                &id,
-                body.max_ttl_seconds,
-                body.max_concurrent,
-                body.max_lifetime,
-                body.expires_at,
-            )
-            .await?,
-    ))
+    check_limits(body.max_ttl_seconds, body.max_concurrent, body.max_lifetime)?;
+    let approval = state
+        .db
+        .widen_approval(
+            &principal.tenant_id,
+            &id,
+            &principal.id,
+            body.max_ttl_seconds,
+            body.max_concurrent,
+            body.max_lifetime,
+            body.expires_at,
+        )
+        .await?;
+    Ok(Json(approval))
+}
+
+/// A withdrawn grant stops working on the next request: the gate refuses a revoked approval
+/// exactly as it refuses an expired one. Humans only, and a tenant's human can only revoke
+/// its own tenant's approvals (the catalog's tenant predicate).
+async fn revoke_approval(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    refuse_agent(&principal)?;
+    match state.db.revoke_approval(&principal.tenant_id, &id).await? {
+        Revoked::Unknown => Err(Error::NotFound),
+        Revoked::Now | Revoked::Already => Ok(Json(json!({ "id": id, "revoked": true }))),
+    }
+}
+
+/// One rule for both approval routes: every ceiling is a positive number and a TTL is inside
+/// the slice's ceiling, so a grant cannot be minted or widened into an unusable or absurd
+/// lease length (a bound on `now + ttl` too, before the gate's checked arithmetic).
+fn check_limits(max_ttl_seconds: i64, max_concurrent: i32, max_lifetime: i32) -> Result<()> {
+    if max_ttl_seconds < 1 || max_concurrent < 1 || max_lifetime < 1 {
+        return Err(Error::BadRequest("invalid_approval_limits"));
+    }
+    if max_ttl_seconds > crate::APPROVAL_MAX_TTL_SECONDS {
+        return Err(Error::BadRequest("approval_ttl_too_large"));
+    }
+    Ok(())
 }
 
 /// An allow-list: a principal kind added later is refused by default, like `mint_token`.

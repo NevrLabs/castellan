@@ -3,7 +3,7 @@ name = "castellan-api"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Castellan control plane (A4a): Postgres catalog, HTTP API, token auth, tenant scoping, fake adapter"
+description = "Castellan control plane (A4a/A4b): Postgres catalog, HTTP API, token auth, tenant scoping, approvals, leases, TTL, fake adapter"
 
 # Exact pins. The lock file is committed; `gate.sh` runs with --locked.
 [dependencies]

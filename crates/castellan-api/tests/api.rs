@@ -7,13 +7,14 @@
 //! multi-byte exec truncation, the deadline on a hung adapter, list bounds, and mint rules.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
 use castellan_api::adapter::{Adapter, FakeAdapter};
-use castellan_api::catalog::{Db, SCHEMA_VERSION};
+use castellan_api::catalog::{Db, Reserve, SCHEMA_VERSION};
 use castellan_api::http::{router, router_with};
 use castellan_api::{Error, Status};
 use serde_json::{Value, json};
@@ -103,7 +104,10 @@ async fn seed(url: &str) -> Fixture {
                ('apr-one',    't1', 'p-human', 'img-1', 'default', 3600, 1, 1, {NOT_EXPIRED}, 1),
                ('apr-agent',  't1', 'p-agent', 'img-1', 'default', 3600, 1000, 100000, {NOT_EXPIRED}, 1),
                ('apr-gpu',    't1', 'p-human', 'img-1', 'gpu', 3600, 1000, 100000, {NOT_EXPIRED}, 1),
-               ('apr-t2',     't2', 'p-other', 'img-2', 'default', 3600, 1000, 100000, {NOT_EXPIRED}, 1);",
+               ('apr-t2',     't2', 'p-other', 'img-2', 'default', 3600, 1000, 100000, {NOT_EXPIRED}, 1),
+               ('apr-life',   't1', 'p-human', 'img-1', 'default', 3600, 5, 1, {NOT_EXPIRED}, 1),
+               ('apr-conc',   't1', 'p-human', 'img-1', 'default', 3600, 1, 5, {NOT_EXPIRED}, 1),
+               ('apr-mix',    't1', 'p-human', 'img-1', 'default', 3600, 1, 2, {NOT_EXPIRED}, 1);",
             castellan_api::auth::hash(HUMAN_SECRET),
             castellan_api::auth::hash(AGENT_SECRET),
             castellan_api::auth::hash(OTHER_SECRET),
@@ -208,6 +212,63 @@ fn id(body: &Value) -> String {
     body["id"].as_str().expect("id").to_string()
 }
 
+/// A create with the fields the gate cares about, so a check names only what it varies.
+async fn create_with(
+    app: &Router,
+    token: &str,
+    key: &str,
+    approval: Option<&str>,
+    ttl: Option<i64>,
+    class: &str,
+) -> (StatusCode, Value) {
+    let mut body = json!({ "image": "ubuntu-24.04-agent", "resource_class": class });
+    if let Some(approval) = approval {
+        body["approval"] = json!(approval);
+    }
+    if let Some(ttl) = ttl {
+        body["ttl_seconds"] = json!(ttl);
+    }
+    send(
+        app,
+        request("POST", "/v1/sandboxes", Some(token), Some(body), Some(key)),
+    )
+    .await
+}
+
+/// `POST /v1/snapshots/{id}/branches` with a literal body: a branch is a create, so the
+/// checks vary its approval, TTL and class the same way.
+async fn branch_of(
+    app: &Router,
+    token: &str,
+    snapshot: &str,
+    body: Value,
+    key: &str,
+) -> (StatusCode, Value) {
+    send(
+        app,
+        request(
+            "POST",
+            &format!("/v1/snapshots/{snapshot}/branches"),
+            Some(token),
+            Some(body),
+            Some(key),
+        ),
+    )
+    .await
+}
+
+/// One lease column for a sandbox, read straight from the catalog.
+async fn lease_field(client: &tokio_postgres::Client, sandbox: &str, column: &str) -> Option<i64> {
+    client
+        .query_opt(
+            &format!("select {column} from lease where sandbox_id = $1 and released_at is null"),
+            &[&sandbox],
+        )
+        .await
+        .unwrap()
+        .map(|row| row.get(0))
+}
+
 async fn status_of(app: &Router, token: &str, sandbox: &str) -> String {
     let (status, body) = send(
         app,
@@ -307,6 +368,51 @@ async fn wait_for_claim_blocked(client: &tokio_postgres::Client) {
                 .map(|r| r.get::<_, String>(0))
                 .collect();
             panic!("the handler's claim never queued behind the row lock; {rows:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Wait until at least `n` backends of this database are queued behind this connection's
+/// transaction. The fact, not the statement text: tokio-postgres caches its prepared
+/// statements, so `pg_stat_activity.query` is not a reliable name for the blocked statement.
+async fn wait_for_blocked_count(client: &tokio_postgres::Client, n: i64) {
+    let me: i32 = client
+        .query_one("select pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let blocked: i64 = client
+            .query_one(
+                "select count(*) from pg_stat_activity a
+                 where a.datname = current_database() and a.pid <> $1
+                   and a.wait_event_type = 'Lock'",
+                &[&me],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if blocked >= n {
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let rows: Vec<String> = client
+                .query(
+                    "select coalesce(a.state,'?') || ' ' || coalesce(a.wait_event_type,'-') ||
+                            ':' || coalesce(a.wait_event,'-') || ' on ' ||
+                            left(coalesce(a.query,''), 80)
+                     from pg_stat_activity a
+                     where a.datname = current_database() and a.pid <> pg_backend_pid()",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .iter()
+                .map(|r| r.get::<_, String>(0))
+                .collect();
+            panic!("only {blocked} backend(s) queued behind the row lock; {rows:?}");
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -943,7 +1049,7 @@ async fn cross_tenant_snapshot_branch_file_and_lease_are_refused() {
             "POST",
             &format!("/v1/snapshots/{snapshot}/branches"),
             Some(&fx.other),
-            Some(json!({})),
+            Some(json!({ "approval": "apr-1" })),
             Some("k-br"),
         ),
     )
@@ -1060,7 +1166,7 @@ async fn a_reused_key_on_a_second_target_is_a_conflict() {
             "POST",
             &format!("/v1/snapshots/{}/branches", id(&snap_a)),
             Some(&fx.human),
-            Some(json!({})),
+            Some(json!({ "approval": "apr-1" })),
             Some("k-br"),
         ),
     )
@@ -1072,7 +1178,7 @@ async fn a_reused_key_on_a_second_target_is_a_conflict() {
             "POST",
             &format!("/v1/snapshots/{}/branches", id(&snap_b)),
             Some(&fx.human),
-            Some(json!({})),
+            Some(json!({ "approval": "apr-1" })),
             Some("k-br"),
         ),
     )
@@ -1312,9 +1418,9 @@ async fn startup_reconciles_interrupted_work() {
     let client = raw(&url).await;
     client
         .batch_execute(
-            "insert into sandbox (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at)
-             values ('sb-stale', 't1', 'img-1', 'ephemeral', 'creating', 'p-human', 1, 1),
-                    ('sb-snap', 't1', 'img-1', 'ephemeral', 'snapshotting', 'p-human', 2, 2);
+            "insert into sandbox (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at, approval_id)
+             values ('sb-stale', 't1', 'img-1', 'ephemeral', 'creating', 'p-human', 1, 1, 'apr-1'),
+                    ('sb-snap', 't1', 'img-1', 'ephemeral', 'snapshotting', 'p-human', 2, 2, 'apr-1');
              insert into snapshot (id, tenant_id, sandbox_id, name, state, created_by, created_at)
              values ('sn-pending', 't1', 'sb-snap', 'n', 'pending', 'p-human', 2);
              insert into idempotency
@@ -1384,8 +1490,8 @@ async fn serve_reconciles_before_it_answers() {
     let client = raw(&url).await;
     client
         .batch_execute(
-            "insert into sandbox (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at)
-             values ('sb-serve', 't1', 'img-1', 'ephemeral', 'snapshotting', 'p-human', 1, 1)",
+            "insert into sandbox (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at, approval_id)
+             values ('sb-serve', 't1', 'img-1', 'ephemeral', 'snapshotting', 'p-human', 1, 1, 'apr-1')",
         )
         .await
         .unwrap();
@@ -1452,7 +1558,7 @@ async fn a_snapshot_can_be_branched_after_its_sandbox_is_destroyed() {
             "POST",
             &format!("/v1/snapshots/{}/branches", id(&snap)),
             Some(&fx.human),
-            Some(json!({})),
+            Some(json!({ "approval": "apr-1" })),
             Some("k-br"),
         ),
     )
@@ -1564,11 +1670,12 @@ async fn lists_are_bounded_and_page_by_cursor() {
     // 251 of each list, so the cap has something to cut on all three.
     client
         .batch_execute(
-            "insert into sandbox (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at)
-             select 'sb-' || lpad(n::text, 8, '0'), 't1', 'img-1', 'ephemeral', 'destroyed', 'p-human', n, n
+            "insert into sandbox (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at, approval_id)
+             select 'sb-' || lpad(n::text, 8, '0'), 't1', 'img-1', 'ephemeral', 'destroyed', 'p-human', n, n, 'apr-1'
              from generate_series(1, 251) as n;
-             insert into lease (id, tenant_id, sandbox_id, fencing_token, expires_at, released_at, created_at)
-             select 'l-' || lpad(n::text, 8, '0'), 't1', 'sb-' || lpad(n::text, 8, '0'), n, 2, 1, n
+             insert into lease
+               (id, tenant_id, sandbox_id, fencing_token, expires_at, released_at, created_at, resource_class)
+             select 'l-' || lpad(n::text, 8, '0'), 't1', 'sb-' || lpad(n::text, 8, '0'), n, 2, 1, n, 'default'
              from generate_series(1, 251) as n;
              insert into token (id, tenant_id, principal_id, hash, issued_by, created_at)
              select 'tk-' || lpad(n::text, 7, '0'), 't1', 'p-human', repeat('ab', 32), 'p-human', n
@@ -1810,21 +1917,19 @@ async fn ttl_is_bounded_by_the_approval_and_unknown_fields_are_refused() {
         .get(0);
     assert_eq!(ttl, 30_000, "the lease TTL is not the requested TTL");
 
-    // A branch body still refuses a TTL: branch leasing is not part of this slice.
+    // A branch is a create: its own TTL is bounded the same way and written to its lease.
     let (_, created) = create(&app, &fx.human, "k-1").await;
     let (_, snap) = snapshot_of(&app, &fx.human, &id(&created), "s", "k-snap").await;
-    let (status, out) = send(
+    let (status, out) = branch_of(
         &app,
-        request(
-            "POST",
-            &format!("/v1/snapshots/{}/branches", id(&snap)),
-            Some(&fx.human),
-            Some(json!({ "ttl_seconds": 60 })),
-            Some("k-br"),
-        ),
+        &fx.human,
+        &id(&snap),
+        json!({ "approval": "apr-1", "ttl_seconds": 3601 }),
+        "k-br-ttl",
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{out}");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{out}");
+    assert_eq!(out["error"], "approval_ttl_exceeded");
 }
 
 #[tokio::test]
@@ -1911,43 +2016,78 @@ async fn agent_cannot_mint_or_widen_an_approval() {
         .unwrap()
         .get(0);
     assert_eq!(
-        count, 8,
+        count, 11,
         "the human mint did not write exactly one approval"
     );
 }
 
-/// The agent half of the approval rule, with the row count: an agent cannot mint or widen,
-/// and nothing is written either way.
+/// The agent half of the approval rule, with the row count: an agent cannot mint, widen or
+/// revoke, and nothing is written either way. The PATCH is well formed and names a real
+/// approval, so it is the route's refusal that is measured, not a parse error.
 #[tokio::test]
 async fn an_agent_writes_no_approval_row() {
     let url = fresh_db().await;
     let (app, _) = app(&url).await;
     let fx = seed(&url).await;
-    for (method, path) in [
-        ("POST", "/v1/approvals"),
-        ("PATCH", "/v1/approvals/apr-1"),
-        ("POST", "/v1/tokens"),
-        ("POST", "/v1/sandboxes"),
+    let widen = json!({
+        "max_ttl_seconds": 999,
+        "max_concurrent": 999,
+        "max_lifetime": 999,
+        "expires_at": NOT_EXPIRED,
+    });
+    for (method, path, body) in [
+        (
+            "POST",
+            "/v1/approvals",
+            json!({ "principal_id": "p-human" }),
+        ),
+        ("PATCH", "/v1/approvals/apr-1", widen.clone()),
+        ("DELETE", "/v1/approvals/apr-1", json!({})),
+        ("POST", "/v1/tokens", json!({ "principal_id": "p-human" })),
     ] {
-        let _ = send(
+        let (status, out) = send(
             &app,
-            request(
-                method,
-                path,
-                Some(&fx.agent),
-                Some(json!({ "principal_id": "p-human" })),
-                Some("k"),
-            ),
+            request(method, path, Some(&fx.agent), Some(body), Some("k")),
         )
         .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {out}");
     }
+    // An agent's create is refused at the gate like anyone else's without a grant: approvals
+    // are not bound to a principal (concept §7.1), so the refusal is the gate's, not a 403.
+    let (status, out) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/sandboxes",
+            Some(&fx.agent),
+            Some(json!({ "image": "ubuntu-24.04-agent" })),
+            Some("k-agent"),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{out}");
+    assert_eq!(out["error"], "approval_required");
     let client = raw(&url).await;
     let count: i64 = client
         .query_one("select count(*) from approval", &[])
         .await
         .unwrap()
         .get(0);
-    assert_eq!(count, 7, "an agent wrote an approval row");
+    assert_eq!(count, 10, "an agent wrote an approval row");
+    // And the ceilings an agent tried to raise are untouched.
+    let row = client
+        .query_one(
+            "select max_ttl_seconds, max_concurrent, max_lifetime, revoked_at,
+                    widened_by from approval where id = 'apr-1'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, i64>(0), 3600);
+    assert_eq!(row.get::<_, i32>(1), 1000);
+    assert_eq!(row.get::<_, i32>(2), 100000);
+    assert!(row.get::<_, Option<i64>>(3).is_none());
+    assert!(row.get::<_, Option<String>>(4).is_none());
 }
 
 #[tokio::test]
@@ -2164,23 +2304,23 @@ async fn one_active_lease_per_sandbox() {
     let client = raw(&url).await;
     client
         .batch_execute(
-            "insert into sandbox (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at)
-             values ('sb-lease', 't1', 'img-1', 'ephemeral', 'ready', 'p-human', 1, 1)",
+            "insert into sandbox (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at, approval_id)
+             values ('sb-lease', 't1', 'img-1', 'ephemeral', 'ready', 'p-human', 1, 1, 'apr-1')",
         )
         .await
         .unwrap();
     let sandbox = "sb-lease".to_string();
     client
         .batch_execute(&format!(
-            "insert into lease (id, tenant_id, sandbox_id, fencing_token, expires_at, created_at)
-             values ('l1', 't1', '{sandbox}', 1, 2, 1)"
+            "insert into lease (id, tenant_id, sandbox_id, fencing_token, expires_at, created_at, resource_class)
+             values ('l1', 't1', '{sandbox}', 1, 2, 1, 'default')"
         ))
         .await
         .unwrap();
     let second = client
         .execute(
-            "insert into lease (id, tenant_id, sandbox_id, fencing_token, expires_at, created_at)
-             values ('l2', 't1', $1, 2, 3, 1)",
+            "insert into lease (id, tenant_id, sandbox_id, fencing_token, expires_at, created_at, resource_class)
+             values ('l2', 't1', $1, 2, 3, 1, 'default')",
             &[&sandbox],
         )
         .await;
@@ -2199,8 +2339,8 @@ async fn one_active_lease_per_sandbox() {
         .unwrap();
     client
         .execute(
-            "insert into lease (id, tenant_id, sandbox_id, fencing_token, expires_at, created_at)
-             values ('l3', 't1', $1, 3, 4, 1)",
+            "insert into lease (id, tenant_id, sandbox_id, fencing_token, expires_at, created_at, resource_class)
+             values ('l3', 't1', $1, 3, 4, 1, 'default')",
             &[&sandbox],
         )
         .await
@@ -2575,7 +2715,7 @@ async fn a_failed_fence_destroys_the_guest_and_leaves_a_retryable_row() {
             "POST",
             &format!("/v1/snapshots/{}/branches", id(&snap)),
             Some(&fx2.human),
-            Some(json!({})),
+            Some(json!({ "approval": "apr-1" })),
             Some("k-br"),
         ),
     )
@@ -3267,8 +3407,8 @@ async fn a_cross_tenant_child_row_is_refused_by_the_key() {
              values ('sn-x', 't2', '{sandbox}', 'n', 'committed', 'p-other', 1)"
         ),
         format!(
-            "insert into lease (id, tenant_id, sandbox_id, fencing_token, expires_at, created_at)
-             values ('l-x', 't2', '{sandbox}', 1, 2, 1)"
+            "insert into lease (id, tenant_id, sandbox_id, fencing_token, expires_at, created_at, resource_class)
+             values ('l-x', 't2', '{sandbox}', 1, 2, 1, 'default')"
         ),
         "insert into token (id, tenant_id, principal_id, hash, issued_by, created_at)
          values ('tk-x', 't2', 'p-human', 'aa', 'p-other', 1)"
@@ -3454,7 +3594,7 @@ async fn an_expired_lease_revokes_then_destroys() {
         .await
         .unwrap();
 
-    let report = castellan_api::http::sweep_leases(&db, fake.as_ref(), 2)
+    let report = castellan_api::http::sweep_leases(&db, fake.clone())
         .await
         .unwrap();
     assert_eq!(report.seen, 1);
@@ -3498,7 +3638,7 @@ async fn an_expired_lease_revokes_then_destroys() {
         )
         .await
         .unwrap();
-    let report = castellan_api::http::sweep_leases(&db2, fake2.as_ref(), 2)
+    let report = castellan_api::http::sweep_leases(&db2, fake2.clone())
         .await
         .unwrap();
     assert_eq!(report.failed, vec![sandbox2.clone()]);
@@ -3535,15 +3675,16 @@ async fn restart_mid_create_reconciles_without_leaking_a_guest() {
         sandbox_id: "sb-leak".into(),
         image: "ubuntu-24.04-agent".into(),
         kind: "ephemeral".into(),
+        resource_class: "default".into(),
     })
     .unwrap();
     let client = raw(&url).await;
     client
         .batch_execute(
-            "insert into sandbox (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at)
-             values ('sb-leak', 't1', 'img-1', 'ephemeral', 'creating', 'p-human', 1, 1);
-             insert into lease (id, tenant_id, sandbox_id, fencing_token, expires_at, created_at)
-             values ('ls-leak', 't1', 'sb-leak', 1, 9999999999999, 1);
+            "insert into sandbox (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at, approval_id)
+             values ('sb-leak', 't1', 'img-1', 'ephemeral', 'creating', 'p-human', 1, 1, 'apr-1');
+             insert into lease (id, tenant_id, sandbox_id, fencing_token, expires_at, created_at, resource_class)
+             values ('ls-leak', 't1', 'sb-leak', 1, 9999999999999, 1, 'default');
              insert into idempotency
                (tenant_id, principal_id, key, operation, fingerprint, resource_id, created_at)
              values ('t1', 'p-human', 'k-leak', 'POST /v1/sandboxes', 'f', 'sb-leak', 1)",
@@ -3568,7 +3709,7 @@ async fn restart_mid_create_reconciles_without_leaking_a_guest() {
         0
     );
 
-    let report = castellan_api::http::sweep_failed(&db, fake.as_ref())
+    let report = castellan_api::http::sweep_failed(&db, fake.clone())
         .await
         .unwrap();
     assert_eq!(report.destroyed, 1);
@@ -3594,17 +3735,18 @@ async fn serve_sweeps_expiries_and_failed_rows_before_it_answers() {
             sandbox_id: id.into(),
             image: "ubuntu-24.04-agent".into(),
             kind: "ephemeral".into(),
+            resource_class: "default".into(),
         })
         .unwrap();
     }
     let client = raw(&url).await;
     client
         .batch_execute(
-            "insert into sandbox (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at)
-             values ('sb-failed-guest', 't1', 'img-1', 'ephemeral', 'failed', 'p-human', 1, 1),
-                    ('sb-expired', 't1', 'img-1', 'ephemeral', 'ready', 'p-human', 2, 2);
-             insert into lease (id, tenant_id, sandbox_id, fencing_token, expires_at, created_at)
-             values ('ls-expired', 't1', 'sb-expired', 1, 1, 1)",
+            "insert into sandbox (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at, approval_id)
+             values ('sb-failed-guest', 't1', 'img-1', 'ephemeral', 'failed', 'p-human', 1, 1, 'apr-1'),
+                    ('sb-expired', 't1', 'img-1', 'ephemeral', 'ready', 'p-human', 2, 2, 'apr-1');
+             insert into lease (id, tenant_id, sandbox_id, fencing_token, expires_at, created_at, resource_class)
+             values ('ls-expired', 't1', 'sb-expired', 1, 1, 1, 'default')",
         )
         .await
         .unwrap();
@@ -3624,41 +3766,12 @@ async fn serve_sweeps_expiries_and_failed_rows_before_it_answers() {
     server.abort();
 }
 
-/// §9: publishing an image needs a recorded human approval for that image. The A2 publish
-/// route is later; this is its store-level refusal, proved now.
-#[tokio::test]
-async fn an_image_cannot_be_published_without_a_recorded_human_approval() {
-    let url = fresh_db().await;
-    let (_app, db) = app(&url).await;
-    let _ = seed(&url).await;
-    let now = castellan_api::now_ms();
-
-    assert!(
-        db.image_publication_approved("t1", "img-1", "apr-1", now)
-            .await
-            .unwrap(),
-        "a valid human approval was refused"
-    );
-    for (image, approval) in [
-        ("img-1", "apr-agent"),   // issued by an agent
-        ("img-1", "apr-expired"), // expired
-        ("img-3", "apr-1"),       // names a different image
-        ("img-1", "apr-nope"),    // no such approval
-        ("img-2", "apr-1"),       // another tenant's image
-    ] {
-        assert!(
-            !db.image_publication_approved("t1", image, approval, now)
-                .await
-                .unwrap(),
-            "publication was allowed by {approval} for {image}"
-        );
-    }
-    assert!(
-        db.image_publication_approved("t2", "img-2", "apr-t2", now)
-            .await
-            .unwrap()
-    );
-}
+// R6: the store-level `image_publication_approved` refusal is gone. It had no caller and
+// answered true for every unexpired human approval that named the image — exactly the create
+// approvals agents are handed — so it was not a publication gate and could not stand in for
+// A2's publish route. Publication approval (a route, a grant that names the publication, the
+// refusal of an agent principal) is A2's, and A4b does not claim that proof item
+// (ADR 0008 decision 15).
 
 /// Q1: the start route claims, calls the backend and undoes in a spawned task. A failed
 /// start leaves the row `stopped` and the guest stopped, and a second start reaches the
@@ -3857,7 +3970,7 @@ async fn a_guest_the_catalog_refuses_is_destroyed() {
             "POST",
             &format!("/v1/snapshots/{}/branches", id(&snap)),
             Some(&fx2.human),
-            Some(json!({})),
+            Some(json!({ "approval": "apr-1" })),
             Some("k-br"),
         ),
     )
@@ -3891,7 +4004,7 @@ async fn an_unfenced_branch_that_cannot_be_destroyed_is_reported() {
             "POST",
             &format!("/v1/snapshots/{}/branches", id(&snap)),
             Some(&fx.human),
-            Some(json!({})),
+            Some(json!({ "approval": "apr-1" })),
             Some("k-br"),
         ),
     )
@@ -3924,13 +4037,13 @@ async fn a_snapshot_and_a_branch_past_the_deadline_finish_and_replay() {
     let fx = seed(&url).await;
     let slow = router_with(
         db,
-        Arc::new(FakeAdapter::new().slow(Duration::from_millis(120))),
-        Duration::from_millis(40),
+        Arc::new(FakeAdapter::new().slow(Duration::from_millis(250))),
+        Duration::from_millis(100),
     );
 
     let (status, _) = create(&slow, &fx.human, "k-create").await;
     assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
     let client = raw(&url).await;
     let sandbox: String = client
         .query_one("select id from sandbox where status = 'ready'", &[])
@@ -3940,7 +4053,7 @@ async fn a_snapshot_and_a_branch_past_the_deadline_finish_and_replay() {
 
     let (status, _) = snapshot_of(&slow, &fx.human, &sandbox, "s", "k-snap").await;
     assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
-    tokio::time::sleep(Duration::from_millis(800)).await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
     let (status, snap) = snapshot_of(&slow, &fx.human, &sandbox, "s", "k-snap").await;
     assert_eq!(status, StatusCode::OK, "{snap}");
     let snapshot = id(&snap);
@@ -3952,14 +4065,14 @@ async fn a_snapshot_and_a_branch_past_the_deadline_finish_and_replay() {
                 "POST",
                 &format!("/v1/snapshots/{snapshot}/branches"),
                 Some(&fx.human),
-                Some(json!({})),
+                Some(json!({ "approval": "apr-1" })),
                 Some(key),
             ),
         )
     };
     let (status, _) = branch("k-br").await;
     assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
     let (status, again) = branch("k-br").await;
     assert_eq!(status, StatusCode::OK, "the branch replay failed: {again}");
     assert_eq!(
@@ -3979,8 +4092,8 @@ async fn health_waits_for_the_startup_reconcile() {
     let client = raw(&url).await;
     client
         .batch_execute(
-            "insert into sandbox (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at)
-             values ('sb-block', 't1', 'img-1', 'ephemeral', 'creating', 'p-human', 1, 1)",
+            "insert into sandbox (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at, approval_id)
+             values ('sb-block', 't1', 'img-1', 'ephemeral', 'creating', 'p-human', 1, 1, 'apr-1')",
         )
         .await
         .unwrap();
@@ -4091,4 +4204,1458 @@ async fn cross_tenant_lookups_are_tenant_scoped() {
     assert!(db.sandbox("t1", &sandbox).await.unwrap().is_some());
     assert!(db.snapshot("t1", &id(&snap)).await.unwrap().is_some());
     assert_eq!(db.leases("t1", 10, None).await.unwrap().len(), 1);
+}
+
+// ---------------------------------------------------------------------------------------
+// Fix round 1: the branch gate, the lease guard, the periodic pass, and the unguarded
+// branches review 1 named
+// ---------------------------------------------------------------------------------------
+
+/// R1: a branch is a create. No approval, no branch; the refusals are the create gate's own
+/// codes, and a usable grant is recorded on the branch's row and on a lease of its own.
+#[tokio::test]
+async fn a_branch_consumes_an_approval_and_takes_a_lease() {
+    let url = fresh_db().await;
+    let (app, _) = app(&url).await;
+    let fx = seed(&url).await;
+    let (_, created) = create(&app, &fx.human, "k-1").await;
+    let (_, snap) = snapshot_of(&app, &fx.human, &id(&created), "s", "k-snap").await;
+    let snapshot = id(&snap);
+    let client = raw(&url).await;
+
+    // No approval: refused before anything is stored, and the key is not spent.
+    let (status, out) = branch_of(&app, &fx.human, &snapshot, json!({}), "k-br-none").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{out}");
+    assert_eq!(out["error"], "approval_required");
+    assert_eq!(count(&client, "select count(*) from branch").await, 0);
+    assert_eq!(
+        count(
+            &client,
+            "select count(*) from idempotency where key = 'k-br-none'"
+        )
+        .await,
+        0
+    );
+
+    // The create gate's refusals, one case each: a branch cannot spend a grant that does not
+    // name its image, its class, its tenant or a human issuer.
+    for (key, body, code) in [
+        (
+            "k-br-image",
+            json!({ "approval": "apr-debian" }),
+            "approval_wrong_image",
+        ),
+        (
+            "k-br-class",
+            json!({ "approval": "apr-1", "resource_class": "gpu" }),
+            "approval_wrong_resource_class",
+        ),
+        (
+            "k-br-exp",
+            json!({ "approval": "apr-expired" }),
+            "approval_expired",
+        ),
+        (
+            "k-br-agent",
+            json!({ "approval": "apr-agent" }),
+            "approval_not_human",
+        ),
+        (
+            "k-br-nope",
+            json!({ "approval": "apr-nope" }),
+            "approval_invalid",
+        ),
+    ] {
+        let (status, out) = branch_of(&app, &fx.human, &snapshot, body, key).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{key}: {out}");
+        assert_eq!(out["error"], code, "{key}");
+    }
+    assert_eq!(count(&client, "select count(*) from branch").await, 0);
+    assert_eq!(
+        count(&client, "select count(*) from sandbox").await,
+        1,
+        "a refused branch stored a sandbox"
+    );
+
+    // A usable approval: the branch records the approval it consumed and gets its own lease,
+    // with the TTL the branch asked for.
+    let (status, made) = branch_of(
+        &app,
+        &fx.human,
+        &snapshot,
+        json!({ "approval": "apr-1", "ttl_seconds": 90 }),
+        "k-br",
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let branch = id(&made);
+    let row = client
+        .query_one("select approval_id from sandbox where id = $1", &[&branch])
+        .await
+        .unwrap();
+    assert_eq!(
+        row.get::<_, String>(0),
+        "apr-1",
+        "the branch stored no approval"
+    );
+    let created_at = lease_field(&client, &branch, "created_at").await.unwrap();
+    let expires_at = lease_field(&client, &branch, "expires_at").await.unwrap();
+    assert_eq!(
+        expires_at - created_at,
+        90_000,
+        "the branch lease has no TTL"
+    );
+    assert_eq!(count(&client, "select count(*) from branch").await, 1);
+}
+
+/// R1: a branch counts against the approval's concurrent and lifetime counts — and loses the
+/// concurrent race exactly as a create does, so a 1/1 grant funds one branch and never two.
+#[tokio::test]
+async fn a_branch_counts_against_both_approval_counts_and_races() {
+    let url = fresh_db().await;
+    let (app, _) = app(&url).await;
+    let fx = seed(&url).await;
+    let (_, created) = create(&app, &fx.human, "k-1").await;
+    let (_, snap) = snapshot_of(&app, &fx.human, &id(&created), "s", "k-snap").await;
+    let snapshot = id(&snap);
+    let body = json!({ "approval": "apr-one" });
+
+    let spawn = |key: &'static str| {
+        let (app, token, body, snapshot) = (
+            app.clone(),
+            fx.human.clone(),
+            body.clone(),
+            snapshot.clone(),
+        );
+        tokio::spawn(async move { branch_of(&app, &token, &snapshot, body, key).await })
+    };
+    let (a, b) = (spawn("k-race-a"), spawn("k-race-b"));
+    let (ra, rb) = tokio::join!(a, b);
+    let (sa, _) = ra.unwrap();
+    let (sb, body_b) = rb.unwrap();
+    let mut statuses = [sa, sb];
+    statuses.sort_by_key(|s| s.as_u16());
+    assert_eq!(
+        statuses,
+        [StatusCode::CREATED, StatusCode::CONFLICT],
+        "the branch race did not consume exactly one approval (b: {body_b})"
+    );
+
+    let client = raw(&url).await;
+    assert_eq!(
+        count(
+            &client,
+            "select count(*) from sandbox where approval_id = 'apr-one'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(
+            &client,
+            "select count(*) from lease where released_at is null"
+        )
+        .await,
+        2,
+        "each live sandbox owns exactly one lease"
+    );
+
+    // And the lifetime count alone: a destroy frees the concurrent unit, never the lifetime
+    // one, so a second branch off the same 1/1 grant is refused.
+    let winner: String = client
+        .query_one("select id from sandbox where approval_id = 'apr-one'", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let (status, _) = send(
+        &app,
+        request(
+            "DELETE",
+            &format!("/v1/sandboxes/{winner}"),
+            Some(&fx.human),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, out) = branch_of(&app, &fx.human, &snapshot, body, "k-br-3").await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "a spent lifetime unit admitted another branch: {out}"
+    );
+    assert_eq!(out["error"], "approval_exhausted");
+}
+
+/// R2: an expired lease withdraws access at once, without a sweep and without a restart.
+/// Every guest-facing route refuses; nothing reaches the backend; a refused capture leaves
+/// neither a pending row nor a spent key.
+#[tokio::test]
+async fn an_expired_lease_withdraws_access_without_a_sweep() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, _) = app_with(&url, fake.clone()).await;
+    let fx = seed(&url).await;
+    let (_, created) = create(&app, &fx.human, "k-1").await;
+    let sandbox = id(&created);
+    let client = raw(&url).await;
+    client
+        .execute(
+            "update lease set expires_at = 1 where sandbox_id = $1",
+            &[&sandbox],
+        )
+        .await
+        .unwrap();
+    let before = fake.calls().len();
+
+    let (status, out) = exec_ok(&app, &fx.human, &sandbox).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{out}");
+    assert_eq!(out["error"], "lease_expired");
+    let (status, out) = send(
+        &app,
+        request(
+            "PUT",
+            &format!("/v1/sandboxes/{sandbox}/files?path=/w/a"),
+            Some(&fx.human),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{out}");
+    assert_eq!(out["error"], "lease_expired");
+    let (status, out) = send(
+        &app,
+        request(
+            "GET",
+            &format!("/v1/sandboxes/{sandbox}/files?path=/w/a"),
+            Some(&fx.human),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{out}");
+    let (status, out) = start_sandbox(&app, &fx.human, &sandbox).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{out}");
+    let (status, out) = snapshot_of(&app, &fx.human, &sandbox, "s", "k-snap").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{out}");
+    assert_eq!(out["error"], "lease_expired");
+
+    assert_eq!(
+        fake.calls().len(),
+        before,
+        "a refused route still called the backend"
+    );
+    assert_eq!(count(&client, "select count(*) from snapshot").await, 0);
+    assert_eq!(
+        count(
+            &client,
+            "select count(*) from idempotency where key = 'k-snap'"
+        )
+        .await,
+        0,
+        "a refused capture spent its key"
+    );
+    // The guard withdraws access; it does not rewrite the lifecycle.
+    assert_eq!(stored_status(&client, &sandbox).await, "ready");
+}
+
+/// R2: a revocation withdraws access at once, not at the next sweep. A failed destroy leaves
+/// the lease revoked and unreleased, which `/v1/leases` shows — one writer, one reader.
+#[tokio::test]
+async fn a_revoked_lease_withdraws_access_and_is_visible() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new().failing(&["destroy"]));
+    let (app, db) = app_with(&url, fake.clone()).await;
+    let fx = seed(&url).await;
+    let (_, created) = create(&app, &fx.human, "k-1").await;
+    let sandbox = id(&created);
+    let client = raw(&url).await;
+    client
+        .execute(
+            "update lease set expires_at = 1 where sandbox_id = $1",
+            &[&sandbox],
+        )
+        .await
+        .unwrap();
+    let report = castellan_api::http::sweep_leases(&db, fake.clone())
+        .await
+        .unwrap();
+    assert_eq!(report.failed, vec![sandbox.clone()]);
+    assert!(fake.exists(&sandbox), "the injected failure destroyed it");
+
+    // The sweep revoked the lease and could not destroy the guest: the route refuses anyway.
+    let (status, out) = exec_ok(&app, &fx.human, &sandbox).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{out}");
+    assert_eq!(out["error"], "lease_expired");
+
+    let (status, list) = send(
+        &app,
+        request("GET", "/v1/leases", Some(&fx.human), None, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let lease = &list.as_array().unwrap()[0];
+    assert!(
+        lease["revoked_at"].as_i64().is_some(),
+        "revoked_at is invisible through the API: {lease}"
+    );
+    assert!(
+        lease["released_at"].is_null(),
+        "a failed destroy looked released: {lease}"
+    );
+}
+
+/// R2: expiry is not a restart event. `serve` re-runs both sweeps on its period, so a lease
+/// that runs out while the process is up is revoked and its guest destroyed with no restart.
+/// The clock is injected, so the check moves time instead of waiting for it.
+#[tokio::test]
+async fn a_lease_that_expires_while_serving_is_revoked_and_destroyed() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let start = 1_800_000_000_000i64;
+    let clock = Arc::new(AtomicI64::new(start));
+    let db = Db::open_with_clock(&url, {
+        let clock = clock.clone();
+        Arc::new(move || Ok(clock.load(Ordering::SeqCst)))
+    })
+    .await
+    .unwrap();
+    let app = router(db.clone(), fake.clone());
+    let fx = seed(&url).await;
+
+    let (status, created) = create(&app, &fx.human, "k-1").await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let sandbox = id(&created);
+    assert!(fake.exists(&sandbox));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = tokio::spawn(castellan_api::http::serve_with(
+        listener,
+        db.clone(),
+        fake.clone(),
+        Duration::from_millis(50),
+    ));
+    // Let the server start and run a few ticks with the lease still live.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(fake.exists(&sandbox), "the live guest was swept early");
+
+    // 61 s later the 60 s lease is past its expiry: the next tick revokes and destroys.
+    clock.store(start + 61_000, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fake.exists(&sandbox) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the periodic pass never destroyed the expired guest");
+
+    let client = raw(&url).await;
+    assert_eq!(stored_status(&client, &sandbox).await, "destroyed");
+    let row = client
+        .query_one(
+            "select released_at, revoked_at from lease where sandbox_id = $1",
+            &[&sandbox],
+        )
+        .await
+        .unwrap();
+    assert!(row.get::<_, Option<i64>>(1).is_some(), "not revoked");
+    assert!(row.get::<_, Option<i64>>(0).is_some(), "not released");
+    server.abort();
+}
+
+/// R3: the claim, the start and the undo run in the spawned task, so a start that outlives
+/// the request deadline still leaves the row `stopped`. Awaiting the start in the request
+/// future would drop the undo with the future and leave `running` over a stopped guest.
+#[tokio::test]
+async fn a_start_past_the_deadline_still_undoes_its_claim() {
+    let url = fresh_db().await;
+    let fake = Arc::new(
+        FakeAdapter::new()
+            .failing(&["start"])
+            .slow(Duration::from_millis(250)),
+    );
+    let db = Db::open(&url).await.unwrap();
+    let fx = seed(&url).await;
+    let app = router_with(db, fake.clone(), Duration::from_millis(100));
+
+    let (status, _) = create(&app, &fx.human, "k-1").await;
+    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let client = raw(&url).await;
+    let sandbox: String = client
+        .query_one("select id from sandbox where status = 'ready'", &[])
+        .await
+        .unwrap()
+        .get(0);
+
+    let (status, _) = snapshot_of(&app, &fx.human, &sandbox, "s", "k-snap").await;
+    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(stored_status(&client, &sandbox).await, "stopped");
+
+    let (status, _) = start_sandbox(&app, &fx.human, &sandbox).await;
+    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(
+        stored_status(&client, &sandbox).await,
+        "stopped",
+        "the claim outlived the request future"
+    );
+    assert!(!fake.is_running(&sandbox));
+}
+
+/// R4(a): the lifetime count and the concurrent count are two guards, not one. A grant with
+/// room for many concurrent sandboxes but one lifetime unit funds exactly one; a grant with
+/// one concurrent unit and many lifetime units admits one live sandbox at a time.
+#[tokio::test]
+async fn an_approval_counts_lifetime_and_concurrent_separately() {
+    let url = fresh_db().await;
+    let (app, _) = app(&url).await;
+    let fx = seed(&url).await;
+
+    // Lifetime alone: destroy frees the concurrent unit, never the lifetime one.
+    let (status, one) =
+        create_with(&app, &fx.human, "k-l1", Some("apr-life"), None, "default").await;
+    assert_eq!(status, StatusCode::CREATED, "{one}");
+    let first = id(&one);
+    let (status, _) = send(
+        &app,
+        request(
+            "DELETE",
+            &format!("/v1/sandboxes/{first}"),
+            Some(&fx.human),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, out) =
+        create_with(&app, &fx.human, "k-l2", Some("apr-life"), None, "default").await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "a spent lifetime unit admitted another create: {out}"
+    );
+
+    // Concurrent alone: the second live create is refused; the destroy admits the next one.
+    let (status, c1) =
+        create_with(&app, &fx.human, "k-c1", Some("apr-conc"), None, "default").await;
+    assert_eq!(status, StatusCode::CREATED, "{c1}");
+    let (status, out) =
+        create_with(&app, &fx.human, "k-c2", Some("apr-conc"), None, "default").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{out}");
+    assert_eq!(out["error"], "approval_exhausted");
+    let (status, _) = send(
+        &app,
+        request(
+            "DELETE",
+            &format!("/v1/sandboxes/{}", id(&c1)),
+            Some(&fx.human),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, out) =
+        create_with(&app, &fx.human, "k-c3", Some("apr-conc"), None, "default").await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "a freed concurrent unit did not admit the next create: {out}"
+    );
+
+    // A failed create spends a lifetime unit and frees its concurrent one (1 concurrent,
+    // 2 lifetime: one failure plus one success, and a third is refused).
+    let (failing, _) = app_with(&url, Arc::new(FakeAdapter::new().failing(&["create"]))).await;
+    let (status, out) = create_with(
+        &failing,
+        &fx.human,
+        "k-m1",
+        Some("apr-mix"),
+        None,
+        "default",
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{out}");
+    let (status, out) =
+        create_with(&app, &fx.human, "k-m2", Some("apr-mix"), None, "default").await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "a failed create kept its concurrent unit: {out}"
+    );
+    let third = id(&out);
+    let (status, _) = send(
+        &app,
+        request(
+            "DELETE",
+            &format!("/v1/sandboxes/{third}"),
+            Some(&fx.human),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, out) =
+        create_with(&app, &fx.human, "k-m3", Some("apr-mix"), None, "default").await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "a failed attempt did not spend a lifetime unit: {out}"
+    );
+}
+
+/// R4(b): the approval's tenant is a predicate and the sandbox's approval is a composite key.
+/// Another tenant's approval is not "wrong image", it is invisible; and a row naming it
+/// cannot be stored even by a writer that skipped the gate. `approval_id` is not null, so an
+/// ungated sandbox cannot exist at all.
+#[tokio::test]
+async fn a_cross_tenant_approval_is_invisible_and_ungated_rows_cannot_be_stored() {
+    let url = fresh_db().await;
+    let (app, _) = app(&url).await;
+    let fx = seed(&url).await;
+
+    let (status, out) = create_with(&app, &fx.human, "k-x", Some("apr-t2"), None, "default").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{out}");
+    assert_eq!(
+        out["error"], "approval_invalid",
+        "the gate read another tenant's approval row"
+    );
+
+    let client = raw(&url).await;
+    let err = client
+        .execute(
+            "insert into sandbox
+               (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at, approval_id)
+             values ('sb-x', 't1', 'img-1', 'ephemeral', 'ready', 'p-human', 1, 1, 'apr-t2')",
+            &[],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.code(),
+        Some(&tokio_postgres::error::SqlState::FOREIGN_KEY_VIOLATION),
+        "a sandbox named another tenant's approval"
+    );
+
+    let err = client
+        .execute(
+            "insert into sandbox
+               (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at)
+             values ('sb-y', 't1', 'img-1', 'ephemeral', 'ready', 'p-human', 1, 1)",
+            &[],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.code(),
+        Some(&tokio_postgres::error::SqlState::NOT_NULL_VIOLATION),
+        "an ungated sandbox row was accepted"
+    );
+    assert_eq!(count(&client, "select count(*) from sandbox").await, 0);
+}
+
+/// R4(c): a widen is tenant-scoped and never narrows, and it records who raised the ceiling.
+#[tokio::test]
+async fn a_widen_is_tenant_scoped_never_narrows_and_records_who() {
+    let url = fresh_db().await;
+    let (app, _) = app(&url).await;
+    let fx = seed(&url).await;
+    let client = raw(&url).await;
+
+    // Another tenant's human names this tenant's approval: 404, and the row is untouched.
+    let (status, out) = send(
+        &app,
+        request(
+            "PATCH",
+            "/v1/approvals/apr-1",
+            Some(&fx.other),
+            Some(json!({
+                "max_ttl_seconds": 9999,
+                "max_concurrent": 9999,
+                "max_lifetime": 999999,
+                "expires_at": NOT_EXPIRED + 1
+            })),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{out}");
+    let row = client
+        .query_one(
+            "select max_ttl_seconds, max_lifetime from approval where id = 'apr-1'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, i64>(0), 3600, "another tenant widened the row");
+    assert_eq!(row.get::<_, i32>(1), 100000);
+    let widened_by: Option<String> = client
+        .query_one("select widened_by from approval where id = 'apr-1'", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(
+        widened_by.is_none(),
+        "another tenant's widen was recorded: {widened_by:?}"
+    );
+
+    // Lower values are accepted and change nothing: a PATCH grants more, never less.
+    let (status, body) = send(
+        &app,
+        request(
+            "PATCH",
+            "/v1/approvals/apr-1",
+            Some(&fx.human),
+            Some(json!({
+                "max_ttl_seconds": 1,
+                "max_concurrent": 1,
+                "max_lifetime": 1,
+                "expires_at": 2
+            })),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["max_ttl_seconds"], 3600);
+    assert_eq!(body["max_concurrent"], 1000);
+    assert_eq!(body["max_lifetime"], 100000);
+    assert_eq!(body["expires_at"], NOT_EXPIRED);
+
+    // Higher values land, with the human who raised them on the row.
+    let (status, body) = send(
+        &app,
+        request(
+            "PATCH",
+            "/v1/approvals/apr-1",
+            Some(&fx.human2),
+            Some(json!({
+                "max_ttl_seconds": 7200,
+                "max_concurrent": 1000,
+                "max_lifetime": 100000,
+                "expires_at": NOT_EXPIRED
+            })),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["max_ttl_seconds"], 7200);
+    assert_eq!(
+        body["widened_by"], "p-human2",
+        "the widen recorded no name: {body}"
+    );
+    assert!(body["widened_at"].as_i64().unwrap() > 0);
+    assert_eq!(body["issued_by"], "p-human");
+}
+
+/// R4(d): the gate locks the approval row before it counts, so two reserves on two
+/// connections cannot both read "nothing consumed". Both are held behind a third
+/// transaction's row lock and released together: with `for update` one wins and the other
+/// counts the winner's row; without it both count zero and a 1/1 grant is spent twice.
+#[tokio::test]
+async fn two_reservations_cannot_double_spend_an_approval() {
+    let url = fresh_db().await;
+    let _ = app(&url).await;
+    let _ = seed(&url).await;
+    let (a, b) = (Db::open(&url).await.unwrap(), Db::open(&url).await.unwrap());
+    let client = raw(&url).await;
+    client.batch_execute("begin").await.unwrap();
+    client
+        .query(
+            "select 1 from approval where id = 'apr-one' for update",
+            &[],
+        )
+        .await
+        .unwrap();
+
+    let reserve = |db: Db, key: &'static str, id: &'static str| {
+        tokio::spawn(async move {
+            db.reserve_sandbox(
+                "t1",
+                "p-human",
+                key,
+                "POST /v1/sandboxes",
+                "f",
+                id,
+                "img-1",
+                "ephemeral",
+                Some("apr-one"),
+                "default",
+                Some(10),
+            )
+            .await
+        })
+    };
+    let (one, two) = (reserve(a, "k-a", "sb-a"), reserve(b, "k-b", "sb-b"));
+    wait_for_blocked_count(&client, 2).await;
+    client.batch_execute("commit").await.unwrap();
+    let (r1, r2) = (one.await.unwrap(), two.await.unwrap());
+    let created = [&r1, &r2]
+        .iter()
+        .filter(|r| matches!(r, Ok(Reserve::New)))
+        .count();
+    assert_eq!(created, 1, "a 1/1 approval was spent twice: {r1:?} {r2:?}");
+    assert_eq!(
+        count(
+            &client,
+            "select count(*) from sandbox where approval_id = 'apr-one'"
+        )
+        .await,
+        1
+    );
+}
+
+/// R4(e): `invalid_ttl` and the mint/widen limits are codes with checks, not dead branches.
+#[tokio::test]
+async fn invalid_ttls_and_approval_limits_are_named() {
+    let url = fresh_db().await;
+    let (app, _) = app(&url).await;
+    let fx = seed(&url).await;
+
+    for (key, ttl) in [("k-t0", 0i64), ("k-tneg", -5)] {
+        let (status, out) =
+            create_with(&app, &fx.human, key, Some("apr-1"), Some(ttl), "default").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{key}: {out}");
+        assert_eq!(out["error"], "invalid_ttl", "{key}");
+    }
+
+    for (body, code) in [
+        (
+            json!({ "image": "ubuntu-24.04-agent", "max_ttl_seconds": 0,
+                    "max_concurrent": 1, "max_lifetime": 1, "expires_at": NOT_EXPIRED }),
+            "invalid_approval_limits",
+        ),
+        (
+            json!({ "image": "ubuntu-24.04-agent", "max_ttl_seconds": 60,
+                    "max_concurrent": 0, "max_lifetime": 1, "expires_at": NOT_EXPIRED }),
+            "invalid_approval_limits",
+        ),
+        (
+            json!({ "image": "ubuntu-24.04-agent", "max_ttl_seconds": 60,
+                    "max_concurrent": 1, "max_lifetime": 0, "expires_at": NOT_EXPIRED }),
+            "invalid_approval_limits",
+        ),
+        (
+            json!({ "image": "ubuntu-24.04-agent",
+                    "max_ttl_seconds": castellan_api::APPROVAL_MAX_TTL_SECONDS + 1,
+                    "max_concurrent": 1, "max_lifetime": 1, "expires_at": NOT_EXPIRED }),
+            "approval_ttl_too_large",
+        ),
+        (
+            json!({ "image": "ubuntu-24.04-agent", "max_ttl_seconds": 60,
+                    "max_concurrent": 1, "max_lifetime": 1, "expires_at": 1 }),
+            "expiry_in_the_past",
+        ),
+    ] {
+        let (status, out) = send(
+            &app,
+            request("POST", "/v1/approvals", Some(&fx.human), Some(body), None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{out}");
+        assert_eq!(out["error"], code, "{out}");
+    }
+
+    let (status, out) = send(
+        &app,
+        request(
+            "PATCH",
+            "/v1/approvals/apr-1",
+            Some(&fx.human),
+            Some(json!({
+                "max_ttl_seconds": 0,
+                "max_concurrent": 1,
+                "max_lifetime": 1,
+                "expires_at": NOT_EXPIRED
+            })),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{out}");
+    assert_eq!(out["error"], "invalid_approval_limits");
+}
+
+/// R4(g): the failed-row sweep reports a destroy it could not perform and leaves the row
+/// `failed`; a `failed` row with no guest left is closed and its keys are freed.
+#[tokio::test]
+async fn the_failed_row_sweep_retries_a_failure_and_closes_a_clean_row() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new().failing(&["destroy"]));
+    let (_app, db) = app_with(&url, fake.clone()).await;
+    let _ = seed(&url).await;
+    fake.create(&castellan_api::adapter::CreateSpec {
+        tenant: "t1".into(),
+        sandbox_id: "sb-f1".into(),
+        image: "ubuntu-24.04-agent".into(),
+        kind: "ephemeral".into(),
+        resource_class: "default".into(),
+    })
+    .unwrap();
+    let client = raw(&url).await;
+    client
+        .batch_execute(
+            "insert into sandbox
+               (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at, approval_id)
+             values ('sb-f1', 't1', 'img-1', 'ephemeral', 'failed', 'p-human', 1, 1, 'apr-1');
+             insert into idempotency
+               (tenant_id, principal_id, key, operation, fingerprint, resource_id, created_at)
+             values ('t1', 'p-human', 'k-f1', 'POST /v1/sandboxes', 'f', 'sb-f1', 1)",
+        )
+        .await
+        .unwrap();
+
+    let report = castellan_api::http::sweep_failed(&db, fake.clone())
+        .await
+        .unwrap();
+    assert_eq!(report.failed, vec!["sb-f1".to_string()]);
+    assert_eq!(stored_status(&client, "sb-f1").await, "failed");
+    assert!(fake.exists("sb-f1"));
+    assert_eq!(
+        count(
+            &client,
+            "select count(*) from idempotency where key = 'k-f1'"
+        )
+        .await,
+        1,
+        "a row that was not closed lost its key"
+    );
+
+    // No guest to kill: `NotFound` is success, the row closes and the key goes with it.
+    let url2 = fresh_db().await;
+    let fake2 = Arc::new(FakeAdapter::new());
+    let (_app2, db2) = app_with(&url2, fake2.clone()).await;
+    let _ = seed(&url2).await;
+    let client2 = raw(&url2).await;
+    client2
+        .batch_execute(
+            "insert into sandbox
+               (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at, approval_id)
+             values ('sb-f2', 't1', 'img-1', 'ephemeral', 'failed', 'p-human', 1, 1, 'apr-1');
+             insert into idempotency
+               (tenant_id, principal_id, key, operation, fingerprint, resource_id, created_at)
+             values ('t1', 'p-human', 'k-f2', 'POST /v1/sandboxes', 'f', 'sb-f2', 1)",
+        )
+        .await
+        .unwrap();
+    let report = castellan_api::http::sweep_failed(&db2, fake2.clone())
+        .await
+        .unwrap();
+    assert_eq!(report.destroyed, 1);
+    assert_eq!(stored_status(&client2, "sb-f2").await, "destroyed");
+    assert_eq!(
+        count(
+            &client2,
+            "select count(*) from idempotency where key = 'k-f2'"
+        )
+        .await,
+        0,
+        "a closed row kept the key that named it"
+    );
+}
+
+/// R4(h): both lease-release paths. A failed create releases its lease (the row is `failed`),
+/// and a manual destroy ends the active lease.
+#[tokio::test]
+async fn a_failed_create_and_a_destroy_release_the_lease() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new().failing(&["create"]));
+    let (failing, _) = app_with(&url, fake.clone()).await;
+    let fx = seed(&url).await;
+    let client = raw(&url).await;
+
+    let (status, out) = create(&failing, &fx.human, "k-fail").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{out}");
+    let released: Option<i64> = client
+        .query_one(
+            "select released_at from lease
+             where sandbox_id = (select id from sandbox where status = 'failed')",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(
+        released.is_some(),
+        "a failed create kept an active lease on a sandbox that never booted"
+    );
+
+    // A working backend on the same catalog: the fake that failed `create` would fail this
+    // one too, and the check is about the lease, not the adapter.
+    let (working, _) = app(&url).await;
+    let (status, made) = create_with(
+        &working,
+        &fx.human,
+        "k-ok",
+        Some("apr-1"),
+        Some(60),
+        "default",
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let destroyed = id(&made);
+    assert!(
+        lease_field(&client, &destroyed, "expires_at")
+            .await
+            .is_some(),
+        "the create wrote no lease"
+    );
+    let (status, _) = send(
+        &working,
+        request(
+            "DELETE",
+            &format!("/v1/sandboxes/{destroyed}"),
+            Some(&fx.human),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        lease_field(&client, &destroyed, "expires_at").await,
+        None,
+        "a destroyed sandbox kept an active lease"
+    );
+}
+
+/// R4(k): the reconcile runs before the listener accepts. `/health` cannot tell "before
+/// accept" from "beside accept" — it needs the same catalog mutex the blocked reconcile
+/// holds — so this probes a route that touches no catalog at all.
+#[tokio::test]
+async fn the_listener_accepts_nothing_until_the_reconcile_finishes() {
+    let url = fresh_db().await;
+    let _ = app(&url).await;
+    let _ = seed(&url).await;
+    let client = raw(&url).await;
+    client
+        .batch_execute(
+            "insert into sandbox
+               (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at, approval_id)
+             values ('sb-block', 't1', 'img-1', 'ephemeral', 'creating', 'p-human', 1, 1, 'apr-1')",
+        )
+        .await
+        .unwrap();
+    client.batch_execute("begin").await.unwrap();
+    client
+        .query(
+            "select 1 from sandbox where id = 'sb-block' for update",
+            &[],
+        )
+        .await
+        .unwrap();
+
+    let db = Db::open(&url).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(castellan_api::http::serve_with(
+        listener,
+        db,
+        Arc::new(FakeAdapter::new()),
+        Duration::from_secs(5),
+    ));
+    wait_for_claim_blocked(&client).await;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream
+        .write_all(b"GET /v1/nope HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut buf = [0u8; 64];
+    let early = tokio::time::timeout(Duration::from_millis(300), stream.read(&mut buf)).await;
+    assert!(
+        early.is_err(),
+        "the unknown route was answered while the reconcile was still blocked"
+    );
+
+    client.batch_execute("commit").await.unwrap();
+    let mut rest = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut rest))
+        .await
+        .expect("the unknown route never answered after the reconcile")
+        .unwrap();
+    let text = String::from_utf8_lossy(&rest);
+    assert!(text.contains("404"), "{text}");
+    assert!(text.contains("unknown_route"), "{text}");
+    server.abort();
+}
+
+/// R4(l): a refused gate rolls its key back with its row, so a corrected retry is a new
+/// attempt instead of a replay of nothing.
+#[tokio::test]
+async fn a_refused_gate_spends_no_key() {
+    let url = fresh_db().await;
+    let (app, _) = app(&url).await;
+    let fx = seed(&url).await;
+    let client = raw(&url).await;
+
+    let (status, out) = create_with(
+        &app,
+        &fx.human,
+        "k-roll",
+        Some("apr-1"),
+        Some(7200),
+        "default",
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{out}");
+    assert_eq!(out["error"], "approval_ttl_exceeded");
+    assert_eq!(count(&client, "select count(*) from sandbox").await, 0);
+    assert_eq!(
+        count(
+            &client,
+            "select count(*) from idempotency where key = 'k-roll'"
+        )
+        .await,
+        0,
+        "a refused gate spent its key"
+    );
+}
+
+/// R7: an approval can be withdrawn. A revoked grant is refused at use, and the record says
+/// it was withdrawn; a widen cannot revive it.
+#[tokio::test]
+async fn a_revoked_approval_is_refused_at_use() {
+    let url = fresh_db().await;
+    let (app, _) = app(&url).await;
+    let fx = seed(&url).await;
+    let client = raw(&url).await;
+
+    let (status, out) = send(
+        &app,
+        request("DELETE", "/v1/approvals/apr-1", Some(&fx.human), None, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    assert_eq!(out["revoked"], true);
+
+    let (status, out) =
+        create_with(&app, &fx.human, "k-rev", Some("apr-1"), Some(30), "default").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{out}");
+    assert_eq!(out["error"], "approval_revoked");
+    assert_eq!(count(&client, "select count(*) from sandbox").await, 0);
+
+    // Idempotent, and a widen does not clear the withdrawal.
+    let (status, out) = send(
+        &app,
+        request("DELETE", "/v1/approvals/apr-1", Some(&fx.human), None, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    let (status, _) = send(
+        &app,
+        request(
+            "PATCH",
+            "/v1/approvals/apr-1",
+            Some(&fx.human),
+            Some(json!({
+                "max_ttl_seconds": 3600,
+                "max_concurrent": 1000,
+                "max_lifetime": 100000,
+                "expires_at": NOT_EXPIRED
+            })),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, out) = create_with(
+        &app,
+        &fx.human,
+        "k-rev2",
+        Some("apr-1"),
+        Some(30),
+        "default",
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{out}");
+    assert_eq!(out["error"], "approval_revoked");
+
+    // Cross-tenant is a 404: another tenant's human cannot withdraw this grant.
+    let (status, _) = send(
+        &app,
+        request("DELETE", "/v1/approvals/apr-1", Some(&fx.other), None, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// R8: a clock that cannot be read refuses. The gate takes no lease, the guest routes take no
+/// action, and the sweep does not treat every lease as live.
+#[tokio::test]
+async fn a_dead_clock_refuses_instead_of_never_expiring() {
+    let url = fresh_db().await;
+    let _ = app(&url).await;
+    let fx = seed(&url).await;
+    let dead = Db::open_with_clock(
+        &url,
+        Arc::new(|| Err(Error::Db("system clock is before the unix epoch".into()))),
+    )
+    .await
+    .unwrap();
+    let fake = Arc::new(FakeAdapter::new());
+    let dead_app = router(dead.clone(), fake.clone());
+    let client = raw(&url).await;
+
+    let (status, out) = create_with(
+        &dead_app,
+        &fx.human,
+        "k-clock",
+        Some("apr-1"),
+        Some(30),
+        "default",
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{out}");
+    assert_eq!(count(&client, "select count(*) from sandbox").await, 0);
+    assert_eq!(count(&client, "select count(*) from lease").await, 0);
+
+    // The sweep refuses rather than reading time 0.
+    assert!(
+        castellan_api::http::sweep_leases(&dead, fake.clone())
+            .await
+            .is_err(),
+        "the sweep ran on a dead clock"
+    );
+
+    // And a live sandbox is not usable through a dead clock: the guard fails closed too.
+    let (live, _) = app(&url).await;
+    let (status, made) = create_with(
+        &live,
+        &fx.human,
+        "k-live",
+        Some("apr-1"),
+        Some(600),
+        "default",
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let sandbox = id(&made);
+    let (status, out) = exec_ok(&dead_app, &fx.human, &sandbox).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{out}");
+    assert!(!fake.calls().iter().any(|c| c.starts_with("exec:")));
+}
+
+/// R9: lease end never destroys a persistent isolate (§3), so the expiry sweep only looks at
+/// ephemeral rows.
+#[tokio::test]
+async fn a_persistent_lease_is_not_swept() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (_app, db) = app_with(&url, fake.clone()).await;
+    let _ = seed(&url).await;
+    fake.create(&castellan_api::adapter::CreateSpec {
+        tenant: "t1".into(),
+        sandbox_id: "sb-persist".into(),
+        image: "ubuntu-24.04-agent".into(),
+        kind: "persistent".into(),
+        resource_class: "default".into(),
+    })
+    .unwrap();
+    let client = raw(&url).await;
+    // A7 owns the persistent row's park path; the API refuses to create one, so it is written
+    // directly here to prove the sweep's `kind` predicate.
+    client
+        .batch_execute(
+            "insert into sandbox
+               (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at, approval_id)
+             values ('sb-persist', 't1', 'img-1', 'persistent', 'ready', 'p-human', 1, 1, 'apr-1');
+             insert into lease
+               (id, tenant_id, sandbox_id, fencing_token, expires_at, created_at, resource_class)
+             values ('ls-persist', 't1', 'sb-persist', 1, 1, 1, 'default')",
+        )
+        .await
+        .unwrap();
+
+    let report = castellan_api::http::sweep_leases(&db, fake.clone())
+        .await
+        .unwrap();
+    assert_eq!(report.seen, 0, "the sweep selected a persistent sandbox");
+    assert!(fake.exists("sb-persist"));
+    assert_eq!(stored_status(&client, "sb-persist").await, "ready");
+}
+
+/// R9: one control plane per catalog. The lock is a session advisory lock, so a second
+/// `serve` refuses instead of failing the first one's in-flight creates.
+#[tokio::test]
+async fn a_second_control_plane_refuses_the_catalog() {
+    let url = fresh_db().await;
+    let _ = app(&url).await;
+    let _ = seed(&url).await;
+    let first = Db::open(&url).await.unwrap();
+    assert!(
+        first.try_instance_lock().await.unwrap(),
+        "the first instance could not take the lock"
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let second = Db::open(&url).await.unwrap();
+    // A refused start returns; a started one never does, so the refusal has to arrive inside
+    // a bound instead of being awaited for ever.
+    let refused = tokio::time::timeout(
+        Duration::from_secs(5),
+        castellan_api::http::serve_with(
+            listener,
+            second,
+            Arc::new(FakeAdapter::new()),
+            Duration::from_secs(30),
+        ),
+    )
+    .await;
+    assert!(
+        matches!(refused, Ok(Err(_))),
+        "a second control plane started on one catalog"
+    );
+}
+
+/// R9: a row the reconcile settles to `stopped` names a guest that may still be booted, so
+/// `serve` issues the idempotent `stop` that makes the guest match the row.
+#[tokio::test]
+async fn a_reconciled_row_has_its_guest_stopped() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let _ = app_with(&url, fake.clone()).await;
+    let _ = seed(&url).await;
+    fake.create(&castellan_api::adapter::CreateSpec {
+        tenant: "t1".into(),
+        sandbox_id: "sb-snap".into(),
+        image: "ubuntu-24.04-agent".into(),
+        kind: "ephemeral".into(),
+        resource_class: "default".into(),
+    })
+    .unwrap();
+    assert!(fake.is_running("sb-snap"));
+    let client = raw(&url).await;
+    client
+        .batch_execute(
+            "insert into sandbox
+               (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at, approval_id)
+             values ('sb-snap', 't1', 'img-1', 'ephemeral', 'snapshotting', 'p-human', 1, 1, 'apr-1');
+             insert into lease
+               (id, tenant_id, sandbox_id, fencing_token, expires_at, created_at, resource_class)
+             values ('ls-snap', 't1', 'sb-snap', 1, 9999999999999, 1, 'default')",
+        )
+        .await
+        .unwrap();
+
+    let db = Db::open(&url).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = tokio::spawn(castellan_api::http::serve_with(
+        listener,
+        db,
+        fake.clone(),
+        Duration::from_secs(30),
+    ));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fake.is_running("sb-snap") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the reconciled row's guest was left booted");
+    assert_eq!(stored_status(&client, "sb-snap").await, "stopped");
+    server.abort();
+}
+
+/// R10: the approved resource class is on the lease and reaches the adapter, for a create and
+/// for a branch. A class the approval did not gate is refused before either.
+#[tokio::test]
+async fn the_approved_class_is_stored_and_handed_to_the_adapter() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, _) = app_with(&url, fake.clone()).await;
+    let fx = seed(&url).await;
+    let client = raw(&url).await;
+
+    let (status, made) =
+        create_with(&app, &fx.human, "k-gpu", Some("apr-gpu"), Some(30), "gpu").await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let sandbox = id(&made);
+    let class: String = client
+        .query_one(
+            "select resource_class from lease where sandbox_id = $1 and released_at is null",
+            &[&sandbox],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(class, "gpu", "the lease does not carry the gated class");
+
+    let (_, snap) = snapshot_of(&app, &fx.human, &sandbox, "s", "k-snap").await;
+    let (status, br) = branch_of(
+        &app,
+        &fx.human,
+        &id(&snap),
+        json!({ "approval": "apr-1" }),
+        "k-br",
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{br}");
+    let branch = id(&br);
+    let class: String = client
+        .query_one(
+            "select resource_class from lease where sandbox_id = $1 and released_at is null",
+            &[&branch],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        class, "default",
+        "the branch lease does not carry its class"
+    );
+    assert_eq!(
+        fake.classes(),
+        vec!["gpu".to_string(), "default".to_string()],
+        "the adapter did not receive the gated classes"
+    );
+}
+
+/// R11: a version-1 catalog is refused with a clear error and its stamp left alone — the
+/// fail-closed option migration 0001's rules leave — and a version-2 catalog that lost the
+/// gate's structural half is refused too.
+#[tokio::test]
+async fn a_version_one_catalog_is_refused_and_left_alone() {
+    let url = fresh_db().await;
+    let client = raw(&url).await;
+    let v1 = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/migrations/0001_catalog.sql"
+    ))
+    .unwrap();
+    client.batch_execute(&v1).await.unwrap();
+    match Db::open(&url).await {
+        Err(Error::Schema(m)) => {
+            assert!(m.contains("version 1"), "{m}");
+            assert!(
+                m.contains("this build expects 2"),
+                "the refusal is not the version refusal: {m}"
+            );
+        }
+        Err(other) => panic!("expected a schema refusal, got {other:?}"),
+        Ok(_) => panic!("a version-1 catalog was accepted"),
+    }
+    let version: i32 = client
+        .query_one("select version from castellan_schema", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(version, 1, "the refusal rewrote the stamp");
+    let columns: i64 = client
+        .query_one(
+            "select count(*) from information_schema.columns
+             where table_schema = 'public' and table_name = 'sandbox' and column_name = 'approval_id'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(columns, 0, "the refusal migrated the catalog");
+
+    let gapped = fresh_db().await;
+    Db::open(&gapped).await.unwrap();
+    let client = raw(&gapped).await;
+    client
+        .batch_execute("alter table sandbox alter column approval_id drop not null")
+        .await
+        .unwrap();
+    match Db::open(&gapped).await {
+        Err(Error::Schema(_)) => {}
+        Err(other) => panic!("expected a shape refusal, got {other:?}"),
+        Ok(_) => panic!("a version-2 catalog without the approval gate was accepted"),
+    }
+}
+
+/// R12: `approval mint` answers the real contract. The verbs a human needs — mint, widen,
+/// revoke — go through the routes instead of sending a body the handler can only refuse.
+#[tokio::test]
+async fn the_cli_answers_the_approval_contract() {
+    let url = fresh_db().await;
+    let db = Db::open(&url).await.unwrap();
+    let fx = seed(&url).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(castellan_api::http::serve(
+        listener,
+        db,
+        Arc::new(FakeAdapter::new()),
+    ));
+    let base = format!("http://{addr}");
+    let argv = |line: &str| -> Vec<String> { line.split_whitespace().map(String::from).collect() };
+    let expires = castellan_api::now_ms() + 3_600_000;
+
+    let (status, body) = castellan_api::cli::run(
+        &base,
+        &fx.human,
+        &argv(&format!(
+            "approval mint ubuntu-24.04-agent --max-ttl 60 --max-concurrent 2 --max-lifetime 3 --expires-at {expires}"
+        )),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, 201, "{body}");
+    let minted: Value = serde_json::from_str(&body).unwrap();
+    let approval = id(&minted);
+    assert_eq!(minted["max_ttl_seconds"], 60);
+
+    let (status, body) = castellan_api::cli::run(
+        &base,
+        &fx.human,
+        &argv(&format!(
+            "approval widen {approval} --max-ttl 120 --max-concurrent 4 --max-lifetime 5 --expires-at {expires}"
+        )),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, 200, "{body}");
+    let widened: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(widened["max_ttl_seconds"], 120);
+
+    // The minted grant works end to end, then a revoke stops it.
+    let (status, body) = castellan_api::cli::run(
+        &base,
+        &fx.human,
+        &argv(&format!(
+            "sandbox create ubuntu-24.04-agent --approval {approval} --ttl 30 --key cli-1"
+        )),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, 201, "{body}");
+
+    let (status, body) = castellan_api::cli::run(
+        &base,
+        &fx.human,
+        &argv(&format!("approval revoke {approval}")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = castellan_api::cli::run(
+        &base,
+        &fx.human,
+        &argv(&format!(
+            "sandbox create ubuntu-24.04-agent --approval {approval} --ttl 30 --key cli-2"
+        )),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, 403, "{body}");
+    assert!(body.contains("approval_revoked"), "{body}");
+
+    // A missing ceiling is a usage error, not a request the server must refuse.
+    match castellan_api::cli::run(&base, &fx.human, &argv("approval mint ubuntu-24.04-agent")).await
+    {
+        Err(Error::BadRequest("approval flags required")) => {}
+        other => panic!("a mint without ceilings must be a usage error: {other:?}"),
+    }
 }

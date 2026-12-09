@@ -1,8 +1,10 @@
-//! Castellan control plane, slice A4a: Postgres catalog, HTTP API, token auth, tenant scoping.
+//! Castellan control plane: Postgres catalog, HTTP API, token auth, tenant scoping,
+//! approvals, leases and TTL (slices A4a and A4b, offline half).
 //!
 //! Runs entirely offline against [`adapter::FakeAdapter`]; no microVM, no live host, no
-//! snapshot storage. Approvals, leases/TTL and replay are A4b: this crate defines their
-//! rows and refuses an agent principal, nothing more.
+//! snapshot storage. Create **and** branch consume a human-issued approval and take a lease;
+//! every guest-facing route reads that lease before it touches the backend, so an expired or
+//! revoked lease withdraws access at once and the sweep destroys the guest on the next pass.
 
 pub mod adapter;
 pub mod auth;
@@ -26,6 +28,10 @@ pub const LIST_CAP: i64 = 200;
 pub const LIST_DEFAULT: i64 = 50;
 /// Ceiling on an agent token's life. An agent credential always expires.
 pub const AGENT_TOKEN_MAX_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+/// Ceiling on an approval's `max_ttl_seconds` and on a widen: 30 days. A grant that no
+/// request could ever need is a grant that outlives its reason, and it keeps `now + ttl`
+/// well inside `i64` (the gate still uses checked arithmetic).
+pub const APPROVAL_MAX_TTL_SECONDS: i64 = 30 * 24 * 60 * 60;
 
 /// Sandbox lifecycle states, exactly the vocabulary of docs/concept.md §3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]

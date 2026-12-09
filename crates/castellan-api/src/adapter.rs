@@ -23,7 +23,9 @@
 //! - `create`/`branch`: an `Err` leaves **nothing running**. A `Created` is a **booted**
 //!   guest: it is running but has not executed anything. `fence_ok: false` means that same
 //!   guest failed the attestation, so it is running and unowned — the caller destroys it
-//!   (§9: failed fence stops the isolate).
+//!   (§9: failed fence stops the isolate). Both carry the **resource class the approval
+//!   gated**: a backend that cannot honour it returns `Failed("resource_class_unsupported")`
+//!   and boots nothing, because a size chosen after the gate is a size the approval never saw.
 //! - The adapter has no `ready` state. A catalog row is `ready` before the first exec and
 //!   `running` after it, but **both name a booted guest**: §3's `Creating -> Ready` is
 //!   "restored, fence verified", and `Ready -> Running` is the first exec, not a boot. So a
@@ -64,6 +66,9 @@ pub struct CreateSpec {
     pub sandbox_id: String,
     pub image: String,
     pub kind: String,
+    /// The resource class the approval gated. The backend must honour it or refuse: a size
+    /// decided after the gate is a size the approval never saw.
+    pub resource_class: String,
 }
 
 /// What a create or a branch produced: a **booted** guest. `fence_ok` is the node's
@@ -93,6 +98,8 @@ pub struct BranchSpec {
     pub tenant: String,
     pub sandbox_id: String,
     pub snapshot_id: String,
+    /// The class the branch's own approval gated, not the parent's: a branch is a create.
+    pub resource_class: String,
 }
 
 /// What a snapshot captured: the size of the committed generation.
@@ -170,6 +177,9 @@ pub struct FakeAdapter {
     /// Every exec limit the API handed the backend: the caller's clamp is otherwise
     /// unobservable through an in-memory fake.
     limits: Mutex<Vec<usize>>,
+    /// Every resource class a create or branch handed the backend, in call order: the gate's
+    /// class is otherwise invisible past the catalog row.
+    classes: Mutex<Vec<String>>,
     delay: Duration,
 }
 
@@ -218,6 +228,21 @@ impl FakeAdapter {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// The resource classes the API passed to `create` and `branch`, in call order.
+    pub fn classes(&self) -> Vec<String> {
+        self.classes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn record_class(&self, class: &str) {
+        self.classes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(class.to_string());
     }
 
     /// The isolate is still present: a `destroy` removed it.
@@ -269,6 +294,7 @@ impl FakeAdapter {
 impl Adapter for FakeAdapter {
     fn create(&self, spec: &CreateSpec) -> AResult<Created> {
         self.call("create", &spec.sandbox_id)?;
+        self.record_class(&spec.resource_class);
         // A booted guest, not a cold row: §3's `Creating -> Ready` is "restored, fence
         // verified". The catalog calls it `ready` until the first exec, but it is running,
         // so a capture without a stop must be refused.
@@ -367,6 +393,7 @@ impl Adapter for FakeAdapter {
 
     fn branch(&self, spec: &BranchSpec) -> AResult<Created> {
         self.call("branch", &spec.sandbox_id)?;
+        self.record_class(&spec.resource_class);
         let mut state = self.lock();
         let files = state
             .snapshots
@@ -407,6 +434,7 @@ mod tests {
             sandbox_id: id.into(),
             image: "img".into(),
             kind: "ephemeral".into(),
+            resource_class: "default".into(),
         }
     }
 
@@ -477,6 +505,7 @@ mod tests {
                 tenant: "t1".into(),
                 sandbox_id: "s2".into(),
                 snapshot_id: "snap-1".into(),
+                resource_class: "default".into(),
             })
             .unwrap();
         assert!(made.fence_ok);
