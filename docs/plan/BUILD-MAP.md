@@ -7,7 +7,7 @@ Created 2026-12-09 against [concept r0.6.6](../concept.md) §8, which stays the 
 | Wave | Slice | Part | Builder | Reviewer (after build) | Branch | Needs live host | Status |
 |---|---|---|---|---|---|---|---|
 | 1 | **A0** | guest-agent crate + node-side channel, offline half | `deepseek` (overflow) | `opus` (untrusted-guest boundary) | `castellan/a0-guest-agent` | no | PR #3 built on `deepseek` (devin-swe lane hung; overflow until the lane returns to native Devin after 05:01Z); `opus` review 1 HOLD (M1-M4); fix round built (head fa3e890, 52 tests, 29 guard mutations; m7/m8/m10 unproven, Linux never executed); `opus` review 2 running |
-| 1 | **A4a** | catalog, HTTP API, token auth, tenant scoping, fake adapter | `deepseek` | `fable` (authz and approval rules) | `castellan/a4a-catalog-api` | no | review 1 HOLD; fix round built (head 8dd5307, m7 deferred); `fable` review 2 running; M11 open item below |
+| 1 | **A4a** | catalog, HTTP API, token auth, tenant scoping, fake adapter | `deepseek` | `fable` (authz and approval rules) | `castellan/a4a-catalog-api` | no | review 1 HOLD; review 2 HOLD (N1 fence_ok:false leaves the guest running, N2 snapshot/start/stop semantics); fix round 2 dispatched on `deepseek`; M11 and m7 open items below |
 | 2 | **A2** | image build tooling (offline), then live image run | `devin-swe` | `sonnet` | `castellan/a2-image-build` | live half | waits for A0 |
 | 2 | **A1** | microVM adapter: launcher, jailer config, NIC-less attestation (offline half) | `deepseek` | `opus` | `castellan/a1-microvm-adapter` | live half | waits for A0 |
 | 2 | **A4b** | approvals, leases, TTL, restart replay | `deepseek` | `fable` | `castellan/a4b-approvals-leases` | live half | waits for A4a |
@@ -51,6 +51,11 @@ Supervisor decision (21:35Z, relayed as an owner grant but not an owner statemen
 
 **Result: FAIL, stop.** 3.1 GiB of headroom is under the 6 GiB floor. No VM was created and nothing was changed on the host. Raising headroom means shrinking another guest (talos or fxcompute-01) or moving work off tc01, and neither is inside the grant. Offline halves of every slice are unaffected.
 
-## Open item M11 (A4a review 1): interim-file-catalog migration proof
+## Open items carried by A4a (reviews 1 and 2)
 
-Concept §8's A4a proof list includes proving the migration from the interim file catalog. That cannot be proved until A2/A3 build that catalog, so A4a is **not** marked done on that row. It is carried here as a named open item **gated on A3**; if the owner prefers, §8 is amended under its own review instead. Source: [A4a review 1](../reviews/2026-12-09-a4a-review-1.md).
+| Item | What is open | Owner | Closing criterion |
+|---|---|---|---|
+| M11 | Concept §8's A4a proof includes the migration from the interim file catalog. That catalog does not exist until A2/A3 build it, so A4a is **not** marked done on that row. If the owner prefers, §8 is amended under its own review instead. | A3 builder | A3 ships a check that migrates a real interim file catalog into the Postgres catalog and the migrated rows pass the A4a tenant and state checks. |
+| m7 | Header-read timeout and connection cap. The catalog connection is `NoTls`. Safe only because the listener is loopback-only and the DSN is env-only. | A6 builder (first non-loopback exposure) | A6 sets a hyper-util header-read timeout and a connection cap, and moves the catalog connection to TLS, before any non-loopback bind. |
+
+Sources: [A4a review 1](../reviews/2026-12-09-a4a-review-1.md), [A4a review 2](../reviews/2026-12-09-a4a-review-2.md).
