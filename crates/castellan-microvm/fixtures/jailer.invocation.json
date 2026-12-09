@@ -1,0 +1,27 @@
+{
+  "argv": [
+    "jailer",
+    "--id",
+    "iso-1",
+    "--exec-file",
+    "/usr/local/bin/firecracker",
+    "--uid",
+    "10001",
+    "--gid",
+    "10001",
+    "--cgroup-version",
+    "2",
+    "--cgroup",
+    "cpu.max=200000 100000",
+    "--cgroup",
+    "memory.max=1073741824",
+    "--chroot-base-dir",
+    "/srv/jailer",
+    "--new-pid-ns",
+    "--",
+    "--no-api",
+    "--config-file",
+    "/srv/jailer/firecracker/iso-1/root/config.json"
+  ],
+  "env": []
+}

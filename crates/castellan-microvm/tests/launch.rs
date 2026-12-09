@@ -1,0 +1,232 @@
+//! The launch config: one golden file, and one test per refusal.
+
+use std::path::{Path, PathBuf};
+
+use castellan_microvm::Refusal;
+use castellan_microvm::launch::{
+    Artefact, Drive, LaunchSpec, NetworkIface, Observed, Sha256, Vsock, config_json, in_chroot,
+    parse_config,
+};
+
+/// The real pins from concept §8 row A0. `tests/launch.rs` never reads the files.
+const KERNEL_SHA: &str = "c7f899cbd24b856bca2a6db1736a48f90b4fe1f75cd3f53e775f36d8e8b00a40";
+const ROOT_SHA: &str = "3b142d0a524a6f85c1c3ffad5fe03af2f05e9d12c058126a3336b9db5fb6578d";
+const ROOT: &str = "/srv/jailer/firecracker/iso-1/root";
+
+fn kernel() -> PathBuf {
+    PathBuf::from(format!("{ROOT}/kernel/vmlinux"))
+}
+
+fn rootfs() -> PathBuf {
+    PathBuf::from(format!("{ROOT}/root.raw"))
+}
+
+fn spec() -> LaunchSpec {
+    LaunchSpec {
+        kernel: Artefact {
+            path: kernel(),
+            sha256: Sha256::parse(KERNEL_SHA).unwrap(),
+        },
+        rootfs: Artefact {
+            path: rootfs(),
+            sha256: Sha256::parse(ROOT_SHA).unwrap(),
+        },
+        vcpus: 2,
+        mem_mib: 1024,
+        vsocks: vec![Vsock {
+            guest_cid: 3,
+            uds: PathBuf::from(format!("{ROOT}/vsock.sock")),
+        }],
+        extra_drives: Vec::new(),
+        network: None,
+        isolate_root: PathBuf::from(ROOT),
+    }
+}
+
+fn observed() -> Observed {
+    Observed::new()
+        .with(kernel(), Sha256::parse(KERNEL_SHA).unwrap())
+        .with(rootfs(), Sha256::parse(ROOT_SHA).unwrap())
+}
+
+fn golden(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures")
+        .join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn refused(result: Result<String, Refusal>) -> &'static str {
+    match result {
+        Ok(json) => panic!("expected a refusal, got {json}"),
+        Err(e) => e.rule,
+    }
+}
+
+#[test]
+fn the_golden_config_is_exactly_what_firecracker_reads() {
+    let json = config_json(&spec(), &observed()).unwrap();
+    assert_eq!(json, golden("config.json"));
+}
+
+#[test]
+fn the_config_carries_no_network_interface_key() {
+    let json = config_json(&spec(), &observed()).unwrap();
+    let value = parse_config(&json).unwrap();
+    assert!(
+        value.get("network-interfaces").is_none(),
+        "a NIC-less isolate must not have the key at all: {json}"
+    );
+    assert!(
+        value.get("vsock").is_some(),
+        "the channel is the only way in"
+    );
+}
+
+#[test]
+fn a_spec_with_a_network_interface_is_refused() {
+    let mut s = spec();
+    s.network = Some(NetworkIface {
+        host_dev: "tap0".into(),
+        guest_mac: "06:00:ac:10:00:06".into(),
+    });
+    assert_eq!(
+        refused(config_json(&s, &observed())),
+        "network interface in an A1 spec"
+    );
+}
+
+#[test]
+fn a_second_vsock_is_refused() {
+    let mut s = spec();
+    s.vsocks.push(Vsock {
+        guest_cid: 4,
+        uds: PathBuf::from(format!("{ROOT}/second.sock")),
+    });
+    assert_eq!(refused(config_json(&s, &observed())), "vsock count");
+}
+
+#[test]
+fn a_writable_extra_drive_is_refused() {
+    let mut s = spec();
+    s.extra_drives.push(Drive {
+        id: "data".into(),
+        path: PathBuf::from(format!("{ROOT}/data.raw")),
+        read_only: false,
+    });
+    assert_eq!(
+        refused(config_json(&s, &observed())),
+        "writable extra drive"
+    );
+}
+
+#[test]
+fn a_read_only_extra_drive_is_allowed_and_appears_in_the_config() {
+    let mut s = spec();
+    let data = PathBuf::from(format!("{ROOT}/data.raw"));
+    s.extra_drives.push(Drive {
+        id: "data".into(),
+        path: data.clone(),
+        read_only: true,
+    });
+    let obs = observed().with(data, Sha256::parse(ROOT_SHA).unwrap());
+    let value = parse_config(&config_json(&s, &obs).unwrap()).unwrap();
+    let drives = value["drives"].as_array().unwrap();
+    assert_eq!(drives.len(), 2);
+    assert_eq!(drives[1]["is_read_only"], serde_json::json!(true));
+    assert_eq!(drives[1]["path_on_host"], serde_json::json!("/data.raw"));
+}
+
+#[test]
+fn a_path_outside_the_chroot_is_refused() {
+    let mut s = spec();
+    s.kernel.path = PathBuf::from("/tmp/vmlinux");
+    let obs = observed().with("/tmp/vmlinux", Sha256::parse(KERNEL_SHA).unwrap());
+    assert_eq!(refused(config_json(&s, &obs)), "path outside the chroot");
+}
+
+#[test]
+fn a_kernel_digest_that_was_never_measured_is_refused() {
+    let obs = Observed::new().with(rootfs(), Sha256::parse(ROOT_SHA).unwrap());
+    assert_eq!(refused(config_json(&spec(), &obs)), "digest missing");
+}
+
+#[test]
+fn a_rootfs_digest_that_does_not_match_the_pin_is_refused() {
+    let obs = Observed::new()
+        .with(kernel(), Sha256::parse(KERNEL_SHA).unwrap())
+        .with(rootfs(), Sha256::parse(KERNEL_SHA).unwrap());
+    assert_eq!(refused(config_json(&spec(), &obs)), "digest mismatch");
+}
+
+#[test]
+fn a_reserved_guest_cid_is_refused() {
+    let mut s = spec();
+    s.vsocks[0].guest_cid = 2; // the host side
+    assert_eq!(refused(config_json(&s, &observed())), "reserved guest CID");
+}
+
+#[test]
+fn zero_vcpus_and_zero_memory_are_refused() {
+    let mut s = spec();
+    s.vcpus = 0;
+    assert_eq!(refused(config_json(&s, &observed())), "vcpus out of range");
+    let mut s = spec();
+    s.mem_mib = 0;
+    assert_eq!(refused(config_json(&s, &observed())), "memory out of range");
+}
+
+#[test]
+fn a_dot_dot_component_is_never_resolved() {
+    let root = Path::new(ROOT);
+    assert_eq!(
+        in_chroot(root, &root.join("../etc/shadow"))
+            .unwrap_err()
+            .rule,
+        "path outside the chroot"
+    );
+    assert_eq!(
+        in_chroot(root, root).unwrap_err().rule,
+        "path outside the chroot"
+    );
+    assert_eq!(
+        in_chroot(root, Path::new("/kernel/vmlinux"))
+            .unwrap_err()
+            .rule,
+        "path outside the chroot"
+    );
+}
+
+#[test]
+fn a_sibling_isolates_path_is_refused() {
+    // Same depth, same shape, different isolate: the prefix check is what refuses it.
+    let sibling = "/srv/jailer/firecracker/iso-2/root/root.raw";
+    assert_eq!(
+        in_chroot(Path::new(ROOT), Path::new(sibling))
+            .unwrap_err()
+            .rule,
+        "path outside the chroot"
+    );
+}
+
+#[test]
+fn the_launch_config_names_a_file_inside_the_chroot() {
+    let cfg = spec().launch_config(&observed()).unwrap();
+    assert_eq!(cfg.config_path, Path::new(ROOT).join("config.json"));
+    assert_eq!(cfg.json, golden("config.json"));
+}
+
+#[test]
+fn a_digest_that_is_not_64_hex_characters_is_refused() {
+    assert_eq!(
+        Sha256::parse("abc").unwrap_err().rule,
+        "digest is not a sha256"
+    );
+    assert_eq!(
+        Sha256::parse(&KERNEL_SHA.replace('c', "z"))
+            .unwrap_err()
+            .rule,
+        "digest is not a sha256"
+    );
+    assert_eq!(Sha256::parse(KERNEL_SHA).unwrap().to_hex(), KERNEL_SHA);
+}

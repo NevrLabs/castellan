@@ -1,0 +1,148 @@
+mode=gate
++ date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version 2>/dev/null; zig version 2>/dev/null; true
+Wed Dec  9 11:23:27 UTC 2026
+26.6.2
+arm64
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+binary: rustc
+commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+commit-date: 2026-11-09
+host: aarch64-apple-darwin
+release: 1.100.0
+LLVM version: 23.1.5
+cargo 1.100.0 (3acc79c0c 2026-11-05)
+cargo-zigbuild 0.24.1
+0.17.1
+rc=0
++ shasum -a 256 Cargo.toml Cargo.lock src/*.rs tests/*.rs gate.sh red-guards.py fixtures/config.json fixtures/jailer.invocation.json fixtures/attest/*/*
+7cffba2260011ef87bbb42ea4c3b5ad5467b195f4abf2885f41177a4cc524d56  Cargo.toml
+c5f98038ef7d437f78a52e7caf0054ff60c8a82bcde773a46b6e75e6ab9cb1fd  Cargo.lock
+84acd3e8e0fcf8e03d2aba48b9ec9203221ef55447a1d36335361ce0a6a2f530  src/admit.rs
+ae3ff1ec698147a0f5bbd5e66671c0b54c86133a0c7ca8f909b6e7dd0d137c09  src/attest.rs
+33b551f6a49f8d52c58ddeb167818ce5c96ef3e906c46daca16085247304af29  src/jailer.rs
+951b9af4f5eac6abfa7c9b4fe2a8bbed1409666bb33b0c42eff62a1be6ffefab  src/launch.rs
+6def75cdc04a5848fb20487b3d71ccab5647c752d2eb52d43f006817ce92aec0  src/lib.rs
+948aab9725b32d17f483732bad92d0732d368f2766e4426da4fcd8f74ce2f26f  tests/admission.rs
+994f9876d57673400f7114644d54c1a4f450bb6f722223aff6ff8fdf1ff92d28  tests/attestation.rs
+03c90d19702cde2a016bf3d0138f2d5337354af428ce3c3f92646aa834e566d8  tests/jailer.rs
+e89e605ae501e45fea3cb7906306ec8419641ebd6ca48d30537be20fda7880d8  tests/launch.rs
+b3eab5cefc6e0e6f7f9fde82ac08e9d0295058314bac065db2a59c24c8f5768d  gate.sh
+cd5b6dcaa0b016b59f049e3f5f45dc8d52b3dca7603597172d108683c73ea807  red-guards.py
+5965df214db309aaaaac9e1d1f2b51540aee7b112ba92ef5e9f897badbcdac07  fixtures/config.json
+8eb788f342e599b3c92cb153e7c6cca4d23b827231d274492c260a6d7b7220f7  fixtures/jailer.invocation.json
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  fixtures/attest/absent/cgroup
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  fixtures/attest/absent/fd
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  fixtures/attest/absent/ip.link
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  fixtures/attest/absent/status
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  fixtures/attest/absent/vsock
+4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865  fixtures/attest/guest-cid/vsock
+08c123a503840a615bbaa2d1d326dfe3dfc5294f00fa92bdf29b8d773ae10312  fixtures/attest/malformed-ip/ip.link
+d7849c53b5c2ecbe9977ec9dafe2b8982a1bcd408f4c01d2405d75ed56b62c01  fixtures/attest/no-seccomp/status
+e07bdbb85e2c453d3b36df5bb3555311fb6fb171b54fbd31c9aeb6ba70c503e9  fixtures/attest/ok/cgroup
+f0882503ecc34be49dce8f0edef1c573bd0470f87c4f3c3ffd21b6b94dae1d9d  fixtures/attest/ok/fd
+e665c1f6f174858061f01fb81692d5235e82e2a29dadf837cd40dfaf3a6c6305  fixtures/attest/ok/ip.link
+2858404e4272c44f2535aaf5e62a68d3cad5f9543937ed190a0b7bde84c43743  fixtures/attest/ok/status
+53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3  fixtures/attest/ok/vsock
+e57fd7b21104f091de366ace1464596378a498b0a5e63f1b21147a8998c20107  fixtures/attest/root-cgroup/cgroup
+90cbafb93507ec6c52337471f53a0e4cff33962e2790311af9aa0fbcec3992cd  fixtures/attest/root-uid/status
+94eb82c505571c14ff8348e41885d632ad64aadab5c8859ddcf857cbc23666be  fixtures/attest/seccomp-off/status
+b3afef0e7bc7a4e8a30048b5388d63af1c62c2932c7bd15c9db71695e6b9ebc3  fixtures/attest/second-vsock/vsock
+5d655cea82354968a32018e441d9a0e141e754e8f19e4254e881ed08e5b588a5  fixtures/attest/tap/ip.link
+f9513e43722ed30de438f75c253ddb61e23a6148a3632e166060cf1657f06951  fixtures/attest/veth/ip.link
+rc=0
++ cargo fmt --check
+rc=0
++ cargo clippy --locked --all-targets -- -D warnings
+    Checking castellan-microvm v0.1.0 (/Users/rpw/castellan-work/microvm)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.70s
+rc=0
++ cargo test --locked --no-fail-fast -- --nocapture
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (target/debug/build/castellan-microvm/0948aae9b0829fe1/out/castellan_microvm-0948aae9b0829fe1)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/admission.rs (target/debug/build/castellan-microvm/6e24c0407057424c/out/admission-6e24c0407057424c)
+
+running 4 tests
+test a_cap_of_zero_is_refused ... ok
+test the_global_cap_is_hard ... ok
+test a_second_call_on_the_same_isolate_is_refused ... ok
+test a_burst_of_callers_is_bounded_to_the_cap ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/attestation.rs (target/debug/build/castellan-microvm/dc196273ed29f3f4/out/attestation-dc196273ed29f3f4)
+
+running 15 tests
+test a_seccomp_filter_that_is_not_mode_two_is_refused ... ok
+test a_root_uid_is_refused ... ok
+test an_fd_table_without_a_tun_descriptor_reads_as_clean ... ok
+test a_missing_seccomp_line_is_refused ... ok
+test a_truncated_peer_list_is_a_fault_not_a_short_list ... ok
+test absent_evidence_is_never_fenced ... ok
+test a_guest_local_connect_is_refused ... ok
+test a_written_config_is_not_evidence ... ok
+test a_process_in_the_root_cgroup_is_refused ... ok
+test a_clean_isolate_is_fenced ... ok
+test an_isolate_given_a_tap_is_refused ... ok
+test an_isolate_given_a_second_vsock_peer_is_refused ... ok
+test an_isolate_on_a_veth_is_refused ... ok
+test an_open_tun_descriptor_is_refused ... ok
+test malformed_ip_link_evidence_is_refused ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/jailer.rs (target/debug/build/castellan-microvm/cb3fa522457029a1/out/jailer-cb3fa522457029a1)
+
+running 11 tests
+test the_isolate_root_follows_the_jailers_own_layout ... ok
+test a_network_namespace_is_refused ... ok
+test seccomp_cannot_be_turned_off_and_a_missing_pid_namespace_is_refused ... ok
+test an_existing_chroot_is_refused ... ok
+test a_root_uid_or_gid_is_refused ... ok
+test an_invalid_jail_id_is_refused ... ok
+test an_argument_outside_the_a1_launcher_is_refused ... ok
+test an_unbounded_cgroup_is_refused ... ok
+test the_argv_carries_no_shell_string_and_no_daemonize ... ok
+test a_config_outside_the_chroot_is_refused ... ok
+test the_golden_invocation_is_exactly_what_the_jailer_is_exec_d_with ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/launch.rs (target/debug/build/castellan-microvm/8de8543cef3044bf/out/launch-8de8543cef3044bf)
+
+running 15 tests
+test a_dot_dot_component_is_never_resolved ... ok
+test a_reserved_guest_cid_is_refused ... ok
+test a_spec_with_a_network_interface_is_refused ... ok
+test a_kernel_digest_that_was_never_measured_is_refused ... ok
+test a_writable_extra_drive_is_refused ... ok
+test a_sibling_isolates_path_is_refused ... ok
+test a_second_vsock_is_refused ... ok
+test a_digest_that_is_not_64_hex_characters_is_refused ... ok
+test a_path_outside_the_chroot_is_refused ... ok
+test a_rootfs_digest_that_does_not_match_the_pin_is_refused ... ok
+test a_read_only_extra_drive_is_allowed_and_appears_in_the_config ... ok
+test the_config_carries_no_network_interface_key ... ok
+test zero_vcpus_and_zero_memory_are_refused ... ok
+test the_launch_config_names_a_file_inside_the_chroot ... ok
+test the_golden_config_is_exactly_what_firecracker_reads ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests castellan_microvm
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+rc=0
++ cargo zigbuild --locked --release --target x86_64-unknown-linux-musl
+   Compiling castellan-microvm v0.1.0 (/Users/rpw/castellan-work/microvm)
+    Finished `release` profile [optimized] target(s) in 1.73s
+rc=0
+cross=x86_64-unknown-linux-musl ok
+exit=0

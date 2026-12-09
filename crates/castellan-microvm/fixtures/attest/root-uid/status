@@ -1,0 +1,4 @@
+Name:	firecracker
+Uid:	0	0	0	0
+Gid:	0	0	0	0
+Seccomp:	2
