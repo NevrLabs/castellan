@@ -7,7 +7,7 @@ Created 2026-12-09 against [concept r0.6.6](../concept.md) §8, which stays the 
 | Wave | Slice | Part | Builder | Reviewer (after build) | Branch | Needs live host | Status |
 |---|---|---|---|---|---|---|---|
 | 1 | **A0** | guest-agent crate + node-side channel, offline half | `deepseek` (overflow) | `opus` (untrusted-guest boundary) | `castellan/a0-guest-agent` | no | PR #3 built on `deepseek` (devin-swe lane hung; overflow until the lane returns to native Devin after 05:01Z); `opus` review 1 HOLD (M1-M4); review 2 HOLD at fa3e890 (N1 busy-spin when one pipe is closed, N2 per-read timeout lets a trickling guest hold the node); fix round 2 built (head 1061153, 62 tests, 40 guard mutations; client transport now non-blocking with an absolute per-operation deadline); `opus` review 3 running; O1-O6 open items below |
-| 1 | **A4a** | catalog, HTTP API, token auth, tenant scoping, fake adapter | `deepseek` | `fable` (authz and approval rules) | `castellan/a4a-catalog-api` | no | review 1 HOLD; review 2 HOLD (N1 fence, N2 snapshot semantics); fix round 2 built (head 04a82b6, 64 checks); `fable` review 3 running; M11 and m7 open items below |
+| 1 | **A4a** | catalog, HTTP API, token auth, tenant scoping, fake adapter | `deepseek` | `fable` (authz and approval rules) | `castellan/a4a-catalog-api` | no | review 1 HOLD; review 2 HOLD (N1 fence, N2 snapshot semantics); review 3 HOLD at 04a82b6 (P1 ready-state sandbox is snapshotted without a stop); fix round 3 dispatched on `deepseek`; open items below |
 | 2 | **A2** | image build tooling (offline), then live image run | `devin-swe` | `sonnet` | `castellan/a2-image-build` | live half | waits for A0 |
 | 2 | **A1** | microVM adapter: launcher, jailer config, NIC-less attestation (offline half) | `deepseek` | `opus` | `castellan/a1-microvm-adapter` | live half | waits for A0 |
 | 2 | **A4b** | approvals, leases, TTL, restart replay | `deepseek` | `fable` | `castellan/a4b-approvals-leases` | live half | waits for A4a |
@@ -102,9 +102,11 @@ Supervisor decision (21:35Z, relayed as an owner grant but not an owner statemen
 | Item | What is open | Owner | Closing criterion |
 |---|---|---|---|
 | M11 | Concept §8's A4a proof includes the migration from the interim file catalog. That catalog does not exist until A2/A3 build it, so A4a is **not** marked done on that row. If the owner prefers, §8 is amended under its own review instead. | A3 builder | A3 ships a check that migrates a real interim file catalog into the Postgres catalog and the migrated rows pass the A4a tenant and state checks. |
+| P7a (N7b) | No API-side cap on concurrent adapter calls; the trait only bounds each call's duration. A saturation harness is the only proof. | A1 builder | A1 adds a per-isolate and global limit in the adapter layer, with a saturation check that fails without it. |
+| P7b | `Capture` carries no consistency level; v1 produces `stopped` snapshots only and the catalog has no column for it. | A3 builder | A3 adds the level to the catalog and the trait, and a check that a non-quiesced capture is labelled as such. |
 | m7 | Header-read timeout and connection cap. The catalog connection is `NoTls`. Safe only because the listener is loopback-only and the DSN is env-only. | A6 builder (first non-loopback exposure) | A6 sets a hyper-util header-read timeout and a connection cap, and moves the catalog connection to TLS, before any non-loopback bind. |
 
-Sources: [A4a review 1](../reviews/2026-12-09-a4a-review-1.md), [A4a review 2](../reviews/2026-12-09-a4a-review-2.md).
+Sources: [A4a review 1](../reviews/2026-12-09-a4a-review-1.md), [A4a review 2](../reviews/2026-12-09-a4a-review-2.md), [A4a review 3](../reviews/2026-12-09-a4a-review-3.md).
 
 ## Open items carried by A0 (reviews 1 and 2)
 
