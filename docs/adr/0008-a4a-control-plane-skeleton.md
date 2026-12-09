@@ -43,22 +43,33 @@ payload fingerprint, and "refuse a foreign schema, never reset".
    Methods: create, exec, put, get, stop, start, snapshot, branch, destroy. Every call
    names its tenant; every return is size-capped by the caller and carried as bytes, not
    text, so a cap can never land inside a character. `create` and `branch` return the
-   node's fence attestation and a row reaches `ready` only when it is true; `snapshot`
-   addresses the snapshot id and returns what it captured, and `branch` names the snapshot
-   rather than the parent sandbox, so a snapshot outlives the isolate it came from. The
-   adapter has its own error type. **The API never calls it inline**: each call runs in
-   `spawn_blocking` under the request deadline, so a hung node answers 504 instead of
-   pinning an async worker, and A1's exec must kill then reap inside the deadline it is
-   given. A1 therefore implements the trait without touching routing, but the trait is
-   fixed by that contract, not by the fact that it compiles today.
+   node's fence attestation: `fence_ok: false` means the isolate **booted** and failed the
+   fence, so the handler destroys that guest before the row is marked `failed` (§9: a
+   missing or failed fence stops the isolate), and an `Err` from either leaves nothing
+   running. `snapshot` is a **stopped-only** capture addressed by snapshot id: the handler
+   issues `stop`, `snapshot` and, when the isolate was running, `start`, and stores the
+   state the backend actually reached — a failed restart leaves the row `stopped`, never
+   `running`. v1 produces the `stopped` consistency level only (§5.4), so the level is not
+   a field of the trait; a node that later records `fs-quiesced` or `crash` reports it with
+   the generation. `branch` names the snapshot, not the parent sandbox, and carries no
+   image name: a snapshot is the bootable artefact. The adapter has its own error type, and
+   `DeadlineExceeded` maps to 504, never to 501. **The API never calls it inline**: each
+   call runs in `spawn_blocking` under the request deadline. Create, branch and snapshot
+   run in a spawned task that frees its own idempotency key, so a dropped request future
+   (deadline, disconnect) cannot leave the backend and the catalog disagreeing; destroy runs
+   inside the request, backend first, because a retry converges on `NotFound`. Two caller
+   obligations are stated in the trait and cannot be checked by it: every method returns
+   within the request deadline (a blocked thread cannot be reaped), and the adapter
+   serialises calls on one isolate.
 7. **Idempotency is required on the calls that allocate a durable resource** — create
    sandbox, snapshot, branch — and ignored elsewhere. The key is scoped to
    `(tenant, principal, key)`, so one caller's key never replays another caller's resource.
    Each claim records the operation (method, route template and path id) next to the
    canonical payload fingerprint, so the same key on a second target — a second sandbox, a
    second snapshot — is 409, not a replay of the first. Same key, different payload is 409.
-   A replay returns the same resource; the plaintext of a minted token is never replayed. A
-   failed attempt releases its key, so a corrected retry is not a replay.
+   **A replay answers 200** with the same resource (201 means something was created by this
+   request); the plaintext of a minted token is never replayed. A failed attempt releases
+   its key, inside the task that failed, so a corrected retry is not a replay.
 8. **Approvals are refused outside A4b, and refused to agents forever.** The table exists
    with the concept's columns. An agent principal gets 403 on mint and widen; a human gets
    501 until A4b. Nothing is written in either case. Token minting is human-only for the
@@ -73,20 +84,26 @@ payload fingerprint, and "refuse a foreign schema, never reset".
   the schema's shape. The `lease` table already carries the fencing token and the partial
   unique index that makes "one active lease per sandbox" a database fact.
 - A1 implements `Adapter` against the contract in decision 6 and does not touch auth,
-  routing or the catalog: the tenant, the deadline, the kill-then-reap requirement, the
-  fence attestation and the snapshot-addressed capture are all in the trait, not in the
-  caller.
+  routing or the catalog: the tenant, the kill-then-reap requirement, the fence attestation,
+  the stopped-only capture, the snapshot-addressed branch and the 504 deadline mapping are
+  all in the trait. What the trait states but cannot enforce — a duration bound on every
+  call, and serialisation per isolate — is A1's to implement; A4a proves the ordering the
+  handler drives (stop, capture, start) against the fake.
 - The single connection and the blocking adapter are deliberate ceilings, both marked in
   the source. Neither is a correctness claim for load.
 - Tenant binding is a database fact, not a convention: parents carry `unique (tenant_id, id)`
   and children use composite foreign keys, so a token, snapshot, lease, branch, approval or
   job row cannot name another tenant's parent. The first tenant, human and token come from
   `castellan-api bootstrap`, not hand-written SQL.
-- **Open, not done here:** `axum::serve` exposes no header-read timeout or connection cap,
-  so slow-header handling and a connection ceiling arrive with the TLS door (they need the
-  hyper builder, which this slice deliberately does not take). The listener refuses a
-  non-loopback bind and the DSN comes from the environment only, so cleartext bearer tokens
-  stay on loopback until then.
+- **Open, not done here:** `axum::serve` 0.8.9 builds its connection with
+  `Builder::new(TokioExecutor::new())`, sets no timer, and exposes only
+  `with_graceful_shutdown` and `local_addr`, so the header-read timeout needs the hyper-util
+  builder. A connection cap does not: `Listener` is a public trait, so a wrapper can hold a
+  permit per accepted connection. Both, and TLS to the catalog (its connection is `NoTls`
+  today), are deferred to **A6**, which is the first non-loopback exposure
+  (`BUILD-MAP` open items). Until then the listener refuses a non-loopback bind
+  (`http::loopback_only`, checked) and the DSN comes from the environment only, so cleartext
+  bearer tokens stay on loopback.
 - Not covered here: approval semantics, lease expiry and replay, snapshot storage, any
   microVM code, and the interim-file-catalog migration proof (A2/A3 own the interim
   catalog; the migration is proved when that artifact exists).

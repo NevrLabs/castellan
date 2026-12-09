@@ -165,6 +165,9 @@ pub struct Lease {
     pub fencing_token: i64,
     pub expires_at: i64,
     pub released_at: Option<i64>,
+    /// Every list item carries the position a client pages from; without it `/v1/leases`
+    /// rows past the first page were unreachable.
+    pub created_at: i64,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -222,10 +225,6 @@ impl Db {
             client: Arc::new(Mutex::new(client)),
         };
         db.ensure_schema().await?;
-        // Nothing can be in flight at start: a `creating` row is a create whose process
-        // died. Mark it failed so it can be destroyed rather than looked at for ever.
-        // ponytail: single instance. Two control planes on one catalog need a heartbeat.
-        db.reconcile_creating().await?;
         Ok(db)
     }
 
@@ -266,7 +265,11 @@ impl Db {
         }
         let have: String = client
             .query_one(
-                "select coalesce(string_agg(table_name || '.' || column_name, ',' order by table_name || '.' || column_name), '')
+                // `collate "C"` on both sides: Rust sorts `String` by bytes, and the gate's
+                // cluster is `--no-locale`, so a locale-aware database order could differ
+                // from this build's expectation without either side being wrong.
+                "select coalesce(string_agg(table_name || '.' || column_name, ',' order by
+                    (table_name || '.' || column_name) collate \"C\"), '')
                  from information_schema.columns where table_schema = 'public'",
                 &[],
             )
@@ -282,17 +285,45 @@ impl Db {
         Ok(())
     }
 
-    /// Any create that was in flight when the process died can never finish.
-    pub async fn reconcile_creating(&self) -> Result<usize> {
-        let client = self.client.lock().await;
-        let changed = client
-            .execute(
-                "update sandbox set status = 'failed', updated_at = $1 where status = 'creating'",
-                &[&now_ms()],
-            )
+    /// Reconcile what a dead process left behind. Called once by `serve`, not by
+    /// [`Db::open`]: `bootstrap` opens the same catalog while `serve` may be running, and it
+    /// must not fail every in-flight create of a live control plane.
+    ///
+    /// - `creating`: nothing can be in flight at start, so the process died mid-create.
+    /// - `snapshotting`: the capture died with it. The local copy is kept (§3 failure edge)
+    ///   and the row becomes `stopped`, which the start route can lift.
+    /// - `pending` snapshots and the idempotency keys that named them: nothing was
+    ///   published, so a retry must be a new attempt, not a 409 for ever.
+    ///
+    /// ponytail: single instance. Two control planes on one catalog need a heartbeat.
+    pub async fn reconcile_startup(&self) -> Result<()> {
+        let mut client = self.client.lock().await;
+        let tx = client.transaction().await.map_err(db)?;
+        let now = now_ms();
+        tx.execute(
+            "update sandbox set status = 'failed', updated_at = $1 where status = 'creating'",
+            &[&now],
+        )
+        .await
+        .map_err(db)?;
+        tx.execute(
+            "update sandbox set status = 'stopped', updated_at = $1 where status = 'snapshotting'",
+            &[&now],
+        )
+        .await
+        .map_err(db)?;
+        tx.execute(
+            "delete from idempotency
+             where resource_id in (select id from snapshot where state = 'pending')",
+            &[],
+        )
+        .await
+        .map_err(db)?;
+        tx.execute("delete from snapshot where state = 'pending'", &[])
             .await
             .map_err(db)?;
-        Ok(changed as usize)
+        tx.commit().await.map_err(db)?;
+        Ok(())
     }
 
     pub async fn ping(&self) -> Result<()> {
@@ -375,8 +406,8 @@ impl Db {
                 "select s.id, i.name, s.kind, s.status, s.created_at
                  from sandbox s join image i on i.id = s.image_id and i.tenant_id = s.tenant_id
                  where s.tenant_id = $1
-                   and ($2::bigint is null or (s.created_at, s.id) > ($2::bigint, $3::text))
-                 order by s.created_at, s.id
+                   and ($2::bigint is null or (s.created_at, s.id) < ($2::bigint, $3::text))
+                 order by s.created_at desc, s.id desc
                  limit $4",
                 &[&tenant, &after_at, &after_id, &limit],
             )
@@ -584,6 +615,30 @@ impl Db {
         Ok(())
     }
 
+    /// Compare-and-set. The only way a route enters a state a concurrent request could also
+    /// claim: `false` means the row was no longer in `from`, and nothing was written.
+    pub async fn set_status_from(
+        &self,
+        tenant: &str,
+        id: &str,
+        from: Status,
+        to: Status,
+    ) -> Result<bool> {
+        if from == to || !crate::can_transition(from, to) {
+            return Err(Error::Conflict("invalid_transition"));
+        }
+        let client = self.client.lock().await;
+        let changed = client
+            .execute(
+                "update sandbox set status = $4, updated_at = $5
+                 where tenant_id = $1 and id = $2 and status = $3",
+                &[&tenant, &id, &from.as_str(), &to.as_str(), &now_ms()],
+            )
+            .await
+            .map_err(db)?;
+        Ok(changed == 1)
+    }
+
     /// Only a committed generation is a snapshot: a pending row is a capture in progress.
     pub async fn snapshot(&self, tenant: &str, id: &str) -> Result<Option<Snapshot>> {
         let client = self.client.lock().await;
@@ -608,10 +663,11 @@ impl Db {
         let client = self.client.lock().await;
         let rows = client
             .query(
-                "select id, sandbox_id, fencing_token, expires_at, released_at from lease
+                "select id, sandbox_id, fencing_token, expires_at, released_at, created_at
+                 from lease
                  where tenant_id = $1
-                   and ($2::bigint is null or (created_at, id) > ($2::bigint, $3::text))
-                 order by created_at, id
+                   and ($2::bigint is null or (created_at, id) < ($2::bigint, $3::text))
+                 order by created_at desc, id desc
                  limit $4",
                 &[&tenant, &after_at, &after_id, &limit],
             )
@@ -625,6 +681,7 @@ impl Db {
                 fencing_token: r.get(2),
                 expires_at: r.get(3),
                 released_at: r.get(4),
+                created_at: r.get(5),
             })
             .collect())
     }
@@ -665,8 +722,8 @@ impl Db {
                 "select id, principal_id, issued_by, created_at, expires_at, revoked_at from token
                  where tenant_id = $1
                    and ($2::text is null or id = $2::text)
-                   and ($3::bigint is null or (created_at, id) > ($3::bigint, $4::text))
-                 order by created_at, id
+                   and ($3::bigint is null or (created_at, id) < ($3::bigint, $4::text))
+                 order by created_at desc, id desc
                  limit $5",
                 &[&tenant, &only, &after_at, &after_id, &limit],
             )
@@ -713,8 +770,10 @@ impl Db {
         })
     }
 
-    /// The one way a catalog can be started without hand-written SQL: the first tenant, its
-    /// first human and that human's token, in one transaction. The token is printed once.
+    /// The one way a catalog can be started without hand-written SQL: a tenant, its human
+    /// and that human's token, in one transaction. The token is printed once. Running it
+    /// again for the same tenant name adds another human and token instead of a second
+    /// tenant, which is the only recovery from a lost last credential inside A4a.
     pub async fn bootstrap(
         &self,
         tenant_name: &str,
@@ -723,14 +782,19 @@ impl Db {
         let mut client = self.client.lock().await;
         let tx = client.transaction().await.map_err(db)?;
         let now = now_ms();
-        let tenant_id = format!("tn-{}", crate::random_hex(8));
+        // `returning` gives the existing tenant's id on conflict: one statement, so two
+        // bootstraps racing on one name cannot both create a tenant.
+        let tenant_id: String = tx
+            .query_one(
+                "insert into tenant (id, name, created_at) values ($1, $2, $3)
+                 on conflict (name) do update set name = excluded.name
+                 returning id",
+                &[&format!("tn-{}", crate::random_hex(8)), &tenant_name, &now],
+            )
+            .await
+            .map_err(db)?
+            .get(0);
         let principal_id = format!("pr-{}", crate::random_hex(8));
-        tx.execute(
-            "insert into tenant (id, name, created_at) values ($1, $2, $3)",
-            &[&tenant_id, &tenant_name, &now],
-        )
-        .await
-        .map_err(db)?;
         tx.execute(
             "insert into principal (id, tenant_id, kind, name, created_at)
              values ($1, $2, 'human', $3, $4)",

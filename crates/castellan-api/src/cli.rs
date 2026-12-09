@@ -80,6 +80,18 @@ pub async fn run(base: &str, token: &str, args: &[String]) -> Result<(u16, Strin
             )
             .await
         }
+        ("sandbox", "start") => {
+            let id = segment(&some(0, "sandbox id required")?);
+            send(
+                base,
+                token,
+                "POST",
+                &format!("/v1/sandboxes/{id}/start"),
+                None,
+                None,
+            )
+            .await
+        }
         ("sandbox", "exec") => {
             let id = segment(&some(0, "sandbox id required")?);
             let argv: Vec<String> = pos.into_iter().skip(1).collect();
@@ -157,7 +169,9 @@ pub async fn run(base: &str, token: &str, args: &[String]) -> Result<(u16, Strin
             .await
         }
         ("token", "mint") => {
-            let principal = segment(&some(0, "principal id required")?);
+            // A JSON body value, not a path segment: percent-encoding it would mint a
+            // token for a principal id like `p%2Dagent`.
+            let principal = some(0, "principal id required")?;
             let mut body = json!({ "principal_id": principal });
             if let Some(expiry) = flags.get("expires-at") {
                 let at: i64 = expiry

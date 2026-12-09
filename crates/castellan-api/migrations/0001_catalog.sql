@@ -37,7 +37,9 @@ create table principal (
 
 -- A token is a public id plus the sha256 of a 32-byte random secret. The secret is shown
 -- once, at mint, and never stored. `issued_by` is the principal that minted it, so a
--- credential always has a trail. `expires_at` is required for an agent token.
+-- credential always has a trail. An agent token's `expires_at` is required by the mint
+-- handler, not by this schema: the rule lives in the principal's kind, which a column check
+-- on this table cannot read.
 create table token (
   id           text primary key,
   tenant_id    text not null,

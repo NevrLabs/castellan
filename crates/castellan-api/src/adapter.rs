@@ -13,6 +13,22 @@
 //! worker, and the deadline still answers the client. A1's exec must kill then reap before
 //! it returns, so a killed call cannot leak a process inside the isolate.
 //!
+//! Contract, because A1 implements this and nothing else checks it:
+//!
+//! - Every method returns within the caller's request deadline. There is no deadline on
+//!   the trait: a call that outlives the request is a blocked thread the API cannot reap,
+//!   so the bound is part of the implementation, not of the caller.
+//! - The adapter serialises calls on one isolate. The API may issue `snapshot` and `exec`
+//!   for the same sandbox from two requests; the backend decides the order.
+//! - `create`/`branch`: an `Err` leaves **nothing running**. A `Created` with
+//!   `fence_ok: false` means the isolate booted and failed the attestation, so it is
+//!   running and unowned — the caller destroys it (§9: failed fence stops the isolate).
+//! - `stop`/`start`: an `Err` leaves the isolate as it was.
+//! - `snapshot` is a **stopped-only** capture. The caller stops the isolate first and
+//!   starts it again afterwards (§5.4: v1 produces the `stopped` level only; the level is
+//!   therefore not in [`Capture`] — a node that later records `fs-quiesced` or `crash`
+//!   reports it with the generation, not through this trait).
+//!
 //! The adapter has its own error type: the backend's failures are not the API's vocabulary.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,6 +71,16 @@ pub struct SnapshotSpec {
     pub name: String,
 }
 
+/// What a branch boots: one stored generation under a new sandbox id. There is no image
+/// name here — a snapshot is the bootable artefact, and naming the parent sandbox as an
+/// image was a lie A1 would have had to read.
+#[derive(Debug, Clone)]
+pub struct BranchSpec {
+    pub tenant: String,
+    pub sandbox_id: String,
+    pub snapshot_id: String,
+}
+
 /// What a snapshot captured: the size of the committed generation.
 #[derive(Debug, Clone, Copy)]
 pub struct Capture {
@@ -83,6 +109,8 @@ pub struct ExecOutput {
 }
 
 pub trait Adapter: Send + Sync {
+    /// Boots a fresh isolate. `Ok(Created { fence_ok: false })` leaves the guest running for
+    /// the caller to destroy; `Err` leaves nothing running.
     fn create(&self, spec: &CreateSpec) -> AResult<Created>;
     fn exec(&self, spec: &ExecSpec) -> AResult<ExecOutput>;
     fn put(&self, tenant: &str, sandbox_id: &str, path: &str, data: &[u8]) -> AResult<()>;
@@ -90,9 +118,11 @@ pub trait Adapter: Send + Sync {
     fn get(&self, tenant: &str, sandbox_id: &str, path: &str, limit: usize) -> AResult<Vec<u8>>;
     fn stop(&self, tenant: &str, sandbox_id: &str) -> AResult<()>;
     fn start(&self, tenant: &str, sandbox_id: &str) -> AResult<()>;
+    /// Captures a **stopped** isolate; captures nothing and returns `Failed` if it is
+    /// running, so the caller's stop is a fact and not a wish.
     fn snapshot(&self, spec: &SnapshotSpec) -> AResult<Capture>;
     /// Creates an isolate from a stored snapshot, with a fresh identity (A1 resets it).
-    fn branch(&self, tenant: &str, snapshot_id: &str, spec: &CreateSpec) -> AResult<Created>;
+    fn branch(&self, spec: &BranchSpec) -> AResult<Created>;
     fn destroy(&self, tenant: &str, sandbox_id: &str) -> AResult<()>;
 }
 
@@ -116,6 +146,13 @@ struct State {
 pub struct FakeAdapter {
     state: Mutex<State>,
     fail: BTreeSet<&'static str>,
+    /// Operations that boot the guest but fail the fence attestation.
+    fence: BTreeSet<&'static str>,
+    /// Operations that report `DeadlineExceeded` instead of a result.
+    timeout: BTreeSet<&'static str>,
+    /// Every call this backend served, as `op:id`, in order: the only way a check can see
+    /// that the handler stopped before it captured and started after it.
+    calls: Mutex<Vec<String>>,
     delay: Duration,
 }
 
@@ -133,22 +170,68 @@ impl FakeAdapter {
         }
     }
 
-    /// Slow every call: proves the deadline can interrupt a blocking adapter call.
-    pub fn with_delay(delay: Duration) -> Self {
+    /// `create`/`branch` boot the guest and return `fence_ok: false`, so the caller has a
+    /// live, unowned guest it must destroy (§9 fail closed).
+    pub fn unfenced(ops: &[&'static str]) -> Self {
         Self {
-            delay,
+            fence: ops.iter().copied().collect(),
             ..Self::default()
         }
+    }
+
+    /// The adapter's own deadline error, which the API must map to 504 and not to 501.
+    pub fn timing_out(ops: &[&'static str]) -> Self {
+        Self {
+            timeout: ops.iter().copied().collect(),
+            ..Self::default()
+        }
+    }
+
+    /// Slow every call: proves the deadline can interrupt a blocking adapter call, and
+    /// chainable so one fake can be both slow and failing.
+    pub fn slow(mut self, delay: Duration) -> Self {
+        self.delay = delay;
+        self
+    }
+
+    /// Every call this backend served, as `op:id`, in order.
+    pub fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The isolate is still present: a `destroy` removed it.
+    pub fn exists(&self, sandbox_id: &str) -> bool {
+        self.lock().guests.contains_key(sandbox_id)
+    }
+
+    /// The isolate is present and booted, as the backend itself sees it.
+    pub fn is_running(&self, sandbox_id: &str) -> bool {
+        self.lock()
+            .guests
+            .get(sandbox_id)
+            .is_some_and(|g| g.running)
     }
 
     fn gate(&self, op: &'static str) -> AResult<()> {
         if !self.delay.is_zero() {
             std::thread::sleep(self.delay);
         }
+        if self.timeout.contains(op) {
+            return Err(AdapterError::DeadlineExceeded);
+        }
         if self.fail.contains(op) {
             return Err(AdapterError::Failed("injected"));
         }
         Ok(())
+    }
+
+    /// Record the call before it can fail: the API called it either way.
+    fn call(&self, op: &'static str, id: &str) -> AResult<()> {
+        self.calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(format!("{op}:{id}"));
+        self.gate(op)
     }
 
     /// A poisoned lock must not take every request down with it: recover the state and
@@ -164,17 +247,21 @@ impl FakeAdapter {
 
 impl Adapter for FakeAdapter {
     fn create(&self, spec: &CreateSpec) -> AResult<Created> {
-        self.gate("create")?;
+        self.call("create", &spec.sandbox_id)?;
         self.lock()
             .guests
             .insert(spec.sandbox_id.clone(), Guest::default());
-        Ok(Created { fence_ok: true })
+        Ok(Created {
+            fence_ok: !self.fence.contains("create"),
+        })
     }
 
     fn exec(&self, spec: &ExecSpec) -> AResult<ExecOutput> {
-        self.gate("exec")?;
+        self.call("exec", &spec.sandbox_id)?;
         let mut state = self.lock();
-        Self::guest(&mut state, &spec.sandbox_id)?;
+        let guest = Self::guest(&mut state, &spec.sandbox_id)?;
+        // Exec starts the guest (§3 `Ready -> Running`), so a later snapshot must stop it.
+        guest.running = true;
         let mut stdout = format!("fake: {}\n", spec.argv.join(" ")).into_bytes();
         let truncated = stdout.len() > spec.limit;
         stdout.truncate(spec.limit);
@@ -187,7 +274,7 @@ impl Adapter for FakeAdapter {
     }
 
     fn put(&self, _tenant: &str, sandbox_id: &str, path: &str, data: &[u8]) -> AResult<()> {
-        self.gate("put")?;
+        self.call("put", sandbox_id)?;
         let mut state = self.lock();
         Self::guest(&mut state, sandbox_id)?
             .files
@@ -196,7 +283,7 @@ impl Adapter for FakeAdapter {
     }
 
     fn get(&self, _tenant: &str, sandbox_id: &str, path: &str, limit: usize) -> AResult<Vec<u8>> {
-        self.gate("get")?;
+        self.call("get", sandbox_id)?;
         let mut state = self.lock();
         let data = Self::guest(&mut state, sandbox_id)?
             .files
@@ -209,34 +296,40 @@ impl Adapter for FakeAdapter {
     }
 
     fn stop(&self, _tenant: &str, sandbox_id: &str) -> AResult<()> {
-        self.gate("stop")?;
+        self.call("stop", sandbox_id)?;
         let mut state = self.lock();
         Self::guest(&mut state, sandbox_id)?.running = false;
         Ok(())
     }
 
     fn start(&self, _tenant: &str, sandbox_id: &str) -> AResult<()> {
-        self.gate("start")?;
+        self.call("start", sandbox_id)?;
         let mut state = self.lock();
         Self::guest(&mut state, sandbox_id)?.running = true;
         Ok(())
     }
 
     fn snapshot(&self, spec: &SnapshotSpec) -> AResult<Capture> {
-        self.gate("snapshot")?;
+        self.call("snapshot", &spec.sandbox_id)?;
         let mut state = self.lock();
-        let files = Self::guest(&mut state, &spec.sandbox_id)?.files.clone();
+        let guest = Self::guest(&mut state, &spec.sandbox_id)?;
+        // A running root is not a `stopped` generation: refuse rather than label a live
+        // filesystem as quiesced (§5.4). The caller must stop first.
+        if guest.running {
+            return Err(AdapterError::Failed("guest_running"));
+        }
+        let files = guest.files.clone();
         let bytes = files.values().map(|v| v.len() as u64).sum();
         state.snapshots.insert(spec.snapshot_id.clone(), files);
         Ok(Capture { bytes })
     }
 
-    fn branch(&self, _tenant: &str, snapshot_id: &str, spec: &CreateSpec) -> AResult<Created> {
-        self.gate("branch")?;
+    fn branch(&self, spec: &BranchSpec) -> AResult<Created> {
+        self.call("branch", &spec.sandbox_id)?;
         let mut state = self.lock();
         let files = state
             .snapshots
-            .get(snapshot_id)
+            .get(&spec.snapshot_id)
             .cloned()
             .ok_or(AdapterError::NotFound)?;
         state.guests.insert(
@@ -246,11 +339,13 @@ impl Adapter for FakeAdapter {
                 running: false,
             },
         );
-        Ok(Created { fence_ok: true })
+        Ok(Created {
+            fence_ok: !self.fence.contains("branch"),
+        })
     }
 
     fn destroy(&self, _tenant: &str, sandbox_id: &str) -> AResult<()> {
-        self.gate("destroy")?;
+        self.call("destroy", sandbox_id)?;
         self.lock()
             .guests
             .remove(sandbox_id)
@@ -332,8 +427,36 @@ mod tests {
             .unwrap();
         assert_eq!(cap.bytes, 7);
         a.destroy("t1", "s1").unwrap();
-        let made = a.branch("t1", "snap-1", &spec("s2")).unwrap();
+        let made = a
+            .branch(&BranchSpec {
+                tenant: "t1".into(),
+                sandbox_id: "s2".into(),
+                snapshot_id: "snap-1".into(),
+            })
+            .unwrap();
         assert!(made.fence_ok);
         assert_eq!(a.get("t1", "s2", "/w/a", 16).unwrap(), b"payload".to_vec());
+    }
+
+    /// The fake is the contract's only executable statement: a capture of a running root is
+    /// refused, so a handler that skips `stop` cannot get a generation.
+    #[test]
+    fn a_running_guest_is_not_captured() {
+        let a = FakeAdapter::new();
+        a.create(&spec("s1")).unwrap();
+        a.exec(&exec(crate::EXEC_CAP)).unwrap();
+        assert!(a.is_running("s1"));
+        let spec = SnapshotSpec {
+            tenant: "t1".into(),
+            sandbox_id: "s1".into(),
+            snapshot_id: "snap-1".into(),
+            name: "n".into(),
+        };
+        assert!(matches!(
+            a.snapshot(&spec),
+            Err(AdapterError::Failed("guest_running"))
+        ));
+        a.stop("t1", "s1").unwrap();
+        assert!(a.snapshot(&spec).is_ok());
     }
 }

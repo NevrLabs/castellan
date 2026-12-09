@@ -210,6 +210,15 @@ async fn status_of(app: &Router, token: &str, sandbox: &str) -> String {
     body["status"].as_str().expect("status").to_string()
 }
 
+/// The stored status, without going through a route that may itself be the thing under test.
+async fn stored_status(client: &tokio_postgres::Client, id: &str) -> String {
+    client
+        .query_one("select status from sandbox where id = $1", &[&id])
+        .await
+        .unwrap()
+        .get(0)
+}
+
 // ---------------------------------------------------------------------------------------
 // Credentials
 // ---------------------------------------------------------------------------------------
@@ -324,6 +333,39 @@ async fn a_wrong_secret_for_a_known_token_id_is_refused_without_disclosing_state
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body["error"], "invalid_credential");
+
+    // N9: an expired and a revoked id with a wrong secret look exactly like any other wrong
+    // secret. Seeded directly so their state is unambiguous.
+    let client = raw(&url).await;
+    client
+        .batch_execute(&format!(
+            "insert into token (id, tenant_id, principal_id, hash, issued_by, created_at, expires_at) values
+               ('0000000000000004', 't1', 'p-human', '{}', 'p-human', 1, 1);
+             insert into token (id, tenant_id, principal_id, hash, issued_by, created_at, revoked_at) values
+               ('0000000000000005', 't1', 'p-human', '{}', 'p-human', 1, 2);",
+            castellan_api::auth::hash(HUMAN_SECRET),
+            castellan_api::auth::hash(HUMAN_SECRET),
+        ))
+        .await
+        .unwrap();
+    for id in ["0000000000000004", "0000000000000005"] {
+        let (status, body) = send(
+            &app,
+            request(
+                "GET",
+                "/v1/sandboxes",
+                Some(&token(id, OTHER_SECRET)),
+                None,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{id}");
+        assert_eq!(
+            body["error"], "invalid_credential",
+            "{id}: the state leaked through a wrong secret"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1172,9 +1214,11 @@ async fn a_failed_destroy_leaves_a_retryable_row() {
     );
 }
 
-/// M3: nothing can be in flight at start, so a `creating` row is a dead create.
+/// N11: startup reconciles what a dead process left — a `creating` row, a `snapshotting`
+/// row, and a `pending` snapshot with the idempotency key that named it — and `Db::open`
+/// alone does not, because `bootstrap` opens the same catalog beside a live control plane.
 #[tokio::test]
-async fn creating_rows_are_failed_at_start() {
+async fn startup_reconciles_interrupted_work() {
     let url = fresh_db().await;
     let _ = app(&url).await;
     let _ = seed(&url).await;
@@ -1182,19 +1226,51 @@ async fn creating_rows_are_failed_at_start() {
     client
         .batch_execute(
             "insert into sandbox (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at)
-             values ('sb-stale', 't1', 'img-1', 'ephemeral', 'creating', 'p-human', 1, 1)",
+             values ('sb-stale', 't1', 'img-1', 'ephemeral', 'creating', 'p-human', 1, 1),
+                    ('sb-snap', 't1', 'img-1', 'ephemeral', 'snapshotting', 'p-human', 2, 2);
+             insert into snapshot (id, tenant_id, sandbox_id, name, state, created_by, created_at)
+             values ('sn-pending', 't1', 'sb-snap', 'n', 'pending', 'p-human', 2);
+             insert into idempotency
+               (tenant_id, principal_id, key, operation, fingerprint, resource_id, created_at)
+             values ('t1', 'p-human', 'k-pending', 'POST /v1/sandboxes/sb-snap/snapshots',
+                     'f', 'sn-pending', 2)",
         )
         .await
         .unwrap();
 
+    // Opening the catalog is not starting the control plane: nothing is reconciled yet.
     Db::open(&url).await.unwrap();
+    assert_eq!(stored_status(&client, "sb-stale").await, "creating");
+    assert_eq!(stored_status(&client, "sb-snap").await, "snapshotting");
 
-    let status: String = client
-        .query_one("select status from sandbox where id = 'sb-stale'", &[])
+    Db::open(&url)
+        .await
+        .unwrap()
+        .reconcile_startup()
+        .await
+        .unwrap();
+
+    assert_eq!(stored_status(&client, "sb-stale").await, "failed");
+    // The local copy is kept and the state is one a user can leave (§3 failure edge).
+    assert_eq!(stored_status(&client, "sb-snap").await, "stopped");
+    let snapshots: i64 = client
+        .query_one("select count(*) from snapshot", &[])
         .await
         .unwrap()
         .get(0);
-    assert_eq!(status, "failed");
+    assert_eq!(snapshots, 0, "a pending snapshot survived a restart");
+    let keys: i64 = client
+        .query_one(
+            "select count(*) from idempotency where key = 'k-pending'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        keys, 0,
+        "the key that named the lost capture is still spent"
+    );
 }
 
 /// M5: the fake honours snapshot contents, so a branch works after its parent is destroyed
@@ -1317,7 +1393,7 @@ async fn a_hung_adapter_answers_a_deadline_and_the_server_keeps_serving() {
     let db = Db::open(&url).await.unwrap();
     let slow = router_with(
         db,
-        Arc::new(FakeAdapter::with_delay(Duration::from_millis(400))),
+        Arc::new(FakeAdapter::new().slow(Duration::from_millis(400))),
         Duration::from_millis(50),
     );
     let (status, body) = send(
@@ -1350,10 +1426,17 @@ async fn lists_are_bounded_and_page_by_cursor() {
     let fx = seed(&url).await;
 
     let client = raw(&url).await;
+    // 251 of each list, so the cap has something to cut on all three.
     client
         .batch_execute(
             "insert into sandbox (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at)
              select 'sb-' || lpad(n::text, 8, '0'), 't1', 'img-1', 'ephemeral', 'destroyed', 'p-human', n, n
+             from generate_series(1, 251) as n;
+             insert into lease (id, tenant_id, sandbox_id, fencing_token, expires_at, released_at, created_at)
+             select 'l-' || lpad(n::text, 8, '0'), 't1', 'sb-' || lpad(n::text, 8, '0'), n, 2, 1, n
+             from generate_series(1, 251) as n;
+             insert into token (id, tenant_id, principal_id, hash, issued_by, created_at)
+             select 'tk-' || lpad(n::text, 7, '0'), 't1', 'p-human', repeat('ab', 32), 'p-human', n
              from generate_series(1, 251) as n",
         )
         .await
@@ -1362,24 +1445,26 @@ async fn lists_are_bounded_and_page_by_cursor() {
     let db = Db::open(&url).await.unwrap();
     let app = router(db, Arc::new(FakeAdapter::new()));
 
-    let (status, page) = send(
-        &app,
-        request(
-            "GET",
-            "/v1/sandboxes?limit=1000",
-            Some(&fx.human),
-            None,
-            None,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let rows = page.as_array().unwrap();
-    assert_eq!(
-        rows.len(),
-        castellan_api::LIST_CAP as usize,
-        "a list exceeded the cap"
-    );
+    // The cap holds on every list, not only on sandboxes, and every item carries the
+    // position a client pages from (a lease without `created_at` could not be paged past).
+    for path in [
+        "/v1/sandboxes?limit=1000",
+        "/v1/leases?limit=1000",
+        "/v1/tokens?limit=1000",
+    ] {
+        let (status, page) = send(&app, request("GET", path, Some(&fx.human), None, None)).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        let rows = page.as_array().unwrap();
+        assert_eq!(
+            rows.len(),
+            castellan_api::LIST_CAP as usize,
+            "{path}: a list exceeded the cap"
+        );
+        assert!(
+            rows[0]["created_at"].is_i64(),
+            "{path}: no position to page from"
+        );
+    }
 
     let (status, page) = send(
         &app,
@@ -1389,6 +1474,9 @@ async fn lists_are_bounded_and_page_by_cursor() {
     assert_eq!(status, StatusCode::OK);
     let first = page.as_array().unwrap();
     assert_eq!(first.len(), 2);
+    // Newest first: the default page is what an operator wants, not the oldest rows.
+    assert_eq!(first[0]["id"], "sb-00000251");
+    assert_eq!(first[1]["id"], "sb-00000250");
     let last = &first[1];
     let cursor = format!(
         "{}:{}",
@@ -1409,7 +1497,37 @@ async fn lists_are_bounded_and_page_by_cursor() {
     assert_eq!(status, StatusCode::OK);
     let second = page.as_array().unwrap();
     assert_eq!(second.len(), 2);
-    assert!(second[0]["id"] != last["id"], "the cursor did not advance");
+    // Exact ids: "differs from the previous page's last id" is also true when the cursor is
+    // ignored and page two is page one again.
+    assert_eq!(second[0]["id"], "sb-00000249", "the cursor did not advance");
+    assert_eq!(second[1]["id"], "sb-00000248");
+
+    // The lease list pages from its own item, which is what N8 was missing.
+    let (_, leases) = send(
+        &app,
+        request("GET", "/v1/leases?limit=2", Some(&fx.human), None, None),
+    )
+    .await;
+    let lease = &leases.as_array().unwrap()[1];
+    assert_eq!(lease["id"], "l-00000250");
+    let cursor = format!(
+        "{}:{}",
+        lease["created_at"].as_i64().unwrap(),
+        lease["id"].as_str().unwrap()
+    );
+    let (status, page) = send(
+        &app,
+        request(
+            "GET",
+            &format!("/v1/leases?limit=2&after={cursor}"),
+            Some(&fx.human),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page.as_array().unwrap()[0]["id"], "l-00000249");
 
     // A malformed cursor is refused, not ignored.
     let (status, _) = send(
@@ -2044,5 +2162,527 @@ async fn a_refused_cli_get_exits_non_zero_and_writes_nothing() {
     match castellan_api::cli::run(&base, &fx.human, &args).await {
         Err(Error::BadRequest("idempotency_key_invalid")) => {}
         other => panic!("a control character in the key must be refused: {other:?}"),
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Fix round 2: fence, snapshot ordering, the start route, and the route-level guards
+// ---------------------------------------------------------------------------------------
+
+/// N1: `fence_ok: false` means the guest booted and could not be attested. §9 says a failed
+/// fence stops the isolate, so the handler destroys it before the row is called failed — and
+/// the row is still `failed`, which a DELETE can retry.
+#[tokio::test]
+async fn a_failed_fence_destroys_the_guest_and_leaves_a_retryable_row() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::unfenced(&["create"]));
+    let (app, _) = app_with(&url, fake.clone()).await;
+    let fx = seed(&url).await;
+
+    let (status, body) = create(&app, &fx.human, "k-fence").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+
+    let client = raw(&url).await;
+    let row = client
+        .query_one("select id, status from sandbox", &[])
+        .await
+        .unwrap();
+    let sandbox: String = row.get(0);
+    assert_eq!(row.get::<_, String>(1), "failed");
+    assert!(
+        !fake.exists(&sandbox),
+        "a guest whose fence failed is still running"
+    );
+    let keys: i64 = client
+        .query_one(
+            "select count(*) from idempotency where key = 'k-fence'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(keys, 0, "the failed attempt spent its key");
+
+    // Retryable: `failed` has a `-> destroyed` edge, and there is nothing left to kill.
+    let (status, _) = send(
+        &app,
+        request(
+            "DELETE",
+            &format!("/v1/sandboxes/{sandbox}"),
+            Some(&fx.human),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(stored_status(&client, &sandbox).await, "destroyed");
+
+    // The branch path is the same rule: §9's branch quarantine failed, so the guest dies.
+    let url2 = fresh_db().await;
+    let fake2 = Arc::new(FakeAdapter::unfenced(&["branch"]));
+    let (app2, _) = app_with(&url2, fake2.clone()).await;
+    let fx2 = seed(&url2).await;
+    let (_, created) = create(&app2, &fx2.human, "k-1").await;
+    let (status, snap) = snapshot_of(&app2, &fx2.human, &id(&created), "s", "k-snap").await;
+    assert_eq!(status, StatusCode::CREATED, "{snap}");
+    let (status, body) = send(
+        &app2,
+        request(
+            "POST",
+            &format!("/v1/snapshots/{}/branches", id(&snap)),
+            Some(&fx2.human),
+            Some(json!({})),
+            Some("k-br"),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    let client2 = raw(&url2).await;
+    let row = client2
+        .query_one("select id from sandbox where status = 'failed'", &[])
+        .await
+        .unwrap();
+    let branch: String = row.get(0);
+    assert!(
+        !fake2.exists(&branch),
+        "an unfenced branch is still running"
+    );
+    let keys: i64 = client2
+        .query_one("select count(*) from idempotency where key = 'k-br'", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(keys, 0, "the failed branch spent its key");
+}
+
+/// N2: §5.4 — a snapshot of a running isolate stops it, captures it and starts it again, in
+/// that order, and the row reports the state the backend is really in.
+#[tokio::test]
+async fn a_snapshot_stops_captures_and_starts_in_that_order() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, _) = app_with(&url, fake.clone()).await;
+    let fx = seed(&url).await;
+
+    let (_, created) = create(&app, &fx.human, "k-1").await;
+    let sandbox = id(&created);
+    let (status, _) = send(
+        &app,
+        request(
+            "POST",
+            &format!("/v1/sandboxes/{sandbox}/exec"),
+            Some(&fx.human),
+            Some(json!({ "argv": ["true"] })),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(fake.is_running(&sandbox));
+
+    let (status, snap) = snapshot_of(&app, &fx.human, &sandbox, "s", "k-snap").await;
+    assert_eq!(status, StatusCode::CREATED, "{snap}");
+    assert_eq!(
+        fake.calls()
+            .iter()
+            .filter(|c| c.ends_with(&sandbox))
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec![
+            format!("create:{sandbox}"),
+            format!("exec:{sandbox}"),
+            format!("stop:{sandbox}"),
+            format!("snapshot:{sandbox}"),
+            format!("start:{sandbox}"),
+        ],
+        "the capture did not stop the guest first and start it after"
+    );
+    assert!(fake.is_running(&sandbox));
+    assert_eq!(status_of(&app, &fx.human, &sandbox).await, "running");
+}
+
+/// N2: a failed restart must not leave the row claiming `running`. The generation is
+/// committed, the guest is stopped, and the row says `stopped` — a retry replays it.
+#[tokio::test]
+async fn a_failed_restart_leaves_the_row_stopped() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::failing(&["start"]));
+    let (app, _) = app_with(&url, fake.clone()).await;
+    let fx = seed(&url).await;
+
+    let (_, created) = create(&app, &fx.human, "k-1").await;
+    let sandbox = id(&created);
+    let (status, _) = send(
+        &app,
+        request(
+            "POST",
+            &format!("/v1/sandboxes/{sandbox}/exec"),
+            Some(&fx.human),
+            Some(json!({ "argv": ["true"] })),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = snapshot_of(&app, &fx.human, &sandbox, "s", "k-snap").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(
+        status_of(&app, &fx.human, &sandbox).await,
+        "stopped",
+        "the row claims a guest the backend did not start"
+    );
+    assert!(!fake.is_running(&sandbox));
+
+    // The generation is committed, so the retry is the stored snapshot, not a second capture.
+    let (status, again) = snapshot_of(&app, &fx.human, &sandbox, "s", "k-snap").await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+}
+
+/// N3: `stopped` had no way out; `POST /start` is that way (§3 `Stopped -> Running`), and a
+/// destroyed sandbox still refuses it.
+#[tokio::test]
+async fn a_stopped_sandbox_can_be_started_again() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, _) = app_with(&url, fake.clone()).await;
+    let fx = seed(&url).await;
+
+    let (_, created) = create(&app, &fx.human, "k-1").await;
+    let sandbox = id(&created);
+    let (status, _) = snapshot_of(&app, &fx.human, &sandbox, "s", "k-snap").await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(status_of(&app, &fx.human, &sandbox).await, "stopped");
+
+    // A stopped sandbox has no live process: exec is refused until it is started.
+    let exec = |app: &Router| {
+        let sandbox = sandbox.clone();
+        let app = app.clone();
+        let fx = fx.human.clone();
+        async move {
+            send(
+                &app,
+                request(
+                    "POST",
+                    &format!("/v1/sandboxes/{sandbox}/exec"),
+                    Some(&fx),
+                    Some(json!({ "argv": ["true"] })),
+                    None,
+                ),
+            )
+            .await
+        }
+    };
+    assert_eq!(exec(&app).await.0, StatusCode::CONFLICT);
+
+    let (status, body) = send(
+        &app,
+        request(
+            "POST",
+            &format!("/v1/sandboxes/{sandbox}/start"),
+            Some(&fx.human),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(status_of(&app, &fx.human, &sandbox).await, "running");
+    assert!(fake.is_running(&sandbox));
+    assert_eq!(exec(&app).await.0, StatusCode::OK);
+
+    // Destroyed is terminal, and a start is not a way around it.
+    let (status, _) = send(
+        &app,
+        request(
+            "DELETE",
+            &format!("/v1/sandboxes/{sandbox}"),
+            Some(&fx.human),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = send(
+        &app,
+        request(
+            "POST",
+            &format!("/v1/sandboxes/{sandbox}/start"),
+            Some(&fx.human),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+}
+
+/// N5/N6: a create that outlives the request deadline finishes in its spawned task, and a
+/// failing one frees its key there: a dropped request future never spends it on a failed row.
+#[tokio::test]
+async fn a_create_past_the_deadline_finishes_in_its_spawned_task() {
+    let url = fresh_db().await;
+    // The catalog first: `seed` writes rows into the schema `Db::open` creates.
+    let db = Db::open(&url).await.unwrap();
+    let fx = seed(&url).await;
+    let slow = router_with(
+        db,
+        Arc::new(FakeAdapter::new().slow(Duration::from_millis(300))),
+        Duration::from_millis(50),
+    );
+
+    let (status, body) = create(&slow, &fx.human, "k-slow").await;
+    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{body}");
+
+    // The task outlives the request. Give it the fake's delay plus room, then read the row.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let client = raw(&url).await;
+    let row = client
+        .query_one("select id, status from sandbox", &[])
+        .await
+        .unwrap();
+    let sandbox: String = row.get(0);
+    assert_eq!(
+        row.get::<_, String>(1),
+        "ready",
+        "the spawned create did not finish after the request was dropped"
+    );
+    // The key produced a real resource: the retry is a replay, not a second sandbox.
+    let (status, again) = create(&slow, &fx.human, "k-slow").await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(id(&again), sandbox);
+    let rows: i64 = client
+        .query_one("select count(*) from sandbox", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(rows, 1);
+
+    // And the failing case: the row is `failed` and the key is free, even though the only
+    // waiter was dropped at the deadline.
+    let url2 = fresh_db().await;
+    let db2 = Db::open(&url2).await.unwrap();
+    let fx2 = seed(&url2).await;
+    let broken = router_with(
+        db2,
+        Arc::new(FakeAdapter::failing(&["create"]).slow(Duration::from_millis(300))),
+        Duration::from_millis(50),
+    );
+    let (status, _) = create(&broken, &fx2.human, "k-slow-fail").await;
+    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let client2 = raw(&url2).await;
+    let row = client2
+        .query_one("select status from sandbox", &[])
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, String>(0), "failed");
+    let keys: i64 = client2
+        .query_one(
+            "select count(*) from idempotency where key = 'k-slow-fail'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(keys, 0, "a failed create past the deadline kept its key");
+}
+
+/// N7: the adapter's own deadline is a 504 with its own code, never a 501.
+#[tokio::test]
+async fn an_adapter_deadline_is_a_504() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::timing_out(&["exec"]));
+    let (app, _) = app_with(&url, fake).await;
+    let fx = seed(&url).await;
+    let (_, created) = create(&app, &fx.human, "k-1").await;
+    let (status, body) = send(
+        &app,
+        request(
+            "POST",
+            &format!("/v1/sandboxes/{}/exec", id(&created)),
+            Some(&fx.human),
+            Some(json!({ "argv": ["true"] })),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{body}");
+    assert_eq!(body["error"], "exec_deadline");
+}
+
+/// N4/N10: the lifecycle table is enforced by the catalog, and entering a state two requests
+/// can race for is a compare-and-set.
+#[tokio::test]
+async fn status_transitions_are_cas_and_the_table_is_enforced() {
+    let url = fresh_db().await;
+    let (app, db) = app(&url).await;
+    let fx = seed(&url).await;
+    let (_, created) = create(&app, &fx.human, "k-1").await;
+    let sandbox = id(&created);
+
+    assert!(
+        db.set_status_from("t1", &sandbox, Status::Ready, Status::Running)
+            .await
+            .unwrap(),
+        "the first request to claim the transition lost it"
+    );
+    assert!(
+        !db.set_status_from("t1", &sandbox, Status::Ready, Status::Running)
+            .await
+            .unwrap(),
+        "two requests both entered `running` from `ready`"
+    );
+    // The edge table is enforced by the catalog, not only by a route guard.
+    assert!(matches!(
+        db.set_status("t1", &sandbox, Status::Creating).await,
+        Err(Error::Conflict("invalid_transition"))
+    ));
+}
+
+/// N10: the route-level guards, each with something that fails if it is deleted.
+#[tokio::test]
+async fn the_route_guards_are_exercised() {
+    let url = fresh_db().await;
+    let (app, _) = app(&url).await;
+    let fx = seed(&url).await;
+    let (_, created) = create(&app, &fx.human, "k-1").await;
+    let sandbox = id(&created);
+
+    // argv bounds, at the route.
+    for argv in [json!([]), json!(vec!["a"; 65])] {
+        let (status, body) = send(
+            &app,
+            request(
+                "POST",
+                &format!("/v1/sandboxes/{sandbox}/exec"),
+                Some(&fx.human),
+                Some(json!({ "argv": argv })),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    // Path validation, at the route and on both verbs.
+    for method in ["PUT", "GET"] {
+        let (status, body) = send(
+            &app,
+            request(
+                method,
+                &format!("/v1/sandboxes/{sandbox}/files?path=relative"),
+                Some(&fx.human),
+                None,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{method}: {body}");
+    }
+
+    // The status guard on write *and* read: a stopped sandbox has no live filesystem.
+    let (status, _) = snapshot_of(&app, &fx.human, &sandbox, "s", "k-snap").await;
+    assert_eq!(status, StatusCode::CREATED);
+    for method in ["PUT", "GET"] {
+        let (status, body) = send(
+            &app,
+            request(
+                method,
+                &format!("/v1/sandboxes/{sandbox}/files?path=/w/a"),
+                Some(&fx.human),
+                None,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::CONFLICT,
+            "{method} on a stopped sandbox: {body}"
+        );
+    }
+
+    // Minting is confined to the caller's tenant: another tenant's principal is not found,
+    // not a grant.
+    let (status, body) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/tokens",
+            Some(&fx.human),
+            Some(json!({ "principal_id": "p-other" })),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
+/// N10: the composite keys are a database fact. A child row naming another tenant's parent is
+/// refused by Postgres, not by a handler that might forget.
+#[tokio::test]
+async fn a_cross_tenant_child_row_is_refused_by_the_key() {
+    let url = fresh_db().await;
+    let (app, _) = app(&url).await;
+    let fx = seed(&url).await;
+    let (_, created) = create(&app, &fx.human, "k-1").await;
+    let sandbox = id(&created);
+
+    let client = raw(&url).await;
+    for sql in [
+        format!(
+            "insert into snapshot (id, tenant_id, sandbox_id, name, state, created_by, created_at)
+             values ('sn-x', 't2', '{sandbox}', 'n', 'committed', 'p-other', 1)"
+        ),
+        format!(
+            "insert into lease (id, tenant_id, sandbox_id, fencing_token, expires_at, created_at)
+             values ('l-x', 't2', '{sandbox}', 1, 2, 1)"
+        ),
+        "insert into token (id, tenant_id, principal_id, hash, issued_by, created_at)
+         values ('tk-x', 't2', 'p-human', 'aa', 'p-other', 1)"
+            .to_string(),
+    ] {
+        match client.execute(&sql, &[]).await {
+            Err(e) => assert_eq!(
+                e.code(),
+                Some(&tokio_postgres::error::SqlState::FOREIGN_KEY_VIOLATION),
+                "{sql}"
+            ),
+            Ok(_) => panic!("a cross-tenant child row was accepted: {sql}"),
+        }
+    }
+}
+
+/// N15: a second `bootstrap` on one tenant name adds a human instead of a second tenant, so a
+/// lost last credential has a way back that is not hand-written SQL.
+#[tokio::test]
+async fn bootstrap_twice_reuses_the_tenant() {
+    let url = fresh_db().await;
+    let db = Db::open(&url).await.unwrap();
+    let (tenant, first, _, token_one) = db.bootstrap("acme", "operator").await.unwrap();
+    let (again, second, _, token_two) = db.bootstrap("acme", "operator-2").await.unwrap();
+    assert_eq!(tenant, again, "bootstrap created a second tenant");
+    assert_ne!(first, second);
+
+    let client = raw(&url).await;
+    let tenants: i64 = client
+        .query_one("select count(*) from tenant", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(tenants, 1);
+
+    // Both credentials authenticate: the recovery token is a real credential.
+    let app = router(db, Arc::new(FakeAdapter::new()));
+    for token in [token_one, token_two] {
+        let (status, body) = send(
+            &app,
+            request("GET", "/v1/sandboxes", Some(&token), None, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
     }
 }

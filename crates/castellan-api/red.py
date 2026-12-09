@@ -76,13 +76,14 @@ CASES = {
     "snapshot-cleanup": [
         (
             "src/http.rs",
-            "            let _ = state\n"
-            "                .db\n"
-            "                .set_status(&tenant, &sandbox_id, Status::Stopped)\n"
-            "                .await;\n"
-            "            let _ = state.db.discard_snapshot(&tenant, &snapshot_id).await;\n"
-            "            let _ = state.db.release_key(&tenant, &principal.id, &key).await;\n",
-            "            let _ = (&tenant, &sandbox_id, &snapshot_id, &key);\n",
+            "        // Snapshotting -> Stopped: the local copy is kept, nothing is published.\n"
+            "        let _ = state\n"
+            "            .db\n"
+            "            .set_status(&tenant, &sandbox_id, Status::Stopped)\n"
+            "            .await;\n"
+            "        let _ = state.db.discard_snapshot(&tenant, &snapshot_id).await;\n"
+            "        let _ = state.db.release_key(&tenant, &principal.id, &key).await;\n",
+            "        let _ = (&tenant, &sandbox_id, &snapshot_id, &key);\n",
         )
     ],
     # M3: the catalog is written before the backend destroys anything.
@@ -146,11 +147,74 @@ CASES = {
         ),
         (
             "src/catalog.rs",
-            '                "select id, sandbox_id, fencing_token, expires_at, released_at from lease\n'
+            '                "select id, sandbox_id, fencing_token, expires_at, released_at, created_at\n'
+            "                 from lease\n"
             "                 where tenant_id = $1\n",
-            '                "select id, sandbox_id, fencing_token, expires_at, released_at from lease\n'
+            '                "select id, sandbox_id, fencing_token, expires_at, released_at, created_at\n'
+            "                 from lease\n"
             "                 where ($1::text is not null)\n",
         ),
+    ],
+    # N1: a failed fence marks the row `failed` and leaves the guest running.
+    "fence-destroy": [
+        (
+            "src/http.rs",
+            "        // and leave the row `failed` (a DELETE retries it) even if the destroy fails.\n"
+            "        let destroyed = destroy_guest(&state, &principal.tenant_id, &id).await;\n",
+            "        // and leave the row `failed` (a DELETE retries it) even if the destroy fails.\n"
+            "        let destroyed = true; // red: the guest is left running\n",
+        )
+    ],
+    # N2: the capture is taken without stopping the guest, so the backend must refuse it.
+    "snapshot-order": [
+        (
+            "src/http.rs",
+            "    if was_running {\n"
+            "        // v1 captures a stopped isolate only; the stop is the caller's job, not the\n",
+            "    if false && was_running {\n"
+            "        // red: capture without stopping first\n"
+            "        // v1 captures a stopped isolate only; the stop is the caller's job, not the\n",
+        )
+    ],
+    # N2: a failed restart writes `running` back whatever the backend did (the old bug).
+    "snapshot-restart": [
+        (
+            "src/http.rs",
+            "            Err(e) => {\n"
+            "                let _ = state\n"
+            "                    .db\n"
+            "                    .set_status(&tenant, &sandbox_id, Status::Stopped)\n"
+            "                    .await;\n"
+            "                return Err(e);\n"
+            "            }\n",
+            "            Err(_) => Status::Running, // red: the row claims a running guest\n",
+        )
+    ],
+    # N5: the key is released by the handler, so a dropped future keeps it spent.
+    "key-release": [
+        (
+            "src/http.rs",
+            "    let _ = state\n"
+            "        .db\n"
+            "        .release_key(&principal.tenant_id, &principal.id, key)\n"
+            "        .await;\n"
+            "}\n",
+            "    let _ = (key, &principal.id); // red: the failed attempt keeps its key\n"
+            "}\n",
+        )
+    ],
+    # N11: startup does not reconcile a row left `snapshotting`.
+    "reconcile-startup": [
+        (
+            "src/catalog.rs",
+            "        tx.execute(\n"
+            "            \"update sandbox set status = 'stopped', updated_at = $1 where status = 'snapshotting'\",\n"
+            "            &[&now],\n"
+            "        )\n"
+            "        .await\n"
+            "        .map_err(db)?;\n",
+            "        // red: a restart leaves `snapshotting` rows behind\n",
+        )
     ],
 }
 

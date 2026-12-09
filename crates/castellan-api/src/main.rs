@@ -85,9 +85,9 @@ async fn serve(args: &[String]) -> Result<()> {
     let addr: SocketAddr = bind
         .parse()
         .map_err(|_| Error::BadRequest("invalid_bind"))?;
-    if !addr.ip().is_loopback() {
-        return Err(Error::BadRequest("bind_must_be_loopback"));
-    }
+    // No cleartext bearer tokens on a reachable address: loopback only until there is a TLS
+    // door. The rule lives in `http::loopback_only` so a check can exercise it.
+    http::loopback_only(addr)?;
     // Fails closed: a foreign or unknown schema version aborts here, before any listener.
     let db = Db::open(&database_url()?).await?;
     let listener = tokio::net::TcpListener::bind(addr)
@@ -108,7 +108,7 @@ fn usage() {
          castellan-api bootstrap <tenant name> [human name]\n\
          env: CASTELLAN_DATABASE_URL, CASTELLAN_API_URL, CASTELLAN_TOKEN\n\n\
          sandbox create <image> [--kind ephemeral] [--key k]\n\
-         sandbox list | show <id> | destroy <id>\n\
+         sandbox list | show <id> | destroy <id> | start <id>\n\
          sandbox exec <id> -- <cmd>...\n\
          sandbox put <id> <local> <remote>\n\
          sandbox get <id> <remote> [--out file]\n\

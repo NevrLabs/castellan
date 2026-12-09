@@ -2,14 +2,18 @@
 //!
 //! Cross-tenant is 404, never 403 (the resource is not disclosed). Unknown routes are an
 //! explicit error, never a stub. One Authorization header per request and one deadline per
-//! request; a 32 KiB body cap on every route that reads a body. List responses are bounded
-//! by [`LIST_CAP`] and page by keyset cursor `?after=<created_at>:<id>` over the item's own
-//! `created_at` and `id`, which every list item carries.
+//! request, `/health` included; a 32 KiB body cap on every route that reads a body. List
+//! responses are bounded by [`LIST_CAP`] and page by keyset cursor
+//! `?after=<created_at>:<id>` over the item's own `created_at` and `id`, newest first,
+//! which every list item carries.
 //!
 //! Adapter calls are blocking, so each one runs in `spawn_blocking` under the request
-//! deadline: a hung backend answers 504 instead of pinning an async worker. Mutations that
-//! change the backend and then the catalog run in a spawned task, so a dropped request
-//! future (deadline, disconnecting client) cannot leave the two disagreeing.
+//! deadline: a hung backend answers 504 instead of pinning an async worker. Create, branch
+//! and snapshot run in a spawned task, so a dropped request future (deadline, disconnecting
+//! client) cannot leave the backend and the catalog disagreeing — the task also frees its
+//! idempotency key. Destroy is the exception: it runs inside the request, backend first, and
+//! a retry converges on `NotFound`, so a dropped future costs one retry and never a live
+//! guest behind a `destroyed` row.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,12 +28,12 @@ use axum::{Extension, Json, Router};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::adapter::{Adapter, AdapterError, CreateSpec, ExecSpec, SnapshotSpec};
+use crate::adapter::{Adapter, AdapterError, BranchSpec, CreateSpec, ExecSpec, SnapshotSpec};
 use crate::auth::{self, Kind, Principal};
 use crate::catalog::{After, Db, Reserve, Revoked};
 use crate::{
     AGENT_TOKEN_MAX_MS, BODY_CAP, EXEC_CAP, EXEC_DEADLINE, Error, LIST_CAP, LIST_DEFAULT,
-    REQUEST_TIMEOUT, Result, Status, can_transition,
+    REQUEST_TIMEOUT, Result, Status,
 };
 
 #[derive(Clone)]
@@ -56,21 +60,32 @@ pub fn router_with(db: Db, adapter: Arc<dyn Adapter>, deadline: Duration) -> Rou
             get(get_sandbox).delete(destroy_sandbox),
         )
         .route("/v1/sandboxes/{id}/exec", post(exec))
+        .route("/v1/sandboxes/{id}/start", post(start_sandbox))
         .route("/v1/sandboxes/{id}/files", put(put_file).get(get_file))
         .route("/v1/sandboxes/{id}/snapshots", post(snapshot))
         .route("/v1/snapshots/{id}/branches", post(branch))
         .route("/v1/leases", get(list_leases))
-        .layer(middleware::from_fn_with_state(state.clone(), authenticate))
-        .layer(middleware::from_fn(move |req, next| {
-            with_deadline(req, next, deadline)
-        }));
+        .layer(middleware::from_fn_with_state(state.clone(), authenticate));
 
     Router::new()
         .route("/health", get(health))
         .merge(api)
         .fallback(unknown)
         .layer(DefaultBodyLimit::max(BODY_CAP))
+        // Outermost, so `/health` and the fallback are bounded too: an unauthenticated
+        // request must not be able to hold a connection on a wedged catalog.
+        .layer(middleware::from_fn(move |req, next| {
+            with_deadline(req, next, deadline)
+        }))
         .with_state(state)
+}
+
+/// Cleartext bearer tokens stay on loopback until there is a TLS door.
+pub fn loopback_only(addr: std::net::SocketAddr) -> Result<()> {
+    if !addr.ip().is_loopback() {
+        return Err(Error::BadRequest("bind_must_be_loopback"));
+    }
+    Ok(())
 }
 
 pub async fn serve(
@@ -78,6 +93,12 @@ pub async fn serve(
     db: Db,
     adapter: Arc<dyn Adapter>,
 ) -> std::io::Result<()> {
+    // Reconcile before the first request, and not in `Db::open`: `bootstrap` opens the same
+    // catalog while this process may be running, and must not fail live creates.
+    if let Err(e) = db.reconcile_startup().await {
+        eprintln!("castellan-api: reconcile: {e}");
+        return Err(std::io::Error::other("catalog reconcile failed"));
+    }
     axum::serve(listener, router(db, adapter)).await
 }
 
@@ -94,6 +115,7 @@ impl IntoResponse for Error {
             Error::BadRequest(_) => StatusCode::BAD_REQUEST,
             Error::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             Error::Unavailable(_) => StatusCode::NOT_IMPLEMENTED,
+            Error::Deadline(_) => StatusCode::GATEWAY_TIMEOUT,
         };
         if matches!(&self, Error::Db(_) | Error::Schema(_) | Error::Adapter(_)) {
             // Local stderr only. Never a credential: nothing here carries one.
@@ -294,21 +316,10 @@ async fn create_sandbox(
                 image: body.image.clone(),
                 kind: body.kind.clone(),
             };
-            let task = tokio::spawn(create_now(
-                state.clone(),
-                principal.tenant_id.clone(),
-                id.clone(),
-                spec,
-            ));
-            // A failed attempt releases its key: the retry is a new attempt, not a replay
-            // of a row that is already `failed`.
-            if let Err(e) = task.await.map_err(join)? {
-                let _ = state
-                    .db
-                    .release_key(&principal.tenant_id, &principal.id, &key)
-                    .await;
-                return Err(e);
-            }
+            let task = tokio::spawn(create_now(state.clone(), principal.clone(), key, spec));
+            // The key is freed inside the task, not here: a future dropped at the deadline
+            // must not spend it on a row the backend has already failed.
+            task.await.map_err(join)??;
             let sandbox = state
                 .db
                 .sandbox(&principal.tenant_id, &id)
@@ -319,25 +330,66 @@ async fn create_sandbox(
     }
 }
 
-/// Backend first, catalog second, and a guest that outlived its row is killed.
-async fn create_now(state: AppState, tenant: String, id: String, spec: CreateSpec) -> Result<()> {
-    match run_adapter(state.adapter.clone(), move |a| a.create(&spec)).await {
-        Ok(created) if created.fence_ok => {}
-        Ok(_) => {
-            let _ = state.db.set_status(&tenant, &id, Status::Failed).await;
-            return Err(Error::Adapter("fence_attestation_failed".into()));
-        }
+/// A failed attempt is a `failed` row and a free key: the retry is a new attempt, not a
+/// replay of a row that already failed.
+async fn fail_attempt(state: &AppState, principal: &Principal, key: &str, id: &str) {
+    let _ = state
+        .db
+        .set_status(&principal.tenant_id, id, Status::Failed)
+        .await;
+    let _ = state
+        .db
+        .release_key(&principal.tenant_id, &principal.id, key)
+        .await;
+}
+
+/// Kill a guest the catalog will not own. `NotFound` is success: there is nothing to kill.
+async fn destroy_guest(state: &AppState, tenant: &str, id: &str) -> bool {
+    let (tenant, id) = (tenant.to_string(), id.to_string());
+    match run_adapter(state.adapter.clone(), move |a| a.destroy(&tenant, &id)).await {
+        Ok(()) | Err(Error::NotFound) => true,
+        Err(_) => false,
+    }
+}
+
+/// Backend first, catalog second; a guest whose fence failed is destroyed (§9).
+async fn create_now(
+    state: AppState,
+    principal: Principal,
+    key: String,
+    spec: CreateSpec,
+) -> Result<()> {
+    let id = spec.sandbox_id.clone();
+    let fence_ok = match run_adapter(state.adapter.clone(), move |a| a.create(&spec)).await {
+        // `create` returning `Err` leaves nothing running: nothing to clean up.
+        Ok(created) => created.fence_ok,
         Err(e) => {
-            let _ = state.db.set_status(&tenant, &id, Status::Failed).await;
+            fail_attempt(&state, &principal, &key, &id).await;
             return Err(e);
         }
+    };
+    if !fence_ok {
+        // §9: missing or failed fence stops the isolate. The guest booted, so the row is
+        // the only thing that can name it — destroy it before the row is called `failed`,
+        // and leave the row `failed` (a DELETE retries it) even if the destroy fails.
+        let destroyed = destroy_guest(&state, &principal.tenant_id, &id).await;
+        fail_attempt(&state, &principal, &key, &id).await;
+        let code = if destroyed {
+            "fence_attestation_failed"
+        } else {
+            "fence_attestation_failed_destroy_failed"
+        };
+        return Err(Error::Adapter(code.into()));
     }
-    if let Err(e) = state.db.set_status(&tenant, &id, Status::Ready).await {
+    if let Err(e) = state
+        .db
+        .set_status(&principal.tenant_id, &id, Status::Ready)
+        .await
+    {
         // The guest exists but the catalog no longer accepts it (a destroy raced the
         // create, or the connection died): kill the guest rather than leave it unowned.
-        let owned = state.adapter.clone();
-        let (tenant, id) = (tenant.clone(), id.clone());
-        let _ = run_adapter(owned, move |a| a.destroy(&tenant, &id)).await;
+        let _ = destroy_guest(&state, &principal.tenant_id, &id).await;
+        fail_attempt(&state, &principal, &key, &id).await;
         return Err(e);
     }
     Ok(())
@@ -396,11 +448,23 @@ async fn exec(
     if !matches!(sandbox.status, Status::Ready | Status::Running) {
         return Err(Error::Conflict("sandbox_not_ready"));
     }
-    if sandbox.status == Status::Ready {
-        state
+    // Ready -> Running is a transition two first-execs can race for. Losing the compare-and-
+    // set is fine only if the row really is running now: a snapshot that got there first
+    // must not be exec'd.
+    if sandbox.status == Status::Ready
+        && !state
             .db
-            .set_status(&principal.tenant_id, &id, Status::Running)
-            .await?;
+            .set_status_from(&principal.tenant_id, &id, Status::Ready, Status::Running)
+            .await?
+    {
+        let now = state
+            .db
+            .sandbox(&principal.tenant_id, &id)
+            .await?
+            .ok_or(Error::NotFound)?;
+        if now.status != Status::Running {
+            return Err(Error::Conflict("sandbox_not_ready"));
+        }
     }
     let spec = ExecSpec {
         tenant: principal.tenant_id.clone(),
@@ -417,6 +481,34 @@ async fn exec(
         "stderr": String::from_utf8_lossy(&out.stderr),
         "truncated": out.truncated,
     })))
+}
+
+/// §3 `Stopped -> Running` (and `Ready -> Running`): the way back out of `stopped`, which a
+/// snapshot leaves behind. Backend first, so a failed start leaves the row where it was.
+async fn start_sandbox(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    let sandbox = state
+        .db
+        .sandbox(&principal.tenant_id, &id)
+        .await?
+        .ok_or(Error::NotFound)?;
+    match sandbox.status {
+        // Already up: idempotent, and never a second start on a running guest.
+        Status::Running => {}
+        Status::Ready | Status::Stopped => {
+            let (tenant, owned) = (principal.tenant_id.clone(), id.clone());
+            run_adapter(state.adapter.clone(), move |a| a.start(&tenant, &owned)).await?;
+            state
+                .db
+                .set_status_from(&principal.tenant_id, &id, sandbox.status, Status::Running)
+                .await?;
+        }
+        _ => return Err(Error::Conflict("sandbox_not_startable")),
+    }
+    Ok(Json(json!({ "id": id, "status": "running" })))
 }
 
 #[derive(serde::Deserialize)]
@@ -561,12 +653,29 @@ async fn snapshot(
                 return Err(Error::Conflict("sandbox_not_ready"));
             }
             let was_running = sandbox.status == Status::Running;
-            // Snapshotting is published before the backend is asked, so a concurrent
-            // request sees the sandbox busy; the row itself stays pending and invisible.
-            state
+            // Compare-and-set from the status this handler read: two snapshots that both read
+            // `ready` cannot both enter `snapshotting`, so the adapter is asked once.
+            if !state
                 .db
-                .set_status(&principal.tenant_id, &id, Status::Snapshotting)
-                .await?;
+                .set_status_from(
+                    &principal.tenant_id,
+                    &id,
+                    sandbox.status,
+                    Status::Snapshotting,
+                )
+                .await?
+            {
+                // This attempt claimed the key and wrote a pending row; free both.
+                let _ = state
+                    .db
+                    .discard_snapshot(&principal.tenant_id, &snapshot_id)
+                    .await;
+                let _ = state
+                    .db
+                    .release_key(&principal.tenant_id, &principal.id, &key)
+                    .await;
+                return Err(Error::Conflict("sandbox_busy"));
+            }
             let spec = SnapshotSpec {
                 tenant: principal.tenant_id.clone(),
                 sandbox_id: id.clone(),
@@ -591,8 +700,9 @@ async fn snapshot(
     }
 }
 
-/// Take the capture, then commit it. A failure takes the §3 failure edge, publishes
-/// nothing and frees the key; a running sandbox is returned to running (§5.4).
+/// §5.4: stop, capture, commit, start. A running sandbox is stopped first and started again
+/// afterwards, and the row records what actually happened — the backend, not the handler,
+/// decides whether the guest is up. A failure publishes nothing and frees the key.
 async fn snapshot_now(
     state: AppState,
     principal: Principal,
@@ -603,22 +713,51 @@ async fn snapshot_now(
     let tenant = principal.tenant_id.clone();
     let sandbox_id = spec.sandbox_id.clone();
     let snapshot_id = spec.snapshot_id.clone();
-    match run_adapter(state.adapter.clone(), move |a| a.snapshot(&spec)).await {
-        Ok(_capture) => {}
-        Err(e) => {
-            // Snapshotting -> Stopped: the local copy is kept, nothing is published.
+    if was_running {
+        // v1 captures a stopped isolate only; the stop is the caller's job, not the
+        // backend's, so a capture can never be labelled better than it was.
+        let (t, i) = (tenant.clone(), sandbox_id.clone());
+        if let Err(e) = run_adapter(state.adapter.clone(), move |a| a.stop(&t, &i)).await {
+            // The stop failed, so the guest is still running: the row says so and nothing is
+            // published or spent.
             let _ = state
                 .db
-                .set_status(&tenant, &sandbox_id, Status::Stopped)
+                .set_status(&tenant, &sandbox_id, Status::Running)
                 .await;
             let _ = state.db.discard_snapshot(&tenant, &snapshot_id).await;
             let _ = state.db.release_key(&tenant, &principal.id, &key).await;
             return Err(e);
         }
     }
+    let capture = run_adapter(state.adapter.clone(), move |a| a.snapshot(&spec)).await;
+    if let Err(e) = capture {
+        // Snapshotting -> Stopped: the local copy is kept, nothing is published.
+        let _ = state
+            .db
+            .set_status(&tenant, &sandbox_id, Status::Stopped)
+            .await;
+        let _ = state.db.discard_snapshot(&tenant, &snapshot_id).await;
+        let _ = state.db.release_key(&tenant, &principal.id, &key).await;
+        return Err(e);
+    }
     state.db.commit_snapshot(&tenant, &snapshot_id).await?;
     let to = if was_running {
-        Status::Running
+        // The restart is part of the snapshot, not a courtesy: a row that says `running`
+        // over a stopped guest is a lie no other route would repair.
+        let (t, i) = (tenant.clone(), sandbox_id.clone());
+        match run_adapter(state.adapter.clone(), move |a| a.start(&t, &i)).await {
+            Ok(()) => Status::Running,
+            // The generation is committed. `start` leaving the guest as it was means it is
+            // still stopped, so the row says `stopped` and the caller is told: a retry with
+            // the same key replays the snapshot instead of believing the sandbox is up.
+            Err(e) => {
+                let _ = state
+                    .db
+                    .set_status(&tenant, &sandbox_id, Status::Stopped)
+                    .await;
+                return Err(e);
+            }
+        }
     } else {
         Status::Stopped
     };
@@ -677,27 +816,14 @@ async fn branch(
             Ok((StatusCode::OK, Json(sandbox)).into_response())
         }
         Reserve::New => {
-            let spec = CreateSpec {
+            let spec = BranchSpec {
                 tenant: principal.tenant_id.clone(),
                 sandbox_id: sandbox_id.clone(),
-                image: snap.sandbox_id.clone(),
-                kind: "ephemeral".to_string(),
+                snapshot_id: snap.id.clone(),
             };
-            let task = tokio::spawn(branch_now(
-                state.clone(),
-                principal.tenant_id.clone(),
-                sandbox_id.clone(),
-                snap.id.clone(),
-                spec,
-            ));
-            // A failed attempt releases its key, so a retry is a new attempt.
-            if let Err(e) = task.await.map_err(join)? {
-                let _ = state
-                    .db
-                    .release_key(&principal.tenant_id, &principal.id, &key)
-                    .await;
-                return Err(e);
-            }
+            let task = tokio::spawn(branch_now(state.clone(), principal.clone(), key, spec));
+            // The key is freed inside the task: a dropped request future must not spend it.
+            task.await.map_err(join)??;
             let sandbox = state
                 .db
                 .sandbox(&principal.tenant_id, &sandbox_id)
@@ -708,33 +834,40 @@ async fn branch(
     }
 }
 
+/// The branch half of [`create_now`]: the same fence rule, the same destroy, the same key.
 async fn branch_now(
     state: AppState,
-    tenant: String,
-    id: String,
-    snapshot_id: String,
-    spec: CreateSpec,
+    principal: Principal,
+    key: String,
+    spec: BranchSpec,
 ) -> Result<()> {
-    let branch_tenant = tenant.clone();
-    let made = run_adapter(state.adapter.clone(), move |a| {
-        a.branch(&branch_tenant, &snapshot_id, &spec)
-    })
-    .await;
-    match made {
-        Ok(created) if created.fence_ok => {}
-        Ok(_) => {
-            let _ = state.db.set_status(&tenant, &id, Status::Failed).await;
-            return Err(Error::Adapter("fence_attestation_failed".into()));
-        }
+    let id = spec.sandbox_id.clone();
+    let fence_ok = match run_adapter(state.adapter.clone(), move |a| a.branch(&spec)).await {
+        Ok(created) => created.fence_ok,
         Err(e) => {
-            let _ = state.db.set_status(&tenant, &id, Status::Failed).await;
+            fail_attempt(&state, &principal, &key, &id).await;
             return Err(e);
         }
+    };
+    if !fence_ok {
+        // §9: a branch boots with no network and no lease; a failed fence means it is
+        // running and unowned, so it is destroyed before the row is called failed.
+        let destroyed = destroy_guest(&state, &principal.tenant_id, &id).await;
+        fail_attempt(&state, &principal, &key, &id).await;
+        let code = if destroyed {
+            "fence_attestation_failed"
+        } else {
+            "fence_attestation_failed_destroy_failed"
+        };
+        return Err(Error::Adapter(code.into()));
     }
-    if let Err(e) = state.db.set_status(&tenant, &id, Status::Ready).await {
-        let owned = state.adapter.clone();
-        let (tenant, id) = (tenant.clone(), id.clone());
-        let _ = run_adapter(owned, move |a| a.destroy(&tenant, &id)).await;
+    if let Err(e) = state
+        .db
+        .set_status(&principal.tenant_id, &id, Status::Ready)
+        .await
+    {
+        let _ = destroy_guest(&state, &principal.tenant_id, &id).await;
+        fail_attempt(&state, &principal, &key, &id).await;
         return Err(e);
     }
     Ok(())
@@ -753,9 +886,8 @@ async fn destroy_sandbox(
     if sandbox.status == Status::Destroyed {
         return Ok(Json(json!({ "id": id, "status": "destroyed" })));
     }
-    if !can_transition(sandbox.status, Status::Destroyed) {
-        return Err(Error::Conflict("invalid_transition"));
-    }
+    // No edge guard here: every state but `destroyed` has a `-> destroyed` edge (the state
+    // diagram test pins that), so an unreachable branch would only look like a guard.
     // Backend first: a row marked `destroyed` in front of a live guest cannot be retried,
     // because the retry would take the early return above.
     let (tenant, owned) = (principal.tenant_id.clone(), id.clone());
@@ -812,14 +944,16 @@ async fn mint_token(
     if target == "human" && body.principal_id != principal.id {
         return Err(Error::Forbidden("cannot_mint_for_another_human"));
     }
+    // An allow-list, not a deny-list: a principal kind added to the schema later is refused
+    // here until someone decides what its expiry means.
+    let kind = Kind::parse(&target).ok_or(Error::Forbidden("unknown_principal_kind"))?;
     let now = crate::clock_ms()?;
-    let expires_at = match (target.as_str(), body.expires_at) {
-        ("agent", None) => return Err(Error::BadRequest("agent_token_requires_expiry")),
-        ("agent", Some(t)) if t <= now => return Err(Error::BadRequest("expiry_in_the_past")),
-        ("agent", Some(t)) if t > now + AGENT_TOKEN_MAX_MS => {
+    let expires_at = match (kind, body.expires_at) {
+        (Kind::Agent, None) => return Err(Error::BadRequest("agent_token_requires_expiry")),
+        (Kind::Agent, Some(t)) if t <= now => return Err(Error::BadRequest("expiry_in_the_past")),
+        (Kind::Agent, Some(t)) if t > now + AGENT_TOKEN_MAX_MS => {
             return Err(Error::BadRequest("expiry_beyond_ceiling"));
         }
-        ("agent", Some(t)) => Some(t),
         (_, Some(t)) if t <= now => return Err(Error::BadRequest("expiry_in_the_past")),
         (_, t) => t,
     };
@@ -958,6 +1092,15 @@ mod tests {
         assert!(valid_path("/workspace/a.txt"));
         assert!(!valid_path("workspace/a.txt"));
         assert!(!valid_path("/workspace/../etc/passwd"));
+    }
+
+    /// A cleartext bearer token must not reach a routable address.
+    #[test]
+    fn only_a_loopback_bind_is_accepted() {
+        assert!(loopback_only("127.0.0.1:8787".parse().unwrap()).is_ok());
+        assert!(loopback_only("[::1]:8787".parse().unwrap()).is_ok());
+        assert!(loopback_only("0.0.0.0:8787".parse().unwrap()).is_err());
+        assert!(loopback_only("192.0.2.1:8787".parse().unwrap()).is_err());
     }
 
     #[test]

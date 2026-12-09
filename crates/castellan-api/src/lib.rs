@@ -112,6 +112,8 @@ pub enum Error {
     BadRequest(&'static str),
     TooLarge(&'static str),
     Unavailable(&'static str),
+    /// The backend reported its own deadline. A 504, never a 501: the feature exists.
+    Deadline(&'static str),
     Adapter(String),
 }
 
@@ -125,7 +127,8 @@ impl Error {
             | Error::Conflict(c)
             | Error::BadRequest(c)
             | Error::TooLarge(c)
-            | Error::Unavailable(c) => c,
+            | Error::Unavailable(c)
+            | Error::Deadline(c) => c,
             Error::NotFound => "not_found",
             Error::Adapter(_) => "adapter_failure",
         }
@@ -144,6 +147,7 @@ impl fmt::Display for Error {
             Error::BadRequest(c) => write!(f, "bad request: {c}"),
             Error::TooLarge(c) => write!(f, "too large: {c}"),
             Error::Unavailable(c) => write!(f, "unavailable: {c}"),
+            Error::Deadline(c) => write!(f, "deadline exceeded: {c}"),
             Error::Adapter(m) => write!(f, "adapter failure: {m}"),
         }
     }
@@ -156,7 +160,9 @@ impl From<adapter::AdapterError> for Error {
         match e {
             adapter::AdapterError::NotFound => Error::NotFound,
             adapter::AdapterError::Failed(c) => Error::Adapter(c.to_string()),
-            adapter::AdapterError::DeadlineExceeded => Error::Unavailable("exec_deadline"),
+            // 504, not 501: a backend that ran out of time is a timeout, not a missing
+            // feature. A1's first exec timeout must not tell a client "not implemented".
+            adapter::AdapterError::DeadlineExceeded => Error::Deadline("exec_deadline"),
         }
     }
 }
