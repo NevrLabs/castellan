@@ -7,7 +7,7 @@ Created 2026-12-09 against [concept r0.6.6](../concept.md) §8, which stays the 
 | Wave | Slice | Part | Builder | Reviewer (after build) | Branch | Needs live host | Status |
 |---|---|---|---|---|---|---|---|
 | 1 | **A0** | guest-agent crate + node-side channel, offline half | `devin-swe` | `opus` (untrusted-guest boundary) | `castellan/a0-guest-agent` | no | dispatched |
-| 1 | **A4a** | catalog, HTTP API, token auth, tenant scoping, fake adapter | `deepseek` | `fable` (authz and approval rules) | `castellan/a4a-catalog-api` | no | dispatched |
+| 1 | **A4a** | catalog, HTTP API, token auth, tenant scoping, fake adapter | `deepseek` | `fable` (authz and approval rules) | `castellan/a4a-catalog-api` | no | review 1 HOLD (B1, M1-M10); fix round dispatched; M11 open item below |
 | 2 | **A2** | image build tooling (offline), then live image run | `devin-swe` | `sonnet` | `castellan/a2-image-build` | live half | waits for A0 |
 | 2 | **A1** | microVM adapter: launcher, jailer config, NIC-less attestation (offline half) | `deepseek` | `opus` | `castellan/a1-microvm-adapter` | live half | waits for A0 |
 | 2 | **A4b** | approvals, leases, TTL, restart replay | `deepseek` | `fable` | `castellan/a4b-approvals-leases` | live half | waits for A4a |
@@ -50,3 +50,7 @@ Supervisor decision (21:35Z, relayed as an owner grant but not an owner statemen
 | etcd fsync latency | **not measured**: the etcd metrics endpoint returned nothing from fxk3s-01 over the client-cert path |
 
 **Result: FAIL, stop.** 3.1 GiB of headroom is under the 6 GiB floor. No VM was created and nothing was changed on the host. Raising headroom means shrinking another guest (talos or fxcompute-01) or moving work off tc01, and neither is inside the grant. Offline halves of every slice are unaffected.
+
+## Open item M11 (A4a review 1): interim-file-catalog migration proof
+
+Concept §8's A4a proof list includes proving the migration from the interim file catalog. That cannot be proved until A2/A3 build that catalog, so A4a is **not** marked done on that row. It is carried here as a named open item **gated on A3**; if the owner prefers, §8 is amended under its own review instead. Source: [A4a review 1](../reviews/2026-12-09-a4a-review-1.md).
