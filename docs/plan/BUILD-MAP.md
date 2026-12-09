@@ -25,11 +25,11 @@ Rules for the table: one `devin-swe` lane at a time; `gpt` and `glm` are overflo
 | pve-tc01 | present | 8 | 39 GiB / 31 GiB | 3.97 | `fxk3s-01` (k3s control plane), `talos`, `fxcompute-01`, a stopped template |
 | pve-tc02 | present | 8 | 31 GiB / 24 GiB | 1.52 | `fxk3s-02` (k3s control plane), `hasst`, `fxk3s-w2`, `rivet-spike-01`, plus Docker on the host |
 
-Concept §6.1 prefers a thinkcentre node **that is not shared with other work**, and says to stop and ask if a precondition fails. Both nodes carry a k3s control-plane VM (etcd), and `fxcluster-homelab-operations` already says to keep sandbox load off those nodes. tc02 also runs Docker, whose `FORWARD DROP` is the exact hazard behind the 2026-11-15 outage. Neither node meets the "unshared" precondition, so **no live slice starts**. Owner decision D1 (below) is: no host, offline only. Offline halves do not need one.
+Concept §6.1 prefers a thinkcentre node **that is not shared with other work**, and says to stop and ask if a precondition fails. Both nodes carry a k3s control-plane VM (etcd), and `fxcluster-homelab-operations` already says to keep sandbox load off those nodes. tc02 also runs Docker, whose `FORWARD DROP` is the exact hazard behind the 2026-11-15 outage. Neither node meets the "unshared" precondition, so **no live slice starts**. Supervisor decision D1 (below) is: no host touched, offline only, pending an owner host decision. Offline halves do not need one.
 
-## Owner decision D1 (2026-12-09): no live host, offline only
+## Supervisor decision D1 (2026-12-09): live halves parked, no host touched
 
-The owner declined every host option (tc01 nested VM, tc02, akasha). **The akasha HOLD stays. Do not touch tc01, tc02 or akasha, and do not create any VM.** Offline halves of A0, A1, A2, A4a and A4b proceed; every live half is **parked** until the owner lifts a host in writing. The earlier tc01 nested-VM grant is superseded and void (its pre-flight failed anyway, below). Nothing in this table with "live half" or "live" may start on the strength of an earlier approval.
+These are **supervisor-sweep decisions, not owner statements**. The owner has since asked whether RAM is really that tight and wants a host made available; a host decision is pending. Until a message from the supervisor lifts it: **do not touch pve-tc01, pve-tc02 or akasha, and create no VM.** Offline halves of A0, A1, A2, A4a and A4b proceed; every live half is **parked**. The akasha HOLD stays in force. The 6 GiB headroom floor below was also a supervisor call, not an owner rule. The earlier tc01 nested-VM grant is superseded; nothing marked "live half" or "live" may start on the strength of it.
 
 ## Out of scope for these lanes
 
@@ -37,7 +37,7 @@ Stellarc app deployment (concept §7.2), the Tart adapter, the gVisor adapter, a
 
 ## Live-host pre-flight, pve-tc01 (2026-12-08T21:37Z, read-only, measured)
 
-Supervisor decision (owner, 21:35Z): a dedicated nested VM on pve-tc01, at most 4 GiB RAM and 2 vCPU, nothing outside it. **Stop if memory headroom is under 6 GiB after the VM, or if etcd latency is up.**
+Supervisor decision (21:35Z, relayed as an owner grant but not an owner statement): a dedicated nested VM on pve-tc01, at most 4 GiB RAM and 2 vCPU, nothing outside it. **Stop if memory headroom is under 6 GiB after the VM, or if etcd latency is up.**
 
 | Reading | Value |
 |---|---|
