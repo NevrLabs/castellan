@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Status | proposed (implementation for slices A4a and A4b offline half; review is the `fable` rounds in BUILD-MAP) |
+| Status | proposed (implementation for slices A4a and A4b offline half, and A6's m7 and offline half; review is the `fable` rounds for A4a/A4b and the `sonnet` round for A6 in BUILD-MAP) |
 | Date | 2026-12-09 |
-| Slice | A4a — catalog, HTTP API, token auth, tenant scoping, fake adapter; A4b — approvals, leases, TTL, replay (concept §8) |
+| Slice | A4a — catalog, HTTP API, token auth, tenant scoping, fake adapter; A4b — approvals, leases, TTL, replay; A6 — the agent tool surface over that API (offline half) and m7, the listener's own header-read deadline and connection cap (concept §8) |
 | Supersedes | nothing |
 
 ## Context
