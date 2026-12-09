@@ -171,6 +171,8 @@ pub struct FakeAdapter {
     fence: BTreeSet<&'static str>,
     /// Operations that report `DeadlineExceeded` instead of a result.
     timeout: BTreeSet<&'static str>,
+    /// Operations that panic inside the backend call, as a broken adapter would.
+    panic: BTreeSet<&'static str>,
     /// Every call this backend served, as `op:id`, in order: the only way a check can see
     /// that the handler stopped before it captured and started after it.
     calls: Mutex<Vec<String>>,
@@ -207,6 +209,13 @@ impl FakeAdapter {
     /// The adapter's own deadline error, which the API must map to 504 and not to 501.
     pub fn timing_out(mut self, ops: &[&'static str]) -> Self {
         self.timeout.extend(ops.iter().copied());
+        self
+    }
+
+    /// Operations that panic in the backend call. A real adapter bug must not take the
+    /// control plane with it: the sweep pass reports the row and lives on.
+    pub fn panicking(mut self, ops: &[&'static str]) -> Self {
+        self.panic.extend(ops.iter().copied());
         self
     }
 
@@ -261,6 +270,9 @@ impl FakeAdapter {
     fn gate(&self, op: &'static str) -> AResult<()> {
         if !self.delay.is_zero() {
             std::thread::sleep(self.delay);
+        }
+        if self.panic.contains(op) {
+            panic!("injected adapter panic in {op}");
         }
         if self.timeout.contains(op) {
             return Err(AdapterError::DeadlineExceeded);

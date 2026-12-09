@@ -27,6 +27,18 @@ alter table approval
   add column widened_by text,
   add column widened_at bigint;
 
+-- `widened_by` names a principal in the same tenant, like `issued_by`: a ceiling never grows
+-- without a real principal of this tenant against it (N7).
+alter table approval
+  add constraint approval_widened_by_fk
+    foreign key (tenant_id, widened_by) references principal (tenant_id, id);
+
+-- A ceiling is a positive number. The mint and widen routes refuse a non-positive one; the
+-- catalog says it too, so a hand-written row cannot be a grant that admits nothing (N7).
+alter table approval
+  add constraint approval_limits_positive
+    check (max_ttl_seconds > 0 and max_concurrent > 0 and max_lifetime > 0);
+
 alter table sandbox
   add column approval_id text not null,
   add constraint sandbox_approval_fk

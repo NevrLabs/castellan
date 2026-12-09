@@ -82,7 +82,9 @@ payload fingerprint, and "refuse a foreign schema, never reset".
    obligations are stated in the trait and cannot be checked by it: every method returns
    within the request deadline (a blocked thread cannot be reaped), and the adapter
    serialises calls on one isolate. The cap on concurrent adapter calls belongs in the API
-   and is A1's to implement.
+   and is A1's to implement. No caller is the exception: the sweeps and the startup
+   reconcile have no request, so they pass the same bound by hand (`adapter_within`,
+   `REQUEST_TIMEOUT`) and report a call that outlives it instead of waiting on it.
 7. **Idempotency is required on the calls that allocate a durable resource** — create
    sandbox, snapshot, branch — and ignored elsewhere. The key is scoped to
    `(tenant, principal, key)`, so one caller's key never replays another caller's resource.
@@ -90,10 +92,12 @@ payload fingerprint, and "refuse a foreign schema, never reset".
    canonical payload fingerprint, so the same key on a second target — a second sandbox, a
    second snapshot — is 409, not a replay of the first. Same key, different payload is 409.
    **A replay answers 200** with the same resource (201 means something was created by
-   this request); the plaintext of a minted token is never replayed. A failed attempt
-   releases its key, inside the task that failed, so a corrected retry is not a replay; the
-   startup reconcile releases the key of a `creating` row it marks `failed` for the same
-   reason.
+   this request); the plaintext of a minted token is never replayed. The exception is a row
+   that has closed: destroy and expiry free every key that named the row (decision 13), so a
+   retry after either is a **new create**, bounded by the approval's lifetime count. A failed
+   attempt releases its key, inside the task that failed, so a corrected retry is not a
+   replay; the startup reconcile releases the key of a `creating` row it marks `failed` for
+   the same reason.
 8. **Approvals are refused outside A4b, and refused to agents forever.** The table exists
    with the concept's columns. An agent principal gets 403 on mint and widen; a human gets
    501 until A4b. Nothing is written in either case. Token minting is human-only for the
@@ -161,9 +165,19 @@ payload fingerprint, and "refuse a foreign schema, never reset".
       the deferral let one 1/1 approval fund unlimited branches.)
     - **The clock is read through the catalog, and a failure refuses.** `Db::now` is the one
       place time enters the gate, the lease guard and the sweeps; a clock that cannot be read
-      returns an error and the reserve refuses, instead of reading as time 0 and issuing a lease
-      that never expires. The clock is injectable (`Db::open_with_clock`) so a check can prove
-      both behaviours without waiting for wall time.
+      returns `Error::Clock` and the reserve refuses, instead of reading as time 0 and issuing
+      a lease that never expires. The error is `clock_unavailable` (503), distinct from a dead
+      catalog's `internal`, and `/health` answers `clock_unavailable` while it lasts, so an
+      operator can tell the two apart. The clock is injectable (`Db::open_with_clock`) so a
+      check can prove both behaviours without waiting for wall time.
+    - **A failed attempt spends a lifetime unit.** The lifetime count is the number of rows an
+      approval ever funded, `failed` included, so a create that dies still counts against
+      `max_lifetime`; only the concurrent count is freed when a row leaves the live set. That
+      is deliberate: a failure the caller can retry for ever is a grant that is never
+      exhausted.
+    - **Revoking an approval leaves its live leases running.** The grant is checked when it is
+      spent; a lease it already issued runs to its own TTL (or to a manual destroy). Revocation
+      stops the next create or branch, not the isolates already running.
     - **A lease may outlive its approval's expiry.** The grant is checked when it is spent; a
       lease issued before the approval expired runs to its own TTL. Renew (a later slice) is
       capped by *both* the approval's `max_ttl_seconds` and its `expires_at` (concept §7.1).
@@ -172,7 +186,11 @@ payload fingerprint, and "refuse a foreign schema, never reset".
     it, and records `widened_by`/`widened_at`; `DELETE /v1/approvals/{id}` sets `revoked_at`,
     and the gate refuses a revoked approval at use, so a grant issued in error — or whose id an
     agent holds — stops working on the next request. An agent is refused on all three
-    (`agent_cannot_approve`) before the body is read. Every ceiling is positive and a TTL is
+    (`agent_cannot_approve`) before the body is buffered: the body is read whole under the
+    32 KiB cap and refused before it is parsed. `widened_by` is a composite key to
+    `principal (tenant_id, id)`, so a ceiling never grows without a real principal of this
+    tenant against it. Every ceiling is positive — the routes refuse a non-positive one and the
+    catalog carries a `check (> 0)` — and a TTL is
     bounded by `APPROVAL_MAX_TTL_SECONDS` at mint and widen, and the gate's `now + ttl` is
     checked arithmetic. A budget is never spent on an agent's word.
 12. **The lease is the TTL grant, and it is read by every guest-facing route.** `lease.expires_at`
@@ -200,9 +218,16 @@ payload fingerprint, and "refuse a foreign schema, never reset".
     terminal, so nothing else would ever free them. `serve` runs the pass once after
     `reconcile_startup`, **aborts if either sweep returns an error**, and then re-runs both on
     `SWEEP_INTERVAL`; a failure is an `eprintln!` alert with the ids (the sink A6 replaces).
+    Both passes always run in one `sweep_once`: a lease sweep that cannot read the clock (or
+    whose guest will not die) must not skip the `failed` rows behind it, and the first error is
+    what the startup `serve` refuses on. The periodic pass is **supervised** — it runs as its
+    own task and a pass that panics is restarted with an alert, so a panic cannot end expiry for
+    the life of the process — and every adapter call in it is bounded by `REQUEST_TIMEOUT` and
+    reported as a failed id instead of waited on.
     The new startup reconcile destroys nothing itself: it writes only `failed`/`stopped` and
     releases the dead create's lease and key. Rows it moves to `stopped` may name a guest that
-    is still booted, so `serve` issues the idempotent `stop` for each. **One control plane per
+    is still booted, so `serve` issues the idempotent `stop` for each — through the same bounded
+    call, never inline. **One control plane per
     catalog** is a session advisory lock: a second `serve` refuses to start instead of failing
     the first one's in-flight creates and destroying their guests.
 14. **A4b does not prove the publication refusal; A2 does.** The store-level
@@ -220,9 +245,15 @@ payload fingerprint, and "refuse a foreign schema, never reset".
     never upgraded by guessing. A version-1 catalog is **refused** with a clear error and its
     stamp left alone — the fail-closed option migration 0001's rules leave, and the one a check
     proves from a real version-1 database (0001 applied, no 0002). The shape check also asserts
-    the gate's structural half (`approval_id` not null and the `sandbox_approval_fk` composite
-    key), because column names alone cannot tell this build's version 2 from an earlier one. The
-    upgrade runner stays a precondition of the first stored catalog (P7b).
+    the gate's structural half: `approval_id` not null and a constraint named
+    `sandbox_approval_fk` that is a foreign key from `(tenant_id, approval_id)` to
+    `approval (tenant_id, id)` — by the columns it maps, not by its name alone — plus the
+    `approval_widened_by_fk` key, because column names cannot tell this build's version 2 from
+    an earlier one. The reserve transactions set `read committed` explicitly: the lifetime and
+    concurrent counts are read under the approval row's `for update`, and only at that level
+    does the reserve queued behind the lock see the winner's committed row and answer 409
+    instead of aborting. The upgrade runner stays a precondition of the first stored catalog
+    (P7b).
 16. **The gated resource class travels with the grant.** The gate matches it, the lease stores
     it, and `CreateSpec`/`BranchSpec` carry it to the adapter: a backend that cannot honour a
     class returns `Failed("resource_class_unsupported")` and boots nothing, because a size
@@ -243,6 +274,7 @@ payload fingerprint, and "refuse a foreign schema, never reset".
   adapter through `spawn_blocking`, so a periodic pass cannot pin an async worker.
 - An expired lease whose destroy fails stays revoked and unreleased for ever until a pass
   succeeds: that is the intended alert. A guest left running behind a `destroyed` row (a create
-  whose row a DELETE closed under it) is **not** revisited by either sweep — the live half needs
+  whose row a DELETE closed under it, or a create whose lease expired under a slow backend call
+  now that the pass is periodic) is **not** revisited by either sweep — the live half needs
   an adapter inventory call (list guests, destroy those with no live row).
 - Nothing in this slice adds a second node, a live adapter or a TLS door.

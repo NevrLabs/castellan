@@ -1,9 +1,6 @@
-$ case: reconcile-stop
-$ check: a_reconciled_row_has_its_guest_stopped
-$ revert: reverted reconcile-stop in src/http.rs
 mode=tests
 + date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version && pg_ctl --version
-Wed Dec  9 19:40:14 UTC 2026
+Wed Dec  9 22:55:02 UTC 2026
 26.6.2
 arm64
 rustc 1.100.0 (0ef1bc386 2026-11-09)
@@ -23,29 +20,29 @@ rc=0
 + shasum -a 256 Cargo.toml Cargo.lock src/*.rs tests/*.rs migrations/*.sql gate.sh red.py
 6005d33c328b080aabf7cf1c3ccb83ab41731f13b196cbbaaa1c866e5acaeed9  Cargo.toml
 beed211e9c018e82a599748701f54d1779bf130efe50de4ae1fcf506b2dadf05  Cargo.lock
-8d81a80881d1041b32139c95ec77872fabcc113d297364c0d8d7c0e118b972c2  src/adapter.rs
+7079a889ab6d2f53ba8fe55e6d6a5f952560b51c5f59e2b006f68b36f5043475  src/adapter.rs
 b92af0a0bc480fafecbc749151b9296732f40cd8cc0538b3b5e5514cefa58ef2  src/auth.rs
-369694b25295311a11f429006a447e8dc6b801cc1b5aa2de0e0ff3374b09b9f3  src/catalog.rs
+e926b9d6bb4628a3c084b84057ee628e37d206cf3276d58fc691e7485c9bbb80  src/catalog.rs
 1507b20b2e234bc9dca65850680dccc68ebaa1d2253d3c1b7fd51a39f66bd6e3  src/cli.rs
-21f06c5e0a2611543af05991c6c7905d93779ab5358c9f85bc780e94ca7224e8  src/http.rs
-a71d1be8a14aaa61391b2b77bc57f02cf2c8384cc3b508efb52df536a16ffe1e  src/lib.rs
+ae56347c4d5b1f1f12c45f766b5b84e352cb7b58bdd4a970bbea1e6f43c38c1d  src/http.rs
+54269411dbfc75daf145ac46748e3bf8df76df8fc286afde3ce9397178fc1673  src/lib.rs
 93d69cc1c609b66acc65e97d96b6011703f25dda68ec2e568e68453c4328ae99  src/main.rs
-9a04af635cd1011d1f014cc82f701732360de098f102b04f3ec667da5d247477  tests/api.rs
+1349df01197c09d3bb63ecb54d69bc38adb62b5c5999ae00cd6917c4e14391ae  tests/api.rs
 c374d5434a24f0404020f058d078dbc921dd14e1327ba1233900420e2adcafb7  migrations/0001_catalog.sql
-5b283dcfdc816c30ac5369beb83bc66a4e7bdcc01c2408d2eaaf16b84f693150  migrations/0002_approvals_leases.sql
+93ea786c76cf990f5a240fdb72f9c17174885ab30599e97d093713788ee1e74f  migrations/0002_approvals_leases.sql
 7866e304d0be3f9f0fa5d9922b338a2630dec949441994d3b158027580527340  gate.sh
-45b5ee44eb87bbef98a4eb1890fae4f8594bd5b0bc5367eb742184155b08c242  red.py
+2ea34f5bb8408bd1df2405fc29f4fc40179234692d02b684e3cca5a90ad9d75e  red.py
 rc=0
-throwaway Postgres 49763 created in a run-owned directory
+throwaway Postgres 60095 created in a run-owned directory
 filter=a_reconciled_row_has_its_guest_stopped (a filter that matches nothing exits 0: read the counts)
 + cargo test --locked --no-fail-fast -- --nocapture a_reconciled_row_has_its_guest_stopped
    Compiling castellan-api v0.1.0 (/Users/rpw/castellan-work/api)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.19s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.67s
      Running unittests src/lib.rs (target/debug/build/castellan-api/5416a27eaa2a6250/out/castellan_api-5416a27eaa2a6250)
 
 running 0 tests
 
-test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 21 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 23 filtered out; finished in 0.00s
 
      Running unittests src/main.rs (target/debug/build/castellan-api/f82521de57e31880/out/castellan_api-f82521de57e31880)
 
@@ -57,7 +54,7 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
 running 1 test
 
-thread 'a_reconciled_row_has_its_guest_stopped' (72093825) panicked at tests/api.rs:5464:6:
+thread 'a_reconciled_row_has_its_guest_stopped' (72683611) panicked at tests/api.rs:5938:6:
 the reconciled row's guest was left booted: Elapsed(())
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 test a_reconciled_row_has_its_guest_stopped ... FAILED
@@ -67,7 +64,7 @@ failures:
 failures:
     a_reconciled_row_has_its_guest_stopped
 
-test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 92 filtered out; finished in 10.13s
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 101 filtered out; finished in 10.11s
 
 error: test failed, to rerun pass `--test api`
    Doc-tests castellan_api

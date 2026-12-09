@@ -439,12 +439,13 @@ CASES = {
             "    if body.argv.is_empty() || body.argv.len() > 64 {\n",
         )
     ],
-    # Q4: the token list ignores its cursor.
+    # Q4: the token list ignores its cursor. `$4` must stay referenced or the statement stops
+    # executing and the red is a 500 instead of the cursor assertion (N2).
     "token-cursor": [
         (
             "src/catalog.rs",
             "                   and ($3::bigint is null or (created_at, id) < ($3::bigint, $4::text))\n",
-            "                   and ($3::bigint is null or true)\n",
+            "                   and ($3::bigint is null or ($4::text is not null) or true)\n",
         )
     ],
     # A4b: an agent-issued approval passes the human check.
@@ -493,11 +494,10 @@ CASES = {
     "failed-sweep-destroy":     [
         (
             'src/http.rs',
-            '        match run_adapter(adapter.clone(), move |a| a.destroy(&t, &i)).await {\n            Ok(()) | Err(Error::NotFound) => {\n                db.close_destroyed(&tenant, &id).await?;\n',
+            '        match adapter_within(adapter.clone(), deadline, move |a| a.destroy(&t, &i)).await {\n            Ok(()) | Err(Error::NotFound) => {\n                db.close_destroyed(&tenant, &id).await?;\n',
             '        match Ok::<(), Error>(()) {\n            Ok(()) | Err(Error::NotFound) => {\n                let _ = (&t, &i); // red: no backend call\n                db.close_destroyed(&tenant, &id).await?;\n',
         ),
     ],
-    # A4b: publication accepts an approval not issued by a human.
     # A4b: the dead create keeps its lease.
     "reconcile-lease-release": [
         (
@@ -517,8 +517,8 @@ CASES = {
     "serve-expiry-sweep":     [
         (
             'src/http.rs',
-            '    let report = sweep_leases(db, adapter.clone()).await?;\n    if !report.failed.is_empty() {\n        eprintln!(\n            "castellan-api: ALERT: {} expired lease(s) could not destroy their guest: {:?}",\n            report.failed.len(),\n            report.failed\n        );\n    }\n',
-            '    // red: serve does not replay expiries\n',
+            '    let leases = sweep_leases_with(db, adapter.clone(), deadline).await;\n',
+            '    let leases: Result<SweepReport> = Ok(SweepReport::default()); // red: no expiry replay\n',
         ),
     ],
     # Q2: the capture-failure code collapses back to a plain adapter failure.
@@ -554,13 +554,13 @@ CASES = {
     "serve-failed-sweep":     [
         (
             'src/http.rs',
-            '    let report = sweep_failed(db, adapter.clone()).await?;\n    if !report.failed.is_empty() {\n        eprintln!(\n            "castellan-api: ALERT: {} failed row(s) could not destroy their guest: {:?}",\n            report.failed.len(),\n            report.failed\n        );\n    }\n',
-            '    // red: serve does not sweep failed rows\n',
+            '    let failed = sweep_failed_with(db, adapter.clone(), deadline).await;\n',
+            '    let failed: Result<SweepReport> = Ok(SweepReport::default()); // red: no failed-row sweep\n',
         ),
     ],
     # --- fix round 1 -------------------------------------------------------------------
-    # R1: a branch is a create. Removing the gate call leaves the branch ungated: no
-    # approval is consumed and none is required.
+    # R1: a branch is a create. `approval_required` stays, so the red lands on the gate's own
+    # refusals (image, class, expiry, issuer, counts) instead of on the `not null` column.
     "branch-gate": [
         (
             "src/catalog.rs",
@@ -574,7 +574,8 @@ CASES = {
             "            now,\n"
             "        )\n"
             "        .await?;\n",
-            "        let _ = (approval_id, resource_class, ttl_seconds);\n"
+            "        approval_id.ok_or(Error::BadRequest(\"approval_required\"))?;\n"
+            "        let _ = (&image_id, resource_class, ttl_seconds);\n"
             "        let expires_at = now + 60_000; // red: the branch is not gated\n",
         )
     ],
@@ -767,9 +768,9 @@ CASES = {
     "failed-sweep-notfound": [
         (
             "src/http.rs",
-            "        match run_adapter(adapter.clone(), move |a| a.destroy(&t, &i)).await {\n"
+            "        match adapter_within(adapter.clone(), deadline, move |a| a.destroy(&t, &i)).await {\n"
             "            Ok(()) | Err(Error::NotFound) => {\n",
-            "        match run_adapter(adapter.clone(), move |a| a.destroy(&t, &i)).await {\n"
+            "        match adapter_within(adapter.clone(), deadline, move |a| a.destroy(&t, &i)).await {\n"
             "            Ok(()) => {\n",
         )
     ],
@@ -794,6 +795,8 @@ CASES = {
             "    // red: a destroyed sandbox keeps its lease\n",
         )
     ],
+    # Note: this probe mutates the write, not the predicate — `and false` keeps the statement
+    # valid and references `$3`, so the red is the 403 the check expects, not a 500.
     # R7: a revoked approval is refused at use, and the revoke really writes the column.
     "approval-revoked": [
         ("src/catalog.rs", "    if revoked_at.is_some() {\n", "    if false {\n")
@@ -801,8 +804,8 @@ CASES = {
     "approval-revoke-write": [
         (
             "src/catalog.rs",
-            "                \"update approval set revoked_at = $3\n",
-            "                \"update approval set revoked_at = case when $3 > 0 then revoked_at end\n",
+            "                \"update approval set revoked_at = $3\n                 where tenant_id = $1 and id = $2 and revoked_at is null\",\n",
+            "                \"update approval set revoked_at = $3\n                 where tenant_id = $1 and id = $2 and false\",\n",
         )
     ],
     # R8: a clock that cannot be read must refuse, not read as time 0.
@@ -844,7 +847,10 @@ CASES = {
         (
             "src/http.rs",
             "    for (tenant, id) in stopped {\n"
-            "        if let Err(e) = adapter.stop(&tenant, &id) {\n"
+            "        let (t, i) = (tenant.clone(), id.clone());\n"
+            "        if let Err(e) =\n"
+            "            adapter_within(adapter.clone(), REQUEST_TIMEOUT, move |a| a.stop(&t, &i)).await\n"
+            "        {\n"
             "            eprintln!(\"castellan-api: stop of reconciled row {id}: {e:?}\");\n"
             "        }\n"
             "    }\n",
@@ -936,11 +942,76 @@ CASES = {
             "        let _ = reconciler.reconcile_startup().await; // red: reconcile beside accept\n"
             "    });\n",
         ),
+    ],
+    # N1(c): the startup sweep is its own guard. Moving only the sweep beside accept has to
+    # fail the sweep's check, and moving only the reconcile has to fail the reconcile's.
+    "serve-sweep-beside": [
         (
             "src/http.rs",
             '    if let Err(e) = sweep_once(&db, &adapter).await {\n        eprintln!("castellan-api: startup sweep: {e}");\n        return Err(std::io::Error::other("startup sweep failed"));\n    }\n',
             '    let (sweep_db, sweep_adapter) = (db.clone(), adapter.clone());\n    tokio::spawn(async move {\n        let _ = sweep_once(&sweep_db, &sweep_adapter).await; // red: sweep beside accept\n    });\n',
         ),
+    ],
+    # N1(d): serve carries on after a startup sweep failure instead of refusing to start.
+    "serve-startup-sweep": [
+        (
+            "src/http.rs",
+            '    if let Err(e) = sweep_once(&db, &adapter).await {\n        eprintln!("castellan-api: startup sweep: {e}");\n        return Err(std::io::Error::other("startup sweep failed"));\n    }\n',
+            '    if let Err(e) = sweep_once(&db, &adapter).await {\n        eprintln!("castellan-api: startup sweep: {e}"); // red: serve carries on\n    }\n',
+        ),
+    ],
+    # N1(b): no periodic pass at all. The check that drives a lease through expiry can only
+    # fail in its own wait for the destroy, which is how an absent action shows.
+    "sweep-loop": [
+        (
+            "src/http.rs",
+            "    spawn_sweep_supervisor(db.clone(), adapter.clone(), period);\n",
+            "    let _ = (&db, &adapter, period); // red: no periodic pass\n",
+        )
+    ],
+    # N1(a): revocation without expiry. The fixture revokes a lease that has not expired.
+    "revoked-lease-guard": [
+        (
+            "src/catalog.rs",
+            "            if revoked_at.is_some() || expires_at <= now {\n",
+            "            if expires_at <= now {\n",
+        )
+    ],
+    # N1(h): the branch's own gated class never reaches the adapter.
+    "branch-class": [
+        (
+            "src/http.rs",
+            "                snapshot_id: snap.id.clone(),\n"
+            "                resource_class: body.resource_class.clone(),\n",
+            "                snapshot_id: snap.id.clone(),\n"
+            "                resource_class: default_class(), // red: the branch's class is dropped\n",
+        )
+    ],
+    # N1(j): the capture path reads the wall clock instead of the catalog's clock.
+    "clock-fail-snapshot": [
+        (
+            "src/catalog.rs",
+            "        let now = self.now()?;\n"
+            "        // Both refusals belong inside this transaction",
+            "        let now = now_ms(); // red: a dead clock is time 0 on the capture path\n"
+            "        // Both refusals belong inside this transaction",
+        )
+    ],
+    # N1(j): the branch path reads the wall clock instead of the catalog's clock.
+    "clock-fail-branch": [
+        (
+            "src/catalog.rs",
+            "        }\n        let now = self.now()?;\n        if !claim(",
+            "        }\n        let now = now_ms(); // red: a dead clock is time 0 on the branch path\n        if !claim(",
+        )
+    ],
+    # N1(e): the approval revoke's tenant predicate.
+    "cross-tenant-approval-revoke": [
+        (
+            "src/catalog.rs",
+            '                "update approval set revoked_at = $3\n                 where tenant_id = $1 and id = $2 and revoked_at is null",\n',
+            '                "update approval set revoked_at = $3\n                 where ($1::text is not null) and id = $2 and revoked_at is null",\n',
+        )
     ],
 }
 

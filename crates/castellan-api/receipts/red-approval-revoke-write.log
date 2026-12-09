@@ -1,9 +1,6 @@
-$ case: approval-revoke-write
-$ check: a_revoked_approval_is_refused_at_use
-$ revert: reverted approval-revoke-write in src/catalog.rs
 mode=tests
 + date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version && pg_ctl --version
-Wed Dec  9 19:34:38 UTC 2026
+Wed Dec  9 22:40:16 UTC 2026
 26.6.2
 arm64
 rustc 1.100.0 (0ef1bc386 2026-11-09)
@@ -23,29 +20,29 @@ rc=0
 + shasum -a 256 Cargo.toml Cargo.lock src/*.rs tests/*.rs migrations/*.sql gate.sh red.py
 6005d33c328b080aabf7cf1c3ccb83ab41731f13b196cbbaaa1c866e5acaeed9  Cargo.toml
 beed211e9c018e82a599748701f54d1779bf130efe50de4ae1fcf506b2dadf05  Cargo.lock
-8d81a80881d1041b32139c95ec77872fabcc113d297364c0d8d7c0e118b972c2  src/adapter.rs
+7079a889ab6d2f53ba8fe55e6d6a5f952560b51c5f59e2b006f68b36f5043475  src/adapter.rs
 b92af0a0bc480fafecbc749151b9296732f40cd8cc0538b3b5e5514cefa58ef2  src/auth.rs
-bed197d3bcaaf8661107b7d876fadf645a9f23f58859105cdc4702283ebfa1cc  src/catalog.rs
+f3fd56b2596b595f4993407c4f78719b13ba62421558ce1a41e14ae4a57c3c2d  src/catalog.rs
 1507b20b2e234bc9dca65850680dccc68ebaa1d2253d3c1b7fd51a39f66bd6e3  src/cli.rs
-c71c8be74ff428a60e068fbf670d26352132703f6cf8352ceb70ee5b9513b199  src/http.rs
-a71d1be8a14aaa61391b2b77bc57f02cf2c8384cc3b508efb52df536a16ffe1e  src/lib.rs
+40765d4d8d58ebdd959f1a30310573454547005c4cef586c0d7cd55ab0980eac  src/http.rs
+54269411dbfc75daf145ac46748e3bf8df76df8fc286afde3ce9397178fc1673  src/lib.rs
 93d69cc1c609b66acc65e97d96b6011703f25dda68ec2e568e68453c4328ae99  src/main.rs
-9a04af635cd1011d1f014cc82f701732360de098f102b04f3ec667da5d247477  tests/api.rs
+1349df01197c09d3bb63ecb54d69bc38adb62b5c5999ae00cd6917c4e14391ae  tests/api.rs
 c374d5434a24f0404020f058d078dbc921dd14e1327ba1233900420e2adcafb7  migrations/0001_catalog.sql
-5b283dcfdc816c30ac5369beb83bc66a4e7bdcc01c2408d2eaaf16b84f693150  migrations/0002_approvals_leases.sql
+93ea786c76cf990f5a240fdb72f9c17174885ab30599e97d093713788ee1e74f  migrations/0002_approvals_leases.sql
 7866e304d0be3f9f0fa5d9922b338a2630dec949441994d3b158027580527340  gate.sh
-45b5ee44eb87bbef98a4eb1890fae4f8594bd5b0bc5367eb742184155b08c242  red.py
+2ea34f5bb8408bd1df2405fc29f4fc40179234692d02b684e3cca5a90ad9d75e  red.py
 rc=0
-throwaway Postgres 49337 created in a run-owned directory
+throwaway Postgres 57364 created in a run-owned directory
 filter=a_revoked_approval_is_refused_at_use (a filter that matches nothing exits 0: read the counts)
 + cargo test --locked --no-fail-fast -- --nocapture a_revoked_approval_is_refused_at_use
    Compiling castellan-api v0.1.0 (/Users/rpw/castellan-work/api)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.80s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.75s
      Running unittests src/lib.rs (target/debug/build/castellan-api/5416a27eaa2a6250/out/castellan_api-5416a27eaa2a6250)
 
 running 0 tests
 
-test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 21 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 23 filtered out; finished in 0.00s
 
      Running unittests src/main.rs (target/debug/build/castellan-api/f82521de57e31880/out/castellan_api-f82521de57e31880)
 
@@ -56,12 +53,11 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
      Running tests/api.rs (target/debug/build/castellan-api/c57cc29afb6ef0e4/out/api-c57cc29afb6ef0e4)
 
 running 1 test
-castellan-api: database error: error serializing parameter 2
 
-thread 'a_revoked_approval_is_refused_at_use' (72030878) panicked at tests/api.rs:5238:5:
-assertion `left == right` failed: {"error":"internal"}
-  left: 500
- right: 200
+thread 'a_revoked_approval_is_refused_at_use' (72491606) panicked at tests/api.rs:5590:5:
+assertion `left == right` failed: {"created_at":1796856024095,"id":"sb-cd4a17ec45be02bc","image":"ubuntu-24.04-agent","kind":"ephemeral","status":"ready"}
+  left: 201
+ right: 403
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 test a_revoked_approval_is_refused_at_use ... FAILED
 
@@ -70,7 +66,7 @@ failures:
 failures:
     a_revoked_approval_is_refused_at_use
 
-test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.09s
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 101 filtered out; finished in 0.11s
 
 error: test failed, to rerun pass `--test api`
    Doc-tests castellan_api

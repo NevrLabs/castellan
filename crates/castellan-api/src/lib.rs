@@ -118,6 +118,10 @@ pub enum Error {
     BadRequest(&'static str),
     TooLarge(&'static str),
     Unavailable(&'static str),
+    /// The clock cannot be read. Distinct from a dead catalog: every security-relevant
+    /// decision (token expiry, the gate, the lease guard, the sweeps) fails closed on it, and
+    /// an operator has to be able to tell a broken clock from a broken database.
+    Clock(String),
     /// The backend reported its own deadline. A 504, never a 501: the feature exists.
     Deadline(&'static str),
     Adapter(String),
@@ -140,6 +144,7 @@ impl Error {
             | Error::Unavailable(c)
             | Error::Deadline(c)
             | Error::AdapterStatus(c) => c,
+            Error::Clock(_) => "clock_unavailable",
             Error::NotFound => "not_found",
             Error::Adapter(_) => "adapter_failure",
         }
@@ -158,6 +163,7 @@ impl fmt::Display for Error {
             Error::BadRequest(c) => write!(f, "bad request: {c}"),
             Error::TooLarge(c) => write!(f, "too large: {c}"),
             Error::Unavailable(c) => write!(f, "unavailable: {c}"),
+            Error::Clock(m) => write!(f, "clock unavailable: {m}"),
             Error::Deadline(c) => write!(f, "deadline exceeded: {c}"),
             Error::Adapter(m) => write!(f, "adapter failure: {m}"),
             Error::AdapterStatus(c) => write!(f, "adapter failure: {c}"),
@@ -194,7 +200,9 @@ pub fn clock_ms() -> Result<i64> {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
-        .map_err(|_| Error::Db("system clock is before the unix epoch".into()))
+        // The message says what an operator has to check; the code (`clock_unavailable`) is
+        // distinct from a catalog failure on purpose.
+        .map_err(|_| Error::Clock("system clock is before the unix epoch".into()))
 }
 
 /// Random bytes from the OS. Tokens and ids only: this is not a general RNG.

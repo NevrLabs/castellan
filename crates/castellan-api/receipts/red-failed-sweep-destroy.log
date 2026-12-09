@@ -1,9 +1,6 @@
-$ case: failed-sweep-destroy
-$ check: restart_mid_create_reconciles_without_leaking_a_guest
-$ revert: reverted failed-sweep-destroy in src/http.rs
 mode=tests
 + date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version && pg_ctl --version
-Wed Dec  9 19:37:12 UTC 2026
+Wed Dec  9 22:46:36 UTC 2026
 26.6.2
 arm64
 rustc 1.100.0 (0ef1bc386 2026-11-09)
@@ -23,39 +20,45 @@ rc=0
 + shasum -a 256 Cargo.toml Cargo.lock src/*.rs tests/*.rs migrations/*.sql gate.sh red.py
 6005d33c328b080aabf7cf1c3ccb83ab41731f13b196cbbaaa1c866e5acaeed9  Cargo.toml
 beed211e9c018e82a599748701f54d1779bf130efe50de4ae1fcf506b2dadf05  Cargo.lock
-8d81a80881d1041b32139c95ec77872fabcc113d297364c0d8d7c0e118b972c2  src/adapter.rs
+7079a889ab6d2f53ba8fe55e6d6a5f952560b51c5f59e2b006f68b36f5043475  src/adapter.rs
 b92af0a0bc480fafecbc749151b9296732f40cd8cc0538b3b5e5514cefa58ef2  src/auth.rs
-369694b25295311a11f429006a447e8dc6b801cc1b5aa2de0e0ff3374b09b9f3  src/catalog.rs
+e926b9d6bb4628a3c084b84057ee628e37d206cf3276d58fc691e7485c9bbb80  src/catalog.rs
 1507b20b2e234bc9dca65850680dccc68ebaa1d2253d3c1b7fd51a39f66bd6e3  src/cli.rs
-142d2b4ceb111b140092d77ea9061e58118ab15f07692cbb46b90302da8b0a70  src/http.rs
-a71d1be8a14aaa61391b2b77bc57f02cf2c8384cc3b508efb52df536a16ffe1e  src/lib.rs
+b4cfa1aa03ef5b3de37edda1001137343bcc17deab69b87b2e618a381972364e  src/http.rs
+54269411dbfc75daf145ac46748e3bf8df76df8fc286afde3ce9397178fc1673  src/lib.rs
 93d69cc1c609b66acc65e97d96b6011703f25dda68ec2e568e68453c4328ae99  src/main.rs
-9a04af635cd1011d1f014cc82f701732360de098f102b04f3ec667da5d247477  tests/api.rs
+1349df01197c09d3bb63ecb54d69bc38adb62b5c5999ae00cd6917c4e14391ae  tests/api.rs
 c374d5434a24f0404020f058d078dbc921dd14e1327ba1233900420e2adcafb7  migrations/0001_catalog.sql
-5b283dcfdc816c30ac5369beb83bc66a4e7bdcc01c2408d2eaaf16b84f693150  migrations/0002_approvals_leases.sql
+93ea786c76cf990f5a240fdb72f9c17174885ab30599e97d093713788ee1e74f  migrations/0002_approvals_leases.sql
 7866e304d0be3f9f0fa5d9922b338a2630dec949441994d3b158027580527340  gate.sh
-45b5ee44eb87bbef98a4eb1890fae4f8594bd5b0bc5367eb742184155b08c242  red.py
+2ea34f5bb8408bd1df2405fc29f4fc40179234692d02b684e3cca5a90ad9d75e  red.py
 rc=0
-throwaway Postgres 49532 created in a run-owned directory
+throwaway Postgres 59425 created in a run-owned directory
 filter=restart_mid_create_reconciles_without_leaking_a_guest (a filter that matches nothing exits 0: read the counts)
 + cargo test --locked --no-fail-fast -- --nocapture restart_mid_create_reconciles_without_leaking_a_guest
    Compiling castellan-api v0.1.0 (/Users/rpw/castellan-work/api)
 warning: unused variable: `adapter`
-   --> src/http.rs:245:36
+   --> src/http.rs:321:5
     |
-245 | pub async fn sweep_failed(db: &Db, adapter: Arc<dyn Adapter>) -> Result<SweepReport> {
-    |                                    ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_adapter`
+321 |     adapter: Arc<dyn Adapter>,
+    |     ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_adapter`
     |
     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
 
-warning: `castellan-api` (lib) generated 1 warning (run `cargo fix --lib -p castellan-api` to apply 1 suggestion)
-warning: `castellan-api` (lib test) generated 1 warning (1 duplicate)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.55s
+warning: unused variable: `deadline`
+   --> src/http.rs:322:5
+    |
+322 |     deadline: Duration,
+    |     ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_deadline`
+
+warning: `castellan-api` (lib) generated 2 warnings (run `cargo fix --lib -p castellan-api` to apply 2 suggestions)
+warning: `castellan-api` (lib test) generated 2 warnings (2 duplicates)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.60s
      Running unittests src/lib.rs (target/debug/build/castellan-api/5416a27eaa2a6250/out/castellan_api-5416a27eaa2a6250)
 
 running 0 tests
 
-test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 21 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 23 filtered out; finished in 0.00s
 
      Running unittests src/main.rs (target/debug/build/castellan-api/f82521de57e31880/out/castellan_api-f82521de57e31880)
 
@@ -67,7 +70,7 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
 running 1 test
 
-thread 'restart_mid_create_reconciles_without_leaking_a_guest' (72060115) panicked at tests/api.rs:3716:5:
+thread 'restart_mid_create_reconciles_without_leaking_a_guest' (72571157) panicked at tests/api.rs:3717:5:
 assertion failed: fake.calls().iter().any(|c| c == "destroy:sb-leak")
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 test restart_mid_create_reconciles_without_leaking_a_guest ... FAILED
@@ -77,7 +80,7 @@ failures:
 failures:
     restart_mid_create_reconciles_without_leaking_a_guest
 
-test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.09s
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 101 filtered out; finished in 0.12s
 
 error: test failed, to rerun pass `--test api`
    Doc-tests castellan_api

@@ -360,14 +360,34 @@ impl Db {
             )));
         }
         // Names alone cannot tell this build's v2 from an earlier v2: the gate's structural
-        // half (`approval_id not null`) and the composite key it relies on are checked too,
-        // because a v2 catalog without them would store an ungated sandbox.
+        // half (`approval_id not null` and the composite key it relies on) is checked too,
+        // because a v2 catalog without them would store an ungated sandbox. The key is checked
+        // by its *shape*, not by its name: any constraint called `sandbox_approval_fk` used to
+        // pass (N7), so the columns it maps are read from the catalog.
         let gated: bool = client
             .query_one(
                 "select exists (select 1 from information_schema.columns
                                 where table_schema = 'public' and table_name = 'sandbox'
                                   and column_name = 'approval_id' and is_nullable = 'NO')
-                    and exists (select 1 from pg_constraint where conname = 'sandbox_approval_fk')",
+                    and exists (
+                      select 1 from pg_constraint c
+                      where c.conname = 'sandbox_approval_fk' and c.contype = 'f'
+                        and c.conrelid = 'sandbox'::regclass
+                        and c.confrelid = 'approval'::regclass
+                        and (select array_agg(a.attname::text order by k.ord)
+                               from unnest(c.conkey) with ordinality as k(attnum, ord)
+                               join pg_attribute a
+                                 on a.attrelid = c.conrelid and a.attnum = k.attnum)
+                            = array['tenant_id', 'approval_id']
+                        and (select array_agg(a.attname::text order by k.ord)
+                               from unnest(c.confkey) with ordinality as k(attnum, ord)
+                               join pg_attribute a
+                                 on a.attrelid = c.confrelid and a.attnum = k.attnum)
+                            = array['tenant_id', 'id'])
+                    and exists (select 1 from pg_constraint
+                                where conname = 'approval_widened_by_fk' and contype = 'f'
+                                  and conrelid = 'approval'::regclass
+                                  and confrelid = 'principal'::regclass)",
                 &[],
             )
             .await
@@ -375,7 +395,7 @@ impl Db {
             .get(0);
         if !gated {
             return Err(Error::Schema(
-                "catalog version 2 does not gate every sandbox by an approval (approval_id not null, sandbox_approval_fk); refusing"
+                "catalog version 2 does not gate every sandbox by an approval (approval_id not null, sandbox_approval_fk on (tenant_id, approval_id) -> approval (tenant_id, id), approval_widened_by_fk); refusing"
                     .into(),
             ));
         }
@@ -577,7 +597,16 @@ impl Db {
         ttl_seconds: Option<i64>,
     ) -> Result<Reserve> {
         let mut client = self.client.lock().await;
-        let tx = client.transaction().await.map_err(db)?;
+        // `read committed`, explicitly: the lifetime and concurrent counts are read under the
+        // approval row's `for update`, and that is only sound at this level — a second reserve
+        // blocked on the lock must see the winner's committed row and answer 409. Under a
+        // snapshot isolation the same statement aborts with SQLSTATE 40001 instead.
+        let tx = client
+            .build_transaction()
+            .isolation_level(tokio_postgres::IsolationLevel::ReadCommitted)
+            .start()
+            .await
+            .map_err(db)?;
         if let Some(prior) = replay(&tx, tenant, principal, key, operation, fingerprint).await? {
             return Ok(Reserve::Replay(prior));
         }
@@ -739,7 +768,14 @@ impl Db {
         ttl_seconds: Option<i64>,
     ) -> Result<Reserve> {
         let mut client = self.client.lock().await;
-        let tx = client.transaction().await.map_err(db)?;
+        // Same isolation, same reason as `reserve_sandbox`: the shared gate's counts are read
+        // under the approval row lock.
+        let tx = client
+            .build_transaction()
+            .isolation_level(tokio_postgres::IsolationLevel::ReadCommitted)
+            .start()
+            .await
+            .map_err(db)?;
         if let Some(prior) = replay(&tx, tenant, principal, key, operation, fingerprint).await? {
             return Ok(Reserve::Replay(prior));
         }

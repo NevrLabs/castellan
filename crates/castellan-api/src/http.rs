@@ -141,9 +141,13 @@ pub async fn serve_with(
         }
     };
     // A row the reconcile moved to `stopped` may name a guest that is still booted: make the
-    // guest match the row (both `stop` idempotence and the trait make this safe).
+    // guest match the row (both `stop` idempotence and the trait make this safe). Bounded
+    // like every other adapter call, so a hung backend cannot hold the unbooted process.
     for (tenant, id) in stopped {
-        if let Err(e) = adapter.stop(&tenant, &id) {
+        let (t, i) = (tenant.clone(), id.clone());
+        if let Err(e) =
+            adapter_within(adapter.clone(), REQUEST_TIMEOUT, move |a| a.stop(&t, &i)).await
+        {
             eprintln!("castellan-api: stop of reconciled row {id}: {e:?}");
         }
     }
@@ -154,35 +158,85 @@ pub async fn serve_with(
         eprintln!("castellan-api: startup sweep: {e}");
         return Err(std::io::Error::other("startup sweep failed"));
     }
-    tokio::spawn(sweep_loop(db.clone(), adapter.clone(), period));
+    spawn_sweep_supervisor(db.clone(), adapter.clone(), period);
     axum::serve(listener, router(db, adapter)).await
 }
 
-/// Both sweeps, once. The report is logged here: a guest that survived its TTL is an alert,
-/// not a counter nobody reads.
+/// Both sweeps, once, under the request deadline. The report is logged here: a guest that
+/// survived its TTL is an alert, not a counter nobody reads.
 pub async fn sweep_once(db: &Db, adapter: &Arc<dyn Adapter>) -> Result<()> {
-    let report = sweep_leases(db, adapter.clone()).await?;
-    if !report.failed.is_empty() {
-        eprintln!(
-            "castellan-api: ALERT: {} expired lease(s) could not destroy their guest: {:?}",
-            report.failed.len(),
-            report.failed
-        );
-    }
-    let report = sweep_failed(db, adapter.clone()).await?;
-    if !report.failed.is_empty() {
-        eprintln!(
-            "castellan-api: ALERT: {} failed row(s) could not destroy their guest: {:?}",
-            report.failed.len(),
-            report.failed
-        );
-    }
+    sweep_once_with(db, adapter, REQUEST_TIMEOUT).await
+}
+
+/// The same pass with the adapter deadline as a parameter, so a check can prove that one hung
+/// backend call is bounded instead of waiting for it.
+///
+/// Both passes always run: a lease sweep that cannot read the clock (or one whose guest will
+/// not die) must not skip the `failed` rows behind it. The first error is what the caller
+/// gets, because that is what decides whether `serve` starts.
+pub async fn sweep_once_with(
+    db: &Db,
+    adapter: &Arc<dyn Adapter>,
+    deadline: Duration,
+) -> Result<()> {
+    let leases = sweep_leases_with(db, adapter.clone(), deadline).await;
+    report(&leases, "expired lease(s) could not destroy their guest");
+    let failed = sweep_failed_with(db, adapter.clone(), deadline).await;
+    report(&failed, "failed row(s) could not destroy their guest");
+    leases?;
+    failed?;
     Ok(())
 }
 
-/// The periodic pass. A TTL is never advisory, so expiry is not a restart-only event: the
-/// loop re-runs both sweeps on the served interval. A clock that cannot be read skips the
-/// pass (fail closed: nothing is treated as expired) and says so.
+/// One line per pass: a guest that survived its TTL is an alert, and so is a sweep that could
+/// not run at all.
+fn report(outcome: &Result<SweepReport>, what: &str) {
+    match outcome {
+        Ok(report) if report.failed.is_empty() => {}
+        Ok(report) => eprintln!(
+            "castellan-api: ALERT: {} {what}: {:?}",
+            report.failed.len(),
+            report.failed
+        ),
+        Err(e) => eprintln!("castellan-api: ALERT: sweep: {what}: {e}"),
+    }
+}
+
+/// The periodic pass, supervised. A TTL is never advisory, so expiry is not a restart-only
+/// event: the loop re-runs both sweeps on the served interval. A clock that cannot be read
+/// skips the pass (fail closed: nothing is treated as expired) and says so.
+///
+/// The pass runs as its own task and the supervisor restarts it if it ends: a panic in one
+/// pass must not end expiry for the life of the process with no signal (N4).
+fn spawn_sweep_supervisor(
+    db: Db,
+    adapter: Arc<dyn Adapter>,
+    period: Duration,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(supervise(
+        move || sweep_loop(db.clone(), adapter.clone(), period),
+        period,
+    ))
+}
+
+/// Run `pass` for ever, restarting it whenever it ends. The pause keeps a pass that panics on
+/// every tick from becoming a hot loop.
+async fn supervise<F, Fut>(mut pass: F, pause: Duration)
+where
+    F: FnMut() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    loop {
+        match tokio::spawn(pass()).await {
+            Ok(()) => eprintln!("castellan-api: ALERT: the periodic sweep ended; restarting it"),
+            Err(e) => {
+                eprintln!("castellan-api: ALERT: the periodic sweep panicked ({e}); restarting it")
+            }
+        }
+        tokio::time::sleep(pause).await;
+    }
+}
+
 async fn sweep_loop(db: Db, adapter: Arc<dyn Adapter>, period: Duration) {
     loop {
         tokio::time::sleep(period).await;
@@ -207,9 +261,20 @@ pub async fn bind(addr: SocketAddr) -> Result<tokio::net::TcpListener> {
 /// the next pass retries it.
 ///
 /// The clock is [`Db::now`]: a clock that cannot be read fails the pass instead of reading
-/// as time 0 and never expiring anything. The adapter call goes through `spawn_blocking`,
-/// so a periodic pass cannot pin an async worker.
+/// as time 0 and never expiring anything. The adapter call goes through `spawn_blocking`
+/// under `deadline`, so a periodic pass can neither pin an async worker nor wait for ever on
+/// one hung backend: a call that outlives the deadline is reported as a failed id and the
+/// guest is retried on the next pass.
 pub async fn sweep_leases(db: &Db, adapter: Arc<dyn Adapter>) -> Result<SweepReport> {
+    sweep_leases_with(db, adapter, REQUEST_TIMEOUT).await
+}
+
+/// One expiry pass with the adapter deadline as a parameter.
+pub async fn sweep_leases_with(
+    db: &Db,
+    adapter: Arc<dyn Adapter>,
+    deadline: Duration,
+) -> Result<SweepReport> {
     let now = db.now()?;
     let leases = db.expired_leases(now).await?;
     let mut report = SweepReport {
@@ -219,7 +284,11 @@ pub async fn sweep_leases(db: &Db, adapter: Arc<dyn Adapter>) -> Result<SweepRep
     for lease in leases {
         db.revoke_lease(&lease.tenant_id, &lease.id, now).await?;
         let (tenant, sandbox) = (lease.tenant_id.clone(), lease.sandbox_id.clone());
-        match run_adapter(adapter.clone(), move |a| a.destroy(&tenant, &sandbox)).await {
+        match adapter_within(adapter.clone(), deadline, move |a| {
+            a.destroy(&tenant, &sandbox)
+        })
+        .await
+        {
             Ok(()) | Err(Error::NotFound) => {
                 db.finish_expiry(&lease.tenant_id, &lease.id, &lease.sandbox_id, now)
                     .await?;
@@ -243,6 +312,15 @@ pub async fn sweep_leases(db: &Db, adapter: Arc<dyn Adapter>) -> Result<SweepRep
 /// there is nothing to kill — and the row is closed with its keys; a real failure is logged
 /// and reported, and the row stays `failed` so the next pass retries it.
 pub async fn sweep_failed(db: &Db, adapter: Arc<dyn Adapter>) -> Result<SweepReport> {
+    sweep_failed_with(db, adapter, REQUEST_TIMEOUT).await
+}
+
+/// One P2 pass with the adapter deadline as a parameter.
+pub async fn sweep_failed_with(
+    db: &Db,
+    adapter: Arc<dyn Adapter>,
+    deadline: Duration,
+) -> Result<SweepReport> {
     let rows = db.failed_sandboxes().await?;
     let mut report = SweepReport {
         seen: rows.len(),
@@ -250,7 +328,7 @@ pub async fn sweep_failed(db: &Db, adapter: Arc<dyn Adapter>) -> Result<SweepRep
     };
     for (tenant, id) in rows {
         let (t, i) = (tenant.clone(), id.clone());
-        match run_adapter(adapter.clone(), move |a| a.destroy(&t, &i)).await {
+        match adapter_within(adapter.clone(), deadline, move |a| a.destroy(&t, &i)).await {
             Ok(()) | Err(Error::NotFound) => {
                 db.close_destroyed(&tenant, &id).await?;
                 report.destroyed += 1;
@@ -270,6 +348,8 @@ impl IntoResponse for Error {
             Error::Db(_) | Error::Schema(_) | Error::Adapter(_) | Error::AdapterStatus(_) => {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
+            // Retryable, and not the caller's fault: a broken clock is not a broken catalog.
+            Error::Clock(_) => StatusCode::SERVICE_UNAVAILABLE,
             Error::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             Error::Forbidden(_) => StatusCode::FORBIDDEN,
             Error::NotFound => StatusCode::NOT_FOUND,
@@ -285,6 +365,11 @@ impl IntoResponse for Error {
         ) {
             // Local stderr only. Never a credential: nothing here carries one.
             eprintln!("castellan-api: {self}");
+        }
+        if matches!(&self, Error::Clock(_)) {
+            eprintln!(
+                "castellan-api: ALERT: {self}; every request refuses until the clock is fixed"
+            );
         }
         (status, Json(json!({ "error": self.code() }))).into_response()
     }
@@ -311,8 +396,16 @@ async fn authenticate(State(state): State<AppState>, mut req: Request, next: Nex
     }
 }
 
-/// A dead catalog is not a healthy process: the listener would answer 500 for ever.
+/// A dead catalog is not a healthy process: the listener would answer 500 for ever. A dead
+/// clock is a third answer, because every authenticated request refuses while it is broken and
+/// the operator has to know which of the two went wrong.
 async fn health(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
+    if state.db.now().is_err() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "status": "clock_unavailable" })),
+        );
+    }
     match state.db.ping().await {
         Ok(()) => (StatusCode::OK, Json(json!({ "status": "ok" }))),
         Err(_) => (
@@ -340,6 +433,24 @@ where
         Ok(Ok(value)) => Ok(value),
         Ok(Err(e)) => Err(e.into()),
         Err(_) => Err(Error::Adapter("adapter task failed".into())),
+    }
+}
+
+/// The same call with an explicit deadline. A request gets one from the router's middleware;
+/// the sweeps and the startup reconcile have no request, so they pass the same bound by hand
+/// and report the failure instead of waiting for a hung backend.
+///
+/// The blocking thread is not recoverable once started, so a call that outlives the deadline
+/// keeps running and its result is dropped: the bound is on the caller, which is what the
+/// trait contract asks of the implementation (ADR 0008 decision 6).
+async fn adapter_within<T, F>(adapter: Arc<dyn Adapter>, deadline: Duration, f: F) -> Result<T>
+where
+    F: FnOnce(&dyn Adapter) -> std::result::Result<T, AdapterError> + Send + 'static,
+    T: Send + 'static,
+{
+    match tokio::time::timeout(deadline, run_adapter(adapter, f)).await {
+        Ok(result) => result,
+        Err(_) => Err(Error::Adapter("adapter call exceeded the deadline".into())),
     }
 }
 
@@ -436,6 +547,13 @@ fn default_class() -> String {
     "default".to_string()
 }
 
+/// A resource class is a name the gate matches and the adapter sizes from, so it is validated
+/// like a snapshot name: printable ASCII and bounded. Free text from a body reached the
+/// adapter before this (N7).
+fn valid_class(class: &str) -> bool {
+    !class.is_empty() && class.len() <= 128 && class.bytes().all(|b| b.is_ascii_graphic())
+}
+
 async fn create_sandbox(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
@@ -449,6 +567,9 @@ async fn create_sandbox(
         // docs/concept.md §5.6: persistent creation is refused until park/resume (A7).
         "persistent" => return Err(Error::Conflict("persistent_requires_a7")),
         _ => return Err(Error::BadRequest("invalid_kind")),
+    }
+    if !valid_class(&body.resource_class) {
+        return Err(Error::BadRequest("invalid_resource_class"));
     }
     let operation = operation("POST", "/v1/sandboxes");
     let fingerprint = fingerprint(&body)?;
@@ -1048,6 +1169,9 @@ async fn branch(
 ) -> Result<Response> {
     let key = idem_key(&headers)?;
     let body: BranchBody = parse(&body)?;
+    if !valid_class(&body.resource_class) {
+        return Err(Error::BadRequest("invalid_resource_class"));
+    }
     let snap = state
         .db
         .snapshot(&principal.tenant_id, &id)
@@ -1117,8 +1241,8 @@ async fn branch_now(
         }
     };
     if !fence_ok {
-        // §9: a branch boots with no network and no lease; a failed fence means it is
-        // running and unowned, so it is destroyed before the row is called failed.
+        // §9: a branch boots with no network, and its lease names a guest whose fence never
+        // passed; so it is destroyed before the row is called failed.
         let destroyed = destroy_guest(&state, &principal.tenant_id, &id).await;
         if !destroyed {
             eprintln!(
@@ -1325,6 +1449,9 @@ async fn mint_approval(
 ) -> Result<Response> {
     refuse_agent(&principal)?;
     let body: ApprovalBody = parse(&body)?;
+    if !valid_class(&body.resource_class) {
+        return Err(Error::BadRequest("invalid_resource_class"));
+    }
     let now = crate::clock_ms()?;
     check_limits(body.max_ttl_seconds, body.max_concurrent, body.max_lifetime)?;
     if body.expires_at <= now {
@@ -1468,6 +1595,49 @@ mod tests {
         assert!(valid_path("/workspace/a.txt"));
         assert!(!valid_path("workspace/a.txt"));
         assert!(!valid_path("/workspace/../etc/passwd"));
+    }
+
+    /// A resource class is a name, not free text: the same rule as a snapshot name.
+    #[test]
+    fn resource_classes_are_validated_like_names() {
+        assert!(valid_class("default"));
+        assert!(valid_class("gpu-2"));
+        assert!(!valid_class(""));
+        assert!(!valid_class("two words"));
+        assert!(!valid_class("line\nbreak"));
+        assert!(!valid_class(&"x".repeat(129)));
+        assert!(valid_class(&"x".repeat(128)));
+    }
+
+    /// N4: a panic in one pass must not end expiry. This drives the supervisor itself — the
+    /// first pass panics, and the second one has to run.
+    #[tokio::test]
+    async fn a_panicking_sweep_pass_is_restarted() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let passes = Arc::new(AtomicUsize::new(0));
+        let done = Arc::new(tokio::sync::Notify::new());
+        let (counter, signal) = (passes.clone(), done.clone());
+        let supervisor = tokio::spawn(supervise(
+            move || {
+                let (counter, signal) = (counter.clone(), signal.clone());
+                async move {
+                    if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                        panic!("injected sweep panic");
+                    }
+                    signal.notify_one();
+                }
+            },
+            Duration::from_millis(10),
+        ));
+        tokio::time::timeout(Duration::from_secs(5), done.notified())
+            .await
+            .expect("the supervisor did not restart the panicking pass");
+        assert!(
+            passes.load(Ordering::SeqCst) >= 2,
+            "the supervisor ran {} pass(es)",
+            passes.load(Ordering::SeqCst)
+        );
+        supervisor.abort();
     }
 
     /// Cleartext bearer tokens stay on loopback until there is a TLS door.
