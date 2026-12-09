@@ -1,0 +1,93 @@
+mode=gate
++ date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version 2>/dev/null; zig version 2>/dev/null; true
+Wed Dec  9 00:31:50 UTC 2026
+26.6.2
+arm64
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+binary: rustc
+commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+commit-date: 2026-11-09
+host: aarch64-apple-darwin
+release: 1.100.0
+LLVM version: 23.1.5
+cargo 1.100.0 (3acc79c0c 2026-11-05)
+cargo-zigbuild 0.24.1
+0.17.1
+rc=0
++ shasum -a 256 Cargo.toml Cargo.lock src/*.rs src/bin/*.rs tests/*.rs gate.sh
+365b14f98fd90dc0e13ffd46cd3cea990c9532fb3cf823029ec5bbdfd7b447d6  Cargo.toml
+7321b0746ef59924a2d65bb3c2d9840ca51dba46e594d22a51ef4cabe6cfeff1  Cargo.lock
+be59c25030bbd45d4b14b6e6c893c689ee8960f8c0765a022a1dbd7252918772  src/client.rs
+06a7d44cbcca34e91d37e793030a690ce85f06e0eddfab914bc19687cd916b97  src/exec.rs
+d77721f547e2dd091d33674204462f47cb0670d96c2eb5c33344101f04630de0  src/lib.rs
+331ae0e14051291b4c4c3391ab4056d83d819f5ffdea5f79f70ffa7149565d66  src/proto.rs
+00800d69d06cc2609d49f9f2d08ca3d436dbb912cf9780335c08161a9011c7a6  src/server.rs
+33a0d5c80fec31f4a06505bd6d8a88181aa4041a2e8321fe784e54e6b3d4d81e  src/vsock.rs
+588d01da882b7caf3547832b8ebe1d8d9eaa1e688ad304535065e080d2e22665  src/bin/castellan-agent.rs
+23c81418f776a443cdde74f073801c149ef1d139d2d523deb43a6c1f65962a26  tests/channel.rs
+cdafbd40a1c56b0a633bdaca5a810202361ff83428c7f8bcb7e5fe85d1b9572e  tests/hostile_guest.rs
+8995ef21f341f1c5fc1c3b661578184bd9b9462b8601882c73e779daacfadbea  gate.sh
+rc=0
++ cargo fmt --check
+rc=0
++ cargo clippy --locked --all-targets -- -D warnings
+    Checking castellan-guest v0.1.0 (/Users/rpw/castellan-work/guest)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.29s
+rc=0
++ cargo test --locked --no-fail-fast -- --nocapture
+   Compiling castellan-guest v0.1.0 (/Users/rpw/castellan-work/guest)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.41s
+     Running unittests src/lib.rs (target/debug/build/castellan-guest/e17903be93249cad/out/castellan_guest-e17903be93249cad)
+
+running 4 tests
+test proto::tests::a_length_past_the_frame_is_refused_not_allocated_from ... ok
+test proto::tests::decoding_refuses_every_short_form ... ok
+test proto::tests::frames_roundtrip ... ok
+test proto::tests::typed_messages_roundtrip ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/castellan-agent.rs (target/debug/build/castellan-guest/3b7f2554ea53b1b9/out/castellan_agent-3b7f2554ea53b1b9)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/channel.rs (target/debug/build/castellan-guest/4b7b26be3ed9f891/out/channel-4b7b26be3ed9f891)
+
+running 12 tests
+test an_oversize_frame_is_refused_before_it_is_read ... ok
+test a_truncated_frame_is_refused ... ok
+test a_non_empty_payload_on_a_hook_is_refused ... ok
+test hooks_run_in_the_order_the_node_asked_for ... ok
+test a_hook_refusal_reaches_the_node ... ok
+test a_short_put_is_refused_and_leaves_no_file ... ok
+test an_unknown_op_is_refused_and_the_connection_survives ... ok
+test exec_streams_stdout_with_env_and_cwd ... ok
+test exec_output_overflow_is_truncated_with_an_explicit_flag ... ok
+test a_duplicate_request_id_is_refused ... ok
+test put_and_get_round_trip_byte_identically ... ok
+test deadline_kills_the_child_and_its_grandchild ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.53s
+
+     Running tests/hostile_guest.rs (target/debug/build/castellan-guest/706c56e3a96bb79c/out/hostile_guest-706c56e3a96bb79c)
+
+running 1 test
+test a_hostile_length_field_never_drives_an_allocation ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+
+   Doc-tests castellan_guest
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+rc=0
++ cargo zigbuild --locked --release --target x86_64-unknown-linux-musl
+   Compiling castellan-guest v0.1.0 (/Users/rpw/castellan-work/guest)
+    Finished `release` profile [optimized] target(s) in 0.54s
+rc=0
+cross=x86_64-unknown-linux-musl ok
+exit=0

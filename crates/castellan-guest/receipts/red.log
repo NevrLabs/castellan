@@ -1,0 +1,222 @@
+mode=dev
++ date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version 2>/dev/null; zig version 2>/dev/null; true
+Wed Dec  9 00:19:14 UTC 2026
+26.6.2
+arm64
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+binary: rustc
+commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+commit-date: 2026-11-09
+host: aarch64-apple-darwin
+release: 1.100.0
+LLVM version: 23.1.5
+cargo 1.100.0 (3acc79c0c 2026-11-05)
+cargo-zigbuild 0.24.1
+0.17.1
+rc=0
++ test -f Cargo.lock || cargo generate-lockfile
+    Updating crates.io index
+     Locking 1 package to highest Rust 1.85 compatible version
+rc=0
++ cargo fmt
+rc=0
++ cargo test --no-fail-fast -- --nocapture
+   Compiling castellan-guest v0.1.0 (/Users/rpw/castellan-work/guest)
+warning: fields `stream`, `limits`, and `next` are never read
+  --> src/client.rs:41:16
+   |
+40 | pub struct Client<S: Read + Write> {
+   |            ------ fields in this struct
+41 |     pub(crate) stream: S,
+   |                ^^^^^^
+42 |     pub(crate) limits: Limits,
+   |                ^^^^^^
+43 |     pub(crate) next: u64,
+   |                ^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: associated function `from_u8` is never used
+   --> src/proto.rs:342:8
+    |
+334 | impl QuiesceAction {
+    | ------------------ associated function in this implementation
+...
+342 |     fn from_u8(v: u8) -> Result<Self, ProtoError> {
+    |        ^^^^^^^
+
+warning: method `deadline` is never used
+  --> src/server.rs:29:19
+   |
+28 | impl Policy {
+   | ----------- method in this implementation
+29 |     pub(crate) fn deadline(&self, ms: u32) -> Duration {
+   |                   ^^^^^^^^
+
+warning: `castellan-guest` (lib) generated 3 warnings (1 duplicate)
+warning: unused import: `Read`
+ --> tests/channel.rs:4:15
+  |
+4 | use std::io::{Read, Write};
+  |               ^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `castellan-guest` (test "channel") generated 1 warning
+warning: `castellan-guest` (lib test) generated 2 warnings (1 duplicate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.91s
+     Running unittests src/lib.rs (target/debug/build/castellan-guest/e17903be93249cad/out/castellan_guest-e17903be93249cad)
+
+running 4 tests
+test proto::tests::a_length_past_the_frame_is_refused_not_allocated_from ... ok
+test proto::tests::typed_messages_roundtrip ... ok
+test proto::tests::decoding_refuses_every_short_form ... ok
+test proto::tests::frames_roundtrip ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/castellan-agent.rs (target/debug/build/castellan-guest/3b7f2554ea53b1b9/out/castellan_agent-3b7f2554ea53b1b9)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/channel.rs (target/debug/build/castellan-guest/4b7b26be3ed9f891/out/channel-4b7b26be3ed9f891)
+
+running 12 tests
+
+thread '<unnamed>' (69583256) panicked at src/server.rs:48:5:
+not yet implemented
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread '<unnamed>' (69583257) panicked at src/server.rs:48:5:
+not yet implemented
+
+thread '<unnamed>' (69583258) panicked at src/server.rs:48:5:
+not yet implemented
+
+thread '<unnamed>' (69583259) panicked at src/server.rs:48:5:
+not yet implemented
+
+thread '<unnamed>' (69583262) panicked at src/server.rs:48:5:
+not yet implemented
+
+thread '<unnamed>' (69583263) panicked at src/server.rs:48:5:
+not yet implemented
+
+thread 'hooks_run_in_the_order_the_node_asked_for' (69583264) panicked at src/client.rs:79:9:
+not yet implemented
+
+thread 'a_hook_refusal_reaches_the_node' (69583249) panicked at src/client.rs:79:9:
+not yet implemented
+
+thread 'exec_output_overflow_is_truncated_with_an_explicit_flag' (69583260) panicked at src/client.rs:65:9:
+not yet implemented
+
+thread '<unnamed>' (69583267) panicked at src/server.rs:48:5:
+not yet implemented
+
+thread '<unnamed>' (69583268) panicked at src/server.rs:48:5:
+not yet implemented
+
+thread 'an_unknown_op_is_refused_and_the_connection_survives' (69583254) panicked at tests/channel.rs:70:52:
+called `Result::unwrap()` on an `Err` value: Truncated
+
+thread '<unnamed>' (69583266) panicked at src/server.rs:48:5:
+not yet implemented
+
+thread 'a_non_empty_payload_on_a_hook_is_refused' (69583250) panicked at tests/channel.rs:70:52:
+called `Result::unwrap()` on an `Err` value: Truncated
+
+thread 'an_oversize_frame_is_refused_before_it_is_read' (69583253) panicked at tests/channel.rs:70:52:
+called `Result::unwrap()` on an `Err` value: Truncated
+test hooks_run_in_the_order_the_node_asked_for ... FAILED
+test a_hook_refusal_reaches_the_node ... FAILED
+test exec_output_overflow_is_truncated_with_an_explicit_flag ... FAILED
+test a_non_empty_payload_on_a_hook_is_refused ... FAILED
+
+thread '<unnamed>' (69583265) panicked at src/server.rs:48:5:
+not yet implemented
+test an_unknown_op_is_refused_and_the_connection_survives ... FAILED
+
+thread 'a_truncated_frame_is_refused' (69583252) panicked at tests/channel.rs:70:52:
+called `Result::unwrap()` on an `Err` value: Truncated
+
+thread '<unnamed>' (69583269) panicked at src/server.rs:48:5:
+not yet implemented
+
+thread 'a_duplicate_request_id_is_refused' (69583248) panicked at tests/channel.rs:60:56:
+called `Result::unwrap()` on an `Err` value: Truncated
+test an_oversize_frame_is_refused_before_it_is_read ... FAILED
+test a_truncated_frame_is_refused ... FAILED
+
+thread '<unnamed>' (69583271) panicked at src/server.rs:48:5:
+not yet implemented
+test a_duplicate_request_id_is_refused ... FAILED
+
+thread 'deadline_kills_the_child_and_its_grandchild' (69583255) panicked at src/client.rs:65:9:
+not yet implemented
+test deadline_kills_the_child_and_its_grandchild ... FAILED
+
+thread 'a_short_put_is_refused_and_leaves_no_file' (69583251) panicked at tests/channel.rs:277:82:
+called `Result::unwrap()` on an `Err` value: Io(Os { code: 32, kind: BrokenPipe, message: "Broken pipe" })
+test a_short_put_is_refused_and_leaves_no_file ... FAILED
+
+thread 'exec_streams_stdout_with_env_and_cwd' (69583261) panicked at src/client.rs:65:9:
+not yet implemented
+test exec_streams_stdout_with_env_and_cwd ... FAILED
+
+thread 'put_and_get_round_trip_byte_identically' (69583270) panicked at src/client.rs:70:9:
+not yet implemented
+test put_and_get_round_trip_byte_identically ... FAILED
+
+failures:
+
+failures:
+    a_duplicate_request_id_is_refused
+    a_hook_refusal_reaches_the_node
+    a_non_empty_payload_on_a_hook_is_refused
+    a_short_put_is_refused_and_leaves_no_file
+    a_truncated_frame_is_refused
+    an_oversize_frame_is_refused_before_it_is_read
+    an_unknown_op_is_refused_and_the_connection_survives
+    deadline_kills_the_child_and_its_grandchild
+    exec_output_overflow_is_truncated_with_an_explicit_flag
+    exec_streams_stdout_with_env_and_cwd
+    hooks_run_in_the_order_the_node_asked_for
+    put_and_get_round_trip_byte_identically
+
+test result: FAILED. 0 passed; 12 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+error: test failed, to rerun pass `--test channel`
+     Running tests/hostile_guest.rs (target/debug/build/castellan-guest/706c56e3a96bb79c/out/hostile_guest-706c56e3a96bb79c)
+
+running 1 test
+
+thread '<unnamed>' (69583281) panicked at src/server.rs:48:5:
+not yet implemented
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'a_hostile_length_field_never_drives_an_allocation' (69583280) panicked at tests/hostile_guest.rs:82:64:
+called `Result::unwrap()` on an `Err` value: Truncated
+test a_hostile_length_field_never_drives_an_allocation ... FAILED
+
+failures:
+
+failures:
+    a_hostile_length_field_never_drives_an_allocation
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test hostile_guest`
+   Doc-tests castellan_guest
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: 2 targets failed:
+    `--test channel`
+    `--test hostile_guest`
+rc=101
+exit=101

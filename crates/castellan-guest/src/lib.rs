@@ -1,0 +1,18 @@
+//! Castellan guest agent (slice A0, offline half).
+//!
+//! A small shared protocol library plus a guest binary. The node is the trusted side, the guest
+//! is not: the node client bounds everything it accepts, and the guest bounds everything it
+//! allocates and reports. Nothing here is a safety decision — see `docs/concept.md` §9
+//! ("Hostile guest").
+
+pub mod client;
+pub mod exec;
+pub mod proto;
+pub mod server;
+
+#[cfg(target_os = "linux")]
+pub mod vsock;
+
+pub use client::{Client, ExecOutcome, Limits};
+pub use proto::{ExecReq, QuiesceAction};
+pub use server::{GuestHooks, Policy, serve};
