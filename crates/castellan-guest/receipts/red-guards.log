@@ -1,6 +1,6 @@
 mode=red
 + date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version 2>/dev/null; zig version 2>/dev/null; true
-Wed Dec  9 13:37:20 UTC 2026
+Wed Dec  9 18:57:59 UTC 2026
 26.6.2
 arm64
 rustc 1.100.0 (0ef1bc386 2026-11-09)
@@ -30,89 +30,90 @@ fbd3bf0f68708cec957c4662164789cf2cba88ae3cefb7dd0a9a689812db2e29  src/vsock.rs
 02c2ffce8ba78f29f2c1a514553a873775b3b34a4abac476e84b44a240008689  tests/hostile_guest.rs
 0135f7920258ea348f252315365b5655b6a5aa46857f4f4249355f8101179407  tests/spin.rs
 b9738cd3d722d8bc6c9830eaad8136d09603cc31ad0d2df9ef5d81fdc7760c67  gate.sh
-295a4a7b11b51ee73c1358229a1c8227ae33327b3f41a7bcb95caf9f2c63caff  red-guards.py
+25368533a04e7ead2eefbe7ba9bd84c63d02827b2df7536d67e0ca1f199710ad  red-guards.py
 rc=0
 + find . -path ./target -prune -o -name '*.rs' -print0 | xargs -0 touch
 rc=0
 + test -f Cargo.lock || cargo generate-lockfile
 rc=0
 + python3 red-guards.py
+skipping 1 Linux-only mutations on darwin (A1 live item L1)
 building the test binaries
 
 == M1 a read that stops sends hits the operation deadline (poll timeout is the time left)
 RED guards::a_peer_that_stops_sending_hits_the_deadline rc=101 (as required)
-thread 'a_peer_that_stops_sending_hits_the_deadline' (70884786) panicked at tests/guards.rs:185:5:
+thread 'a_peer_that_stops_sending_hits_the_deadline' (71628768) panicked at tests/guards.rs:185:5:
 expected a deadline, got truncated frame
 
 == M1 an endless chunk stream is bounded by a frame budget
 RED guards::an_endless_chunk_stream_is_bounded_by_frames rc=101 (as required)
-thread 'an_endless_chunk_stream_is_bounded_by_frames' (70885120) panicked at tests/guards.rs:216:5:
+thread 'an_endless_chunk_stream_is_bounded_by_frames' (71629105) panicked at tests/guards.rs:216:5:
 expected the frame budget, got bad payload: exec output exceeds the cap the node asked for
 
 == M1 empty chunk is refused
 RED guards::an_empty_chunk_flood_is_refused_immediately rc=101 (as required)
-thread 'an_empty_chunk_flood_is_refused_immediately' (70885461) panicked at tests/guards.rs:233:5:
+thread 'an_empty_chunk_flood_is_refused_immediately' (71629455) panicked at tests/guards.rs:233:5:
 the empty chunk itself must be refused, not just the frame budget: bad frame: too many output chunks
 
 == M2 over-cap output is refused before the callback and immediately
 RED guards::over_cap_output_is_refused_at_once_not_drained_to_the_end rc=101 (as required)
-thread 'over_cap_output_is_refused_at_once_not_drained_to_the_end' (70885792) panicked at tests/guards.rs:257:5:
+thread 'over_cap_output_is_refused_at_once_not_drained_to_the_end' (71629782) panicked at tests/guards.rs:257:5:
 got bad frame: too many output chunks
 RED guards::the_callback_never_sees_a_byte_past_the_cap rc=101 (as required)
-thread 'the_callback_never_sees_a_byte_past_the_cap' (70885812) panicked at tests/guards.rs:527:5:
+thread 'the_callback_never_sees_a_byte_past_the_cap' (71629808) panicked at tests/guards.rs:527:5:
 got truncated frame
 
 == M2 node output cap is min(request, limits.max_output)
 RED guards::the_node_enforces_its_own_output_cap_over_the_requested_one rc=101 (as required)
-thread 'the_node_enforces_its_own_output_cap_over_the_requested_one' (70886142) panicked at tests/guards.rs:502:5:
+thread 'the_node_enforces_its_own_output_cap_over_the_requested_one' (71630140) panicked at tests/guards.rs:502:5:
 got truncated frame
 
 == M2 exit total cannot be smaller than the bytes that arrived
 RED guards::an_exit_total_smaller_than_the_bytes_that_arrived_is_refused rc=101 (as required)
-thread 'an_exit_total_smaller_than_the_bytes_that_arrived_is_refused' (70886467) panicked at tests/guards.rs:543:35:
+thread 'an_exit_total_smaller_than_the_bytes_that_arrived_is_refused' (71630531) panicked at tests/guards.rs:543:35:
 called `Result::unwrap_err()` on an `Ok` value: ExecOutcome { code: Some(0), signal: None, timed_out: false, drain_uncertain: false, stdout_truncated: false, stderr_truncated: false, stdout_total: 3, stderr_total: 0, stdout: [97, 98, 99, 100], stderr: [] }
 RED guards::an_exit_stderr_total_smaller_than_the_bytes_that_arrived_is_refused rc=101 (as required)
-thread 'an_exit_stderr_total_smaller_than_the_bytes_that_arrived_is_refused' (70886487) panicked at tests/guards.rs:590:35:
+thread 'an_exit_stderr_total_smaller_than_the_bytes_that_arrived_is_refused' (71630552) panicked at tests/guards.rs:590:35:
 called `Result::unwrap_err()` on an `Ok` value: ExecOutcome { code: Some(0), signal: None, timed_out: false, drain_uncertain: false, stdout_truncated: false, stderr_truncated: false, stdout_total: 0, stderr_total: 3, stdout: [], stderr: [97, 98, 99, 100] }
 
 == M2 truncation flag must agree with the totals
 RED guards::a_truncation_flag_that_contradicts_the_totals_is_refused rc=101 (as required)
-thread 'a_truncation_flag_that_contradicts_the_totals_is_refused' (70886814) panicked at tests/guards.rs:561:29:
+thread 'a_truncation_flag_that_contradicts_the_totals_is_refused' (71630886) panicked at tests/guards.rs:561:29:
 called `Result::unwrap_err()` on an `Ok` value: ExecOutcome { code: Some(0), signal: None, timed_out: false, drain_uncertain: false, stdout_truncated: true, stderr_truncated: false, stdout_total: 4, stderr_total: 0, stdout: [97, 98, 99, 100], stderr: [] }
 
 == M2 exit may not carry both a code and a signal
 RED guards::an_exit_with_both_a_code_and_a_signal_is_refused rc=101 (as required)
-thread 'an_exit_with_both_a_code_and_a_signal_is_refused' (70887143) panicked at tests/guards.rs:624:29:
+thread 'an_exit_with_both_a_code_and_a_signal_is_refused' (71631221) panicked at tests/guards.rs:624:29:
 called `Result::unwrap_err()` on an `Ok` value: ExecOutcome { code: Some(0), signal: Some(9), timed_out: false, drain_uncertain: false, stdout_truncated: false, stderr_truncated: false, stdout_total: 0, stderr_total: 0, stdout: [], stderr: [] }
 
 == M2 Limits.max_file is read and enforced on get
 RED guards::get_refuses_more_than_limits_max_file_even_when_the_caller_asks_for_more rc=101 (as required)
-thread 'get_refuses_more_than_limits_max_file_even_when_the_caller_asks_for_more' (70887470) panicked at tests/guards.rs:740:36:
+thread 'get_refuses_more_than_limits_max_file_even_when_the_caller_asks_for_more' (71631549) panicked at tests/guards.rs:740:36:
 called `Result::unwrap_err()` on an `Ok` value: [120, 120, 120, 120, 120, 120, 120, 120]
 
 == m1 a protocol fault poisons the client
 RED guards::a_wrong_id_on_a_response_refuses_and_poisons_the_client rc=101 (as required)
-thread 'a_wrong_id_on_a_response_refuses_and_poisons_the_client' (70887799) panicked at tests/guards.rs:654:5:
+thread 'a_wrong_id_on_a_response_refuses_and_poisons_the_client' (71631876) panicked at tests/guards.rs:654:5:
 assertion failed: c.is_poisoned()
 
 == M4 wrong-id refusal on a response frame
 RED guards::get_refuses_a_chunk_for_another_request rc=101 (as required)
-thread 'get_refuses_a_chunk_for_another_request' (70888137) panicked at tests/guards.rs:777:5:
+thread 'get_refuses_a_chunk_for_another_request' (71632204) panicked at tests/guards.rs:777:5:
 got truncated frame
 
 == M4 unexpected response kind to exec
 RED guards::an_unexpected_response_kind_is_refused rc=101 (as required)
-thread 'an_unexpected_response_kind_is_refused' (70888464) panicked at tests/guards.rs:701:5:
+thread 'an_unexpected_response_kind_is_refused' (71632574) panicked at tests/guards.rs:701:5:
 got truncated frame
 
 == M4 get refuses more than its max
 RED guards::get_refuses_more_than_its_max rc=101 (as required)
-thread 'get_refuses_more_than_its_max' (70888808) panicked at tests/guards.rs:718:30:
+thread 'get_refuses_more_than_its_max' (71632901) panicked at tests/guards.rs:718:30:
 called `Result::unwrap_err()` on an `Ok` value: [120, 120, 120, 120, 120, 120, 120, 120, 120, 120, 120, 120, 120, 120, 120, 120]
 
 == M4 get total must equal the bytes that arrived
 RED guards::get_refuses_a_total_that_disagrees_with_the_bytes_that_arrived rc=101 (as required)
-thread 'get_refuses_a_total_that_disagrees_with_the_bytes_that_arrived' (70889149) panicked at tests/guards.rs:761:31:
+thread 'get_refuses_a_total_that_disagrees_with_the_bytes_that_arrived' (71633239) panicked at tests/guards.rs:761:31:
 called `Result::unwrap_err()` on an `Ok` value: [97, 98, 99, 100]
 
 == M4 put refuses a frame for another request
@@ -121,12 +122,12 @@ killed after 45s
 
 == M4 put refuses an unexpected frame kind
 RED guards::an_unexpected_frame_during_put_is_refused rc=101 (as required)
-thread 'an_unexpected_frame_during_put_is_refused' (70890817) panicked at tests/guards.rs:1167:5:
+thread 'an_unexpected_frame_during_put_is_refused' (71634445) panicked at tests/guards.rs:1167:5:
 assertion `left == right` failed: short put: 0 of 4 bytes
 
 == M4 put refuses more bytes than declared
 RED guards::a_put_with_more_bytes_than_declared_is_refused rc=101 (as required)
-thread 'a_put_with_more_bytes_than_declared_is_refused' (70891147) panicked at tests/guards.rs:1090:5:
+thread 'a_put_with_more_bytes_than_declared_is_refused' (71634783) panicked at tests/guards.rs:1090:5:
 assertion `left == right` failed: short put: 4 of 2 bytes
 
 == M4 put drains a refused stream only up to a bound
@@ -135,133 +136,133 @@ killed after 45s
 
 == M4 exec clears the agent environment
 RED guards::exec_clears_the_agent_environment rc=101 (as required)
-thread 'exec_clears_the_agent_environment' (70892777) panicked at tests/guards.rs:1231:5:
-assertion `left == right` failed: the agent's environment leaked into the child: ["CARGO=/Users/rpw/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo", "CARGO_BIN_EXE_castellan-agent=/Users/rpw/castellan-work/guest/target/debug/castellan-agent", "CARGO_HOME=/Users/rpw/.cargo", "CARGO_MANIFEST_DIR=/Users/rpw/castellan-work/guest", "CARGO_MANIFEST_PATH=/Users/rpw/castellan-work/guest/Cargo.toml", "CARGO_PKG_AUTHORS=", "CARGO_PKG_DESCRIPTION=Castellan guest agent and node-side channel: bounded exec, file transfer, identity-reset and quiesce hooks (slice A0, offline half)", "CARGO_PKG_HOMEPAGE=", "CARGO_PKG_LICENSE=Apache-2.0 OR MIT", "CARGO_PKG_LICENSE_FILE=", "CARGO_PKG_NAME=castellan-guest", "CARGO_PKG_README=README.md", "CARGO_PKG_REPOSITORY=", "CARGO_PKG_RUST_VERSION=1.85", "CARGO_PKG_VERSION=0.1.0", "CARGO_PKG_VERSION_MAJOR=0", "CARGO_PKG_VERSION_MINOR=1", "CARGO_PKG_VERSION_PATCH=0", "CARGO_PKG_VERSION_PRE=", "FOO=bar", "HOME=/Users/rpw", "LANG=C.UTF-8", "LOGNAME=rpw", "MODE=red", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "PWD=/Users/rpw/castellan-work/guest", "RUSTUP_HOME=/Users/rpw/.rustup", "RUSTUP_TOOLCHAIN=stable-aarch64-apple-darwin", "RUSTUP_TOOLCHAIN_SOURCE=default", "RUST_RECURSION_COUNT=1", "SHELL=/bin/zsh", "SHLVL=1", "SSH_CLIENT=192.168.2.101 48174 22", "SSH_CONNECTION=192.168.2.101 48174 192.168.2.31 22", "TMPDIR=/var/folders/4f/pnk8mfhx4318mtwl3tn6z2c40000gp/T/", "USER=rpw", "_=/opt/homebrew/bin/python3", "__CF_USER_TEXT_ENCODING=0x1F6:0x0:0x0"]
+thread 'exec_clears_the_agent_environment' (71636176) panicked at tests/guards.rs:1231:5:
+assertion `left == right` failed: the agent's environment leaked into the child: ["CARGO=/Users/rpw/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo", "CARGO_BIN_EXE_castellan-agent=/Users/rpw/castellan-work/guest/target/debug/castellan-agent", "CARGO_HOME=/Users/rpw/.cargo", "CARGO_MANIFEST_DIR=/Users/rpw/castellan-work/guest", "CARGO_MANIFEST_PATH=/Users/rpw/castellan-work/guest/Cargo.toml", "CARGO_PKG_AUTHORS=", "CARGO_PKG_DESCRIPTION=Castellan guest agent and node-side channel: bounded exec, file transfer, identity-reset and quiesce hooks (slice A0, offline half)", "CARGO_PKG_HOMEPAGE=", "CARGO_PKG_LICENSE=Apache-2.0 OR MIT", "CARGO_PKG_LICENSE_FILE=", "CARGO_PKG_NAME=castellan-guest", "CARGO_PKG_README=README.md", "CARGO_PKG_REPOSITORY=", "CARGO_PKG_RUST_VERSION=1.85", "CARGO_PKG_VERSION=0.1.0", "CARGO_PKG_VERSION_MAJOR=0", "CARGO_PKG_VERSION_MINOR=1", "CARGO_PKG_VERSION_PATCH=0", "CARGO_PKG_VERSION_PRE=", "FOO=bar", "HOME=/Users/rpw", "LANG=en_US.UTF-8", "LOGNAME=rpw", "MODE=red", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "PWD=/Users/rpw/castellan-work/guest", "RUSTUP_HOME=/Users/rpw/.rustup", "RUSTUP_TOOLCHAIN=stable-aarch64-apple-darwin", "RUSTUP_TOOLCHAIN_SOURCE=default", "RUST_RECURSION_COUNT=1", "SHELL=/bin/zsh", "SHLVL=1", "SSH_CLIENT=192.168.2.101 37738 22", "SSH_CONNECTION=192.168.2.101 37738 192.168.2.31 22", "TMPDIR=/var/folders/4f/pnk8mfhx4318mtwl3tn6z2c40000gp/T/", "USER=rpw", "_=/opt/homebrew/bin/python3", "__CF_USER_TEXT_ENCODING=0x1F6:0x0:0x0"]
 
 == M4 temp-then-rename protects an existing file
 RED guards::a_refused_put_never_touches_an_existing_file rc=101 (as required)
-thread 'a_refused_put_never_touches_an_existing_file' (70893113) panicked at tests/guards.rs:1025:37:
+thread 'a_refused_put_never_touches_an_existing_file' (71636510) panicked at tests/guards.rs:1025:37:
 called `Result::unwrap()` on an `Err` value: Os { code: 2, kind: NotFound, message: "No such file or directory" }
 
 == M4 quiesce action outside the wire enum is refused
 RED guards::a_quiesce_action_outside_the_wire_enum_is_refused rc=101 (as required)
-thread 'a_quiesce_action_outside_the_wire_enum_is_refused' (70893464) panicked at tests/guards.rs:132:5:
+thread 'a_quiesce_action_outside_the_wire_enum_is_refused' (71636839) panicked at tests/guards.rs:132:5:
 assertion `left == right` failed: expected a refusal
 
 == m2 a framing fault is reported under id 0
 RED guards::a_framing_fault_is_reported_under_reserved_id_zero rc=101 (as required)
-thread 'a_framing_fault_is_reported_under_reserved_id_zero' (70893794) panicked at tests/guards.rs:891:5:
+thread 'a_framing_fault_is_reported_under_reserved_id_zero' (71637168) panicked at tests/guards.rs:891:5:
 assertion `left == right` failed: an unattributable fault must use id 0, not the last id
 
 == m3 an error code above u16::MAX is carried whole
 RED guards::an_error_code_above_u16_max_is_carried_whole rc=101 (as required)
-thread 'an_error_code_above_u16_max_is_carried_whole' (70894122) panicked at tests/guards.rs:867:5:
+thread 'an_error_code_above_u16_max_is_carried_whole' (71637497) panicked at tests/guards.rs:867:5:
 the code was truncated: peer refused (5): big
 
 == m13 an invalid env key is refused at decode
 RED guards::an_env_key_with_an_equals_sign_is_refused rc=101 (as required)
-thread 'an_env_key_with_an_equals_sign_is_refused' (70894474) panicked at tests/guards.rs:919:9:
+thread 'an_env_key_with_an_equals_sign_is_refused' (71637849) panicked at tests/guards.rs:919:9:
 assertion `left == right` failed: equals: No such file or directory (os error 2)
 
 == m4 the temp file is removed on every exit path
 RED guards::a_refused_put_never_touches_an_existing_file rc=101 (as required)
-thread 'a_refused_put_never_touches_an_existing_file' (70894805) panicked at tests/guards.rs:1026:5:
+thread 'a_refused_put_never_touches_an_existing_file' (71638178) panicked at tests/guards.rs:1026:5:
 assertion `left == right` failed: a temp file leaked
 RED guards::a_put_that_breaks_mid_stream_leaves_no_temp_file rc=101 (as required)
-thread 'a_put_that_breaks_mid_stream_leaves_no_temp_file' (70894826) panicked at tests/guards.rs:1062:5:
-a temp file leaked: [".target.bin.castellan-tmp-19870-1-9095118c56801e62"]
+thread 'a_put_that_breaks_mid_stream_leaves_no_temp_file' (71638198) panicked at tests/guards.rs:1062:5:
+a temp file leaked: [".target.bin.castellan-tmp-562-1-a5345837e8f156b4"]
 
 == m5 the put mode is exact, not umask-reduced
 RED guards::a_put_writes_exactly_the_mode_it_was_given_not_a_umasked_one rc=101 (as required)
-thread 'a_put_writes_exactly_the_mode_it_was_given_not_a_umasked_one' (70895191) panicked at tests/guards.rs:995:5:
+thread 'a_put_writes_exactly_the_mode_it_was_given_not_a_umasked_one' (71638528) panicked at tests/guards.rs:995:5:
 assertion `left == right` failed: mode was reduced by the umask
 
 == m6 get accepts a regular file only
 RED guards::get_refuses_a_fifo_instead_of_blocking_forever rc=101 (as required)
-thread 'get_refuses_a_fifo_instead_of_blocking_forever' (70895553) panicked at tests/guards.rs:1266:49:
+thread 'get_refuses_a_fifo_instead_of_blocking_forever' (71638855) panicked at tests/guards.rs:1266:49:
 called `Result::unwrap_err()` on an `Ok` value: []
 
 == m6 get opens with O_NOFOLLOW|O_NONBLOCK
 RED guards::get_refuses_a_symlink_instead_of_following_it rc=101 (as required)
-thread 'get_refuses_a_symlink_instead_of_following_it' (70895980) panicked at tests/guards.rs:1291:49:
+thread 'get_refuses_a_symlink_instead_of_following_it' (71639181) panicked at tests/guards.rs:1291:49:
 called `Result::unwrap_err()` on an `Ok` value: [115, 101, 99, 114, 101, 116]
 
 == M3 the drain after a setsid escape is time-bounded
 RED escapes::a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed rc=101 (as required)
-thread 'a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed' (70896280) panicked at tests/escapes.rs:90:10:
+thread 'a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed' (71639476) panicked at tests/escapes.rs:90:10:
 called `Result::unwrap()` on an `Err` value: Timeout
 
 == N1 a pipe at EOF is removed from the poll set
 RED spin::a_closed_output_pipe_does_not_spin_the_poll_loop rc=101 (as required)
-thread 'a_closed_output_pipe_does_not_spin_the_poll_loop' (70896630) panicked at tests/spin.rs:59:5:
-the poll loop burned 994.036ms of CPU in a 1 s exec
+thread 'a_closed_output_pipe_does_not_spin_the_poll_loop' (71639828) panicked at tests/spin.rs:59:5:
+the poll loop burned 994.672ms of CPU in a 1 s exec
 
 == N2 every poll waits only for the time left of one operation deadline
 RED guards::a_guest_that_trickles_a_frame_hits_the_operation_deadline rc=101 (as required)
-thread 'a_guest_that_trickles_a_frame_hits_the_operation_deadline' (70897002) panicked at tests/guards.rs:293:5:
+thread 'a_guest_that_trickles_a_frame_hits_the_operation_deadline' (71640195) panicked at tests/guards.rs:293:5:
 got bad payload: not an output stream
 RED guards::a_guest_that_reads_a_put_slowly_hits_the_operation_deadline rc=101 (as required)
-thread 'a_guest_that_reads_a_put_slowly_hits_the_operation_deadline' (70897049) panicked at tests/guards.rs:324:5:
+thread 'a_guest_that_reads_a_put_slowly_hits_the_operation_deadline' (71640225) panicked at tests/guards.rs:324:5:
 got io: Broken pipe (os error 32)
 
 == N3 the EXEC_CHUNK decoder refuses trailing bytes
 RED guards::chunk_decoders_refuse_trailing_bytes rc=101 (as required)
-thread 'chunk_decoders_refuse_trailing_bytes' (70897407) panicked at tests/guards.rs:636:5:
+thread 'chunk_decoders_refuse_trailing_bytes' (71640574) panicked at tests/guards.rs:636:5:
 assertion failed: proto::decode_chunk(&padded).is_err()
 
 == N3 the FILE_CHUNK decoder refuses trailing bytes
 RED guards::chunk_decoders_refuse_trailing_bytes rc=101 (as required)
-thread 'chunk_decoders_refuse_trailing_bytes' (70897752) panicked at tests/guards.rs:640:5:
+thread 'chunk_decoders_refuse_trailing_bytes' (71640947) panicked at tests/guards.rs:640:5:
 assertion failed: proto::decode_file_chunk(&padded).is_err()
 
 == N10 the stderr truncation flag must agree with the stderr totals
 RED guards::a_stderr_truncation_flag_that_contradicts_the_totals_is_refused rc=101 (as required)
-thread 'a_stderr_truncation_flag_that_contradicts_the_totals_is_refused' (70898087) panicked at tests/guards.rs:607:29:
+thread 'a_stderr_truncation_flag_that_contradicts_the_totals_is_refused' (71641285) panicked at tests/guards.rs:607:29:
 called `Result::unwrap_err()` on an `Ok` value: ExecOutcome { code: Some(0), signal: None, timed_out: false, drain_uncertain: false, stdout_truncated: false, stderr_truncated: true, stdout_total: 0, stderr_total: 4, stdout: [], stderr: [97, 98, 99, 100] }
 
 == N10 get refuses an unexpected response kind
 RED guards::get_refuses_an_unexpected_response_kind rc=101 (as required)
-thread 'get_refuses_an_unexpected_response_kind' (70898487) panicked at tests/guards.rs:787:31:
+thread 'get_refuses_an_unexpected_response_kind' (71641614) panicked at tests/guards.rs:787:31:
 called `Result::unwrap_err()` on an `Ok` value: []
 
 == N10 get refuses an empty file chunk
 RED guards::get_refuses_an_empty_file_chunk rc=101 (as required)
-thread 'get_refuses_an_empty_file_chunk' (70898839) panicked at tests/guards.rs:803:5:
+thread 'get_refuses_an_empty_file_chunk' (71641941) panicked at tests/guards.rs:803:5:
 got truncated frame
 
 == N10 get bounds the number of file chunks
 RED guards::an_endless_file_chunk_stream_is_bounded_by_frames rc=101 (as required)
-thread 'an_endless_file_chunk_stream_is_bounded_by_frames' (70899175) panicked at tests/guards.rs:826:5:
+thread 'an_endless_file_chunk_stream_is_bounded_by_frames' (71642267) panicked at tests/guards.rs:826:5:
 got truncated frame
 
 == N10 expect_ok refuses an unexpected response kind
 RED guards::put_refuses_an_unexpected_response_kind rc=101 (as required)
-thread 'put_refuses_an_unexpected_response_kind' (70899502) panicked at tests/guards.rs:852:48:
+thread 'put_refuses_an_unexpected_response_kind' (71642599) panicked at tests/guards.rs:852:48:
 called `Result::unwrap_err()` on an `Ok` value: 0
 
 == N10 get opens with O_NONBLOCK too
 RED guards::get_refuses_a_fifo_instead_of_blocking_forever rc=101 (as required)
-thread 'get_refuses_a_fifo_instead_of_blocking_forever' (70899834) panicked at tests/guards.rs:1267:5:
+thread 'get_refuses_a_fifo_instead_of_blocking_forever' (71642929) panicked at tests/guards.rs:1267:5:
 a FIFO must be refused, not opened: operation deadline elapsed
 
 == O8 (N11) the client closes its half when it fails, so the guest's serve returns
 RED guards::a_put_that_times_out_shuts_the_socket_so_the_guest_serve_returns rc=101 (as required)
-thread 'a_put_that_times_out_shuts_the_socket_so_the_guest_serve_returns' (70900176) panicked at tests/guards.rs:468:5:
+thread 'a_put_that_times_out_shuts_the_socket_so_the_guest_serve_returns' (71643262) panicked at tests/guards.rs:468:5:
 the guest stayed blocked on a half-put after the client failed
 
 == O8 (N12) the client re-asserts O_NONBLOCK, so a cleared flag cannot lose the bound
 RED guards::a_flag_cleared_behind_the_client_does_not_lose_the_write_bound rc=101 (as required)
-thread 'a_flag_cleared_behind_the_client_does_not_lose_the_write_bound' (70900600) panicked at tests/guards.rs:387:19:
+thread 'a_flag_cleared_behind_the_client_does_not_lose_the_write_bound' (71643726) panicked at tests/guards.rs:387:19:
 a send outlived the operation deadline
 
 == O8 (N12) into_inner hands the socket back with the flags it arrived with
 RED guards::the_client_restores_the_flags_the_socket_arrived_with rc=101 (as required)
-thread 'the_client_restores_the_flags_the_socket_arrived_with' (70900999) panicked at tests/guards.rs:361:5:
+thread 'the_client_restores_the_flags_the_socket_arrived_with' (71644151) panicked at tests/guards.rs:361:5:
 assertion `left == right` failed: into_inner must hand back the flags it was given
 
 == N5 the escape test's descriptor assertion is load-bearing (injected leak)
 RED escapes::a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed rc=101 (as required)
-thread 'a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed' (70901364) panicked at tests/escapes.rs:130:5:
+thread 'a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed' (71644441) panicked at tests/escapes.rs:130:5:
 leaked file descriptors: 4 before, 5 after
 
 rebuilding from the restored sources

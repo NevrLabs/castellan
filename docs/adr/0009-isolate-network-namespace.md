@@ -1,10 +1,10 @@
 # ADR 0009: a new empty network namespace per isolate
 
-**Status: Proposed (fix round 1 for A1 review 1, finding M9).** Applies [CAST-CONCEPT-001 r0.6.6](../concept.md) §8 row A1 and §9. Does not amend ADR 0007 (the substrate). This is a design change: it needs its own reviewer before it is Accepted, and creating a namespace on a host is A1 live item L5, which needs the owner's OK for the exact commands.
+**Status: Proposed (fix round 2 for A1 review 2, finding N4).** Applies [CAST-CONCEPT-001 r0.6.6](../concept.md) §8 row A1 and §9. Does not amend ADR 0007 (the substrate). This is a design change: it needs its own reviewer before it is Accepted, and creating a namespace on a host is A1 live item L5, which needs the owner's OK for the exact commands.
 
 ## Context
 
-A1's fence result is a **host-side attestation of zero network devices**. The first A1 offline build let the jailer run without `--netns`, which means Firecracker ran in the **host's** network namespace. That was presented as "no network namespace" — a boundary property — when it actually means "shares the node's network stack". An escaped VMM would then be limited only by Firecracker's own seccomp filter, and whether that filter permits `socket(AF_INET)` is unmeasured (A1 live item L4).
+A1's fence result is a **host-side attestation of zero network devices**. The first A1 offline build let the jailer run without `--netns`, which means Firecracker ran in the **host's** network namespace. That was presented as "no network namespace" — a boundary property — when it actually means "shares the node's network stack". An escaped VMM would then be limited only by Firecracker's own seccomp filter, and whether that filter permits `socket(AF_INET)` is unmeasured (A1 live item L4). The v1.18 musl filter allows `socket` only for `AF_UNIX`/`SOCK_STREAM` on the vmm and api threads and has none on the vcpu threads, which is the source-level expectation L4 measures.
 
 The concept requires neither choice. §9's wording ("the host namespace") presumes the host namespace is where the tap and rules would live in A5, and §8 row A1 asks for a NIC-less isolate, not for a namespace.
 
@@ -15,7 +15,7 @@ The concept requires neither choice. §9's wording ("the host namespace") presum
 The attestation checks the namespace as evidence, not as a comment:
 
 1. `/proc/<pid>/ns/net` must equal the inode the node recorded for that namespace, and must differ from the host's inode. A capture that shows the host's namespace, or a namespace other than the isolate's, is refused.
-2. `ip -d -j link` is run **inside** that namespace and must contain exactly `lo` (`link_type: loopback`), decided by kind. Nothing else is attributable to an A1 isolate.
+2. `ip -d -j link` is run **inside** that namespace and must contain exactly one entry: `ifindex` 1, `link_type: loopback`, and neither `info_kind` nor a slave kind. Nothing else is attributable to an A1 isolate.
 3. The evidence header carries the namespace inode, so a link capture taken in another namespace cannot be substituted.
 
 ## Why
@@ -24,7 +24,7 @@ The attestation checks the namespace as evidence, not as a comment:
 |---|---|
 | The default must be the safer one. With the host namespace, a Firecracker or seccomp slip reaches the node's network stack, the control plane's mTLS endpoint and every peer isolate | concept §9 "No-network phase"; A1 review 1 M9 |
 | An empty namespace makes the link probe decidable: "exactly `lo`" needs no baseline, no name matching and no "a host running Docker fails closed" ceiling | `crates/castellan-microvm/src/attest.rs`, `link_faults` |
-| Nothing in the concept or the A5 fence design needs the isolate in the host namespace. A5's tap and its nftables rules live in the *host* namespace and attach to a tap the host creates; the microVM side can be a private namespace | concept §8 row A5, §9 |
+| The namespace decision does not constrain the A5 egress fence. Which side of the boundary owns the tap and its rules is an **A5 decision**: either the tap stays in the host namespace and the rules attach there, or the tap moves into the isolate's namespace and the per-isolate rules live there too. §9 defines "host namespace" as the guest-side host that owns the tap and the rules (the nested VM on Proxmox, the node itself on bare metal), so a tap and its rules in the isolate's namespace are still the rule owner's own per-isolate rules. A1 is NIC-less either way | concept §8 row A5, §9 "Network-rule boundary"; A1 review 2 N4 |
 | The cost is one `setns`-able namespace per isolate: no bridge, no veth, no address, no route | this ADR |
 
 ## Host-level work, and what it does not touch
@@ -34,17 +34,28 @@ Creating and destroying namespaces is **host-level** and is not part of the offl
 ```sh
 ip netns add castellan-<id>        # creates /var/run/netns/castellan-<id>, empty, only lo
 # jailer: --netns /var/run/netns/castellan-<id>
-ip netns del castellan-<id>        # after the isolate is destroyed
+ip netns del castellan-<id>        # on every exit path after the isolate is destroyed
 ```
+
+`ip netns add` bind-mounts an nsfs file at `/var/run/netns/<name>` and, on first use, turns `/run/netns` into a **shared** mount so the mount survives into other namespaces. Both are host state that outlives a crashed node, so L5 must include:
+
+```sh
+ip netns list | grep '^castellan-'          # at node start: orphaned namespaces from a crash
+ip netns del castellan-<id>                 # one per orphan, before accepting leases
+findmnt /run/netns                          # the shared mount, once, expected
+```
+
+The alternative that avoids the mount entirely is for the node to hold the namespace itself with `unshare(CLONE_NEWNET)` and pass `/proc/<node pid>/ns/net` to the jailer; it leaks nothing on a crash, because the namespace dies with the node. L5 decides between the two with the owner, and neither is done until then.
 
 Explicitly **not** done: no bridge, no veth pair, no `ip link add`, no address or route, no iptables, nftables or `br_netfilter` change, no SDN or cluster change, no `vmware`/macvlan SLAAC. `ip netns add` needs `CAP_SYS_ADMIN`, which the node agent already has to run the jailer at all.
 
 ## Consequences
 
 - The jailer builder now refuses `None` for `netns`, so a caller cannot silently fall back to the host namespace.
-- The attestation gains a `netns` probe and a binding on its inode; the link probe's allowlist becomes "exactly `lo`".
-- `/proc/<pid>/net/unix` is per-namespace, so in an empty namespace the unix-socket table is the isolate's own. That is what makes "the sockets this process holds" a complete statement.
-- If a future slice needs a NIC (A5), the tap is created in the host namespace and moved into the isolate's namespace with `ip link set <tap> netns <id>`; the namespace decision does not change. That is an A5 review, not this one.
+- The attestation gains a `netns` probe and a binding on its inode; the link probe's allowlist becomes "exactly `lo` at ifindex 1".
+- **A namespace's Unix-socket table is not the isolate's alone.** `/proc/<pid>/net/unix` is per-namespace, but it lists *every* socket created in that namespace: sockets a process that joined the namespace created, and accepted sockets created in the connector's namespace (`unix_stream_connect` puts the server-side socket in `sock_net(connector)`). So the fence does not claim the table is complete for one process; it requires **every socket in the table to be one Firecracker holds**, and it checks the host's table for the sockets Firecracker accepted. See `attest.rs`'s module docs and ADR review 2, M3.
+- **A new namespace is not necessarily empty.** With `net.core.fb_tunnels_only_for_init_net = 0` (the kernel default), a freshly created namespace gets the fallback tunnel devices (`tunl0`, `gre0`, `sit0`, …) of any loaded tunnel module. The link probe refuses them, so this is an availability defect, not a safety one: an isolate on such a node cannot be fenced. Setting that sysctl is a **host network change and a separate owner decision**; this ADR names it and does not grant it. L5 measures the sysctl's value and the link list before an isolate is admitted.
+- A future slice that needs a NIC (A5) decides between a host-namespace tap and a tap inside the isolate's namespace, and the rules follow the tap (see "Why"). Either way the namespace decision does not change. That is an A5 review, not this one.
 - Whether Firecracker's seccomp filter permits `socket(AF_INET)` remains unmeasured (L4); the namespace is defence in depth, not a substitute for the filter.
 
 ## Alternatives

@@ -157,6 +157,11 @@ removes one guard at a time and shows the test that names it fail. Receipts: `re
 `receipts/red.log` (the original stub-first run) and `receipts/red-guards.log` (one mutation per
 guard).
 
+One mutation is marked `[linux]`: it removes `MSG_DONTWAIT` alone from the send, keeping the
+`O_NONBLOCK` re-assert, and only `a_send_after_the_flag_is_cleared_still_holds_the_deadline`
+(`cfg(target_os = "linux")`) can prove it. The gate host is macOS, where that test does not exist,
+so the receipt prints it as **skipped**, never as green; running it is A1 live item L1.
+
 ## Not in this slice
 
 Live microVM boot and rootfs assembly (owner-approved live work for A0, not this branch); the

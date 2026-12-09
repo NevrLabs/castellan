@@ -105,6 +105,14 @@ MUTATIONS = [
         60,
     ),
     (
+        "[linux] m7 MSG_DONTWAIT alone bounds a send whose O_NONBLOCK was cleared",
+        "src/client.rs",
+        "                    libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,",
+        "                    libc::MSG_NOSIGNAL,",
+        [("guards", "a_send_after_the_flag_is_cleared_still_holds_the_deadline")],
+        60,
+    ),
+    (
         "m1 a protocol fault poisons the client",
         "src/client.rs",
         "        if !matches!(e, ProtoError::Remote { .. }) {\n"
@@ -497,6 +505,16 @@ def panicked(out):
 def main():
     if "--check" in sys.argv:
         sys.exit(check())
+
+    # A Linux-only mutation names a `cfg(target_os = "linux")` test that does not exist on the
+    # macOS gate host; run it on A1 live item L1 instead of reporting a false STILL GREEN.
+    global MUTATIONS
+    if not sys.platform.startswith("linux"):
+        skipped = [m for m in MUTATIONS if m[0].startswith("[linux]")]
+        MUTATIONS = [m for m in MUTATIONS if not m[0].startswith("[linux]")]
+        if skipped:
+            print("skipping %d Linux-only mutations on %s (A1 live item L1)"
+                  % (len(skipped), sys.platform), flush=True)
 
     print("building the test binaries", flush=True)
     rc, out = run("guards", "no_such_test_just_build", 600)

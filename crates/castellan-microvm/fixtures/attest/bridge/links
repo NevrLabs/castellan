@@ -1,2 +1,3 @@
 # evidence isolate=iso-1 pid=4242 start=123456 netns=4026532200 at=1765300100 probe=links
 [{"ifindex":1,"ifname":"lo","flags":["LOOPBACK","UP","LOWER_UP"],"mtu":65536,"qdisc":"noqueue","operstate":"UNKNOWN","link_type":"loopback","address":"00:00:00:00:00:00","broadcast":"00:00:00:00:00:00"},{"ifindex":8,"ifname":"br0","flags":["BROADCAST","MULTICAST","UP"],"mtu":1500,"qdisc":"pfifo_fast","operstate":"UP","link_type":"ether","address":"0a:00:00:00:00:01","linkinfo":{"info_kind":"bridge","info_data":{}}}]
+# end probe=links lines=1 bytes=419

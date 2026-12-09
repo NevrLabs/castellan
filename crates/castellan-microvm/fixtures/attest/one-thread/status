@@ -3,8 +3,11 @@ thread 4242
 Name:	firecracker
 Uid:	1000001	1000001	1000001	1000001
 Gid:	1000001	1000001	1000001	1000001
+Groups:	
 CapEff:	0000000000000000
 CapPrm:	0000000000000000
 CapAmb:	0000000000000000
 NoNewPrivs:	1
 Seccomp:	2
+Threads:	1
+# end probe=status lines=11 bytes=223

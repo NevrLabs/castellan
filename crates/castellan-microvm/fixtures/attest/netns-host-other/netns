@@ -1,0 +1,4 @@
+# evidence isolate=iso-1 pid=4242 start=123456 netns=4026532200 at=1765300100 probe=netns
+pid net:[4026532200]
+host net:[4026532999]
+# end probe=netns lines=2 bytes=42

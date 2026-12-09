@@ -6,6 +6,7 @@
 use std::path::Path;
 
 use castellan_microvm::attest::{Evidence, Expected, Fault, Verdict, decide};
+use castellan_microvm::jailer::cgroup_path;
 
 const PID: u32 = 4242;
 const START: u64 = 123_456;
@@ -13,9 +14,8 @@ const NETNS: u64 = 4_026_532_200;
 const HOST_NETNS: u64 = 4_026_531_840;
 const UID: u32 = 1_000_001;
 const NOW: u64 = 1_765_300_200;
-const CONFIGURED: u64 = 1_765_296_200;
-const PORTS: [u32; 1] = [1024];
-const PIDS: [u32; 1] = [5150];
+const CONFIGURED: u64 = 1_765_300_050;
+const PROBE_AT: u64 = 1_765_300_100;
 
 struct Captured {
     fd: String,
@@ -76,10 +76,8 @@ fn expected() -> Expected<'static> {
         gid: UID,
         host_uid: 1000,
         host_gid: 1000,
-        cgroup_path: "/castellan/iso-1",
+        cgroup_path: Box::leak(cgroup_path("iso-1").into_boxed_str()),
         vsock_uds: "/vsock.sock",
-        vsock_ports: &PORTS,
-        node_pids: &PIDS,
         min_threads: 3,
         now: NOW,
         configured_at: CONFIGURED,
@@ -87,8 +85,12 @@ fn expected() -> Expected<'static> {
     }
 }
 
+fn verdict_with(case: &str, expect: &Expected<'_>) -> Verdict {
+    decide(&Captured::load(case).evidence(), expect)
+}
+
 fn verdict(case: &str) -> Verdict {
-    decide(&Captured::load(case).evidence(), &expected())
+    verdict_with(case, &expected())
 }
 
 /// The faults a refusal was made of, or a panic naming the case.
@@ -107,6 +109,15 @@ fn refused_for(case: &str, want: Fault) {
         found.contains(&want),
         "{case} must be refused for {want:?}, got {found:?}"
     );
+}
+
+/// One probe section, written the way the node writes it: header, body, trailer.
+fn probe(name: &str, body: &str, at: u64) -> String {
+    format!(
+        "# evidence isolate=iso-1 pid={PID} start={START} netns={NETNS} at={at} probe={name}\n{body}\n# end probe={name} lines={} bytes={}\n",
+        body.split('\n').count(),
+        body.len()
+    )
 }
 
 #[test]
@@ -135,6 +146,19 @@ fn a_link_named_lo_that_is_not_the_loopback_is_refused() {
         Fault::HostLink {
             name: "lo".into(),
             kind: "tun".into(),
+        },
+    );
+}
+
+#[test]
+fn a_loopback_that_is_not_ifindex_one_is_refused() {
+    // `lo` is `ifindex` 1 in every namespace; a loopback-typed link with another index is a
+    // network path wearing the type.
+    refused_for(
+        "lo-wrong-index",
+        Fault::HostLink {
+            name: "lo".into(),
+            kind: "loopback".into(),
         },
     );
 }
@@ -197,14 +221,25 @@ fn a_bridge_port_without_a_kind_is_refused() {
 }
 
 #[test]
+fn a_link_list_that_does_not_parse_is_malformed() {
+    for case in ["malformed-links", "links-not-array"] {
+        refused_for(case, Fault::Malformed("ip -d -j link"));
+    }
+    refused_for("links-empty", Fault::Missing("the host link list"));
+    refused_for(
+        "links-no-ifname",
+        Fault::Malformed("an ip -d -j link entry"),
+    );
+}
+
+#[test]
 fn an_open_tun_device_is_refused() {
     refused_for("fd-tun", Fault::TunFd("/dev/net/tun".into()));
 }
 
 #[test]
 fn a_deleted_tun_node_is_refused() {
-    // The node was unlinked, so the readlink text ends in " (deleted)". A deleted device node is
-    // not a device this isolate owns, whatever its number was.
+    // The node was unlinked, so the readlink text ends in " (deleted)".
     refused_for(
         "fd-deleted-tun",
         Fault::DeletedFd("/dev/net/tun (deleted)".into()),
@@ -237,7 +272,28 @@ fn a_deleted_device_node_is_refused() {
 }
 
 #[test]
+fn every_unknown_descriptor_type_is_refused() {
+    // The catch-all: a directory is not a descriptor a jailed Firecracker holds, and an anonymous
+    // inode whose name is not on the kernel list is not either. Both fail closed.
+    refused_for(
+        "unknown-type",
+        Fault::UnknownFd {
+            what: "file type".into(),
+            target: "/workspace".into(),
+        },
+    );
+    refused_for(
+        "anon-unknown",
+        Fault::UnknownFd {
+            what: "anonymous inode".into(),
+            target: "anon_inode:[io_uring]".into(),
+        },
+    );
+}
+
+#[test]
 fn a_non_unix_socket_is_refused() {
+    // In neither the isolate's table nor the host's, so not even AF_UNIX.
     refused_for(
         "inet-socket",
         Fault::NonUnixSocket("socket:[999999]".into()),
@@ -250,22 +306,23 @@ fn a_socket_outside_the_vsock_path_is_refused() {
 }
 
 #[test]
-fn a_second_listener_is_refused() {
-    let found = faults("second-listener");
-    assert!(
-        found
-            .iter()
-            .any(|f| matches!(f, Fault::ExtraSocket(t) if t.contains("second listener"))),
-        "a second listener on the vsock path must be refused, got {found:?}"
+fn a_socket_in_the_isolates_table_that_it_does_not_hold_is_refused() {
+    // M3: an accepted socket or a joined process in the isolate's namespace. The process does not
+    // hold it, so it is a second channel into the namespace.
+    refused_for(
+        "isolate-unheld",
+        Fault::ExtraSocket("/vsock.sock_1024".into()),
     );
 }
 
 #[test]
-fn a_port_that_was_not_configured_is_refused() {
-    refused_for(
-        "port-unallowed",
-        Fault::ExtraSocket("/vsock.sock_5000".into()),
-    );
+fn a_second_listener_is_refused() {
+    refused_for("second-listener", Fault::ExtraSocket("/vsock.sock".into()));
+}
+
+#[test]
+fn a_host_socket_on_the_vsock_path_that_the_process_does_not_hold_is_refused() {
+    refused_for("host-unheld", Fault::ExtraSocket("/vsock.sock".into()));
 }
 
 #[test]
@@ -279,8 +336,10 @@ fn a_process_without_dev_kvm_is_refused() {
 }
 
 #[test]
-fn a_peer_that_is_not_the_node_is_refused() {
-    refused_for("second-peer", Fault::ExtraPeer(9999));
+fn a_second_process_connected_to_the_listener_is_refused() {
+    // The negative control the model can see: a second connection is a second accepted socket in
+    // the host's table, held by Firecracker.
+    refused_for("second-peer", Fault::ExtraPeer(123_460));
 }
 
 #[test]
@@ -290,11 +349,58 @@ fn a_peer_list_with_no_entries_is_refused() {
 }
 
 #[test]
-fn a_peer_on_another_socket_is_refused() {
+fn a_peer_that_names_an_unknown_socket_is_refused() {
+    // A peer edge whose other end is in neither table, and which the accepted socket cannot own.
+    refused_for("peer-dangling", Fault::ExtraPeer(999));
+}
+
+#[test]
+fn a_peer_on_the_listener_is_refused() {
+    // Nothing connects "to" the listener inode; a pair naming it is not the node's channel.
+    refused_for("peer-listener", Fault::ExtraPeer(123_456));
+}
+
+#[test]
+fn a_peer_that_pairs_two_held_descriptors_is_refused() {
+    // One process talking to itself is not a control channel.
+    refused_for("peer-both-held", Fault::ExtraPeer(123_456));
+}
+
+#[test]
+fn a_connection_with_two_peers_is_refused() {
+    // One accepted socket, two edges: the capture cannot say which peer owns the connection.
     refused_for(
-        "peer-other-path",
-        Fault::ExtraSocket("/tmp/evil.sock".into()),
+        "two-peers",
+        Fault::Missing("the peer of a vsock connection"),
     );
+}
+
+#[test]
+fn a_status_line_before_any_thread_is_malformed() {
+    refused_for(
+        "status-before-thread",
+        Fault::Malformed("a status line before any thread"),
+    );
+}
+
+#[test]
+fn a_thread_without_a_seccomp_field_is_refused() {
+    refused_for("no-seccomp-field", Fault::Missing("the seccomp filter"));
+}
+
+#[test]
+fn an_fd_mode_that_does_not_parse_is_malformed() {
+    refused_for("fd-bad-mode", Fault::Malformed("an fd mode"));
+}
+
+#[test]
+fn a_netns_line_that_does_not_parse_is_malformed() {
+    refused_for("netns-garbage", Fault::Malformed("a netns line"));
+}
+
+#[test]
+fn a_host_namespace_that_is_not_the_hosts_is_refused() {
+    refused_for("netns-host-other", Fault::NetnsMismatch(4_026_532_999));
 }
 
 #[test]
@@ -343,12 +449,35 @@ fn no_new_privs_is_required() {
 }
 
 #[test]
-fn a_thread_without_a_seccomp_filter_is_refused() {
+fn a_vcpu_thread_without_a_seccomp_filter_is_refused() {
+    // The guest enters through the vCPU threads: every thread is read, not just the main one.
     refused_for(
         "seccomp-off",
         Fault::NoSeccomp {
-            thread: PID,
+            thread: 4243,
             value: "0".into(),
+        },
+    );
+}
+
+#[test]
+fn a_main_thread_that_is_not_firecracker_is_refused() {
+    refused_for(
+        "wrong-name",
+        Fault::WrongName {
+            thread: PID,
+            value: "jailer".into(),
+        },
+    );
+}
+
+#[test]
+fn a_supplementary_group_is_refused() {
+    refused_for(
+        "groups",
+        Fault::SupplementaryGroup {
+            thread: PID,
+            value: "27".into(),
         },
     );
 }
@@ -357,6 +486,17 @@ fn a_thread_without_a_seccomp_filter_is_refused() {
 fn a_status_with_one_thread_is_refused() {
     // The VMM thread alone says nothing about the vCPU threads, which is where the guest enters.
     refused_for("one-thread", Fault::Missing("the vCPU threads"));
+}
+
+#[test]
+fn a_repeated_thread_block_is_malformed() {
+    // Counting blocks would let the main thread repeated three times satisfy the thread count.
+    refused_for("repeated-thread", Fault::Malformed("a repeated thread id"));
+}
+
+#[test]
+fn a_thread_count_that_does_not_match_the_blocks_is_malformed() {
+    refused_for("threads-mismatch", Fault::Malformed("the thread count"));
 }
 
 #[test]
@@ -391,6 +531,18 @@ fn a_shared_network_namespace_is_refused() {
 }
 
 #[test]
+fn an_isolate_given_the_hosts_namespace_is_refused() {
+    // The node recorded the host's inode as the isolate's: only "must differ from the host" can
+    // decide this, and it alone does.
+    let mut e = expected();
+    e.netns_inode = HOST_NETNS;
+    match verdict_with("netns-is-host", &e) {
+        Verdict::Refused(f) => assert_eq!(f, vec![Fault::NetnsShared(HOST_NETNS)]),
+        Verdict::Fenced => panic!("the host's namespace must never be fenced as an isolate's"),
+    }
+}
+
+#[test]
 fn evidence_from_another_network_namespace_is_refused() {
     refused_for("netns-other", Fault::NetnsMismatch(4_026_532_999));
     // The header binds the probe to the netns, so a body from elsewhere is refused even if the
@@ -417,6 +569,7 @@ fn evidence_older_than_the_bound_is_refused() {
 
 #[test]
 fn evidence_captured_before_the_vm_was_configured_is_refused() {
+    // Inside `max_age`, so only the configured-at guard can refuse this one.
     refused_for(
         "pre-config",
         Fault::Unbound {
@@ -487,6 +640,15 @@ fn a_probe_captured_for_another_probe_is_refused() {
 }
 
 #[test]
+fn a_section_that_is_truncated_at_a_line_boundary_is_malformed() {
+    // The body lost its last descriptor (the newest one, a pipe here) while the trailer still
+    // claims the whole section. A bounded read that cut at a line boundary looks exactly like
+    // this, so it must not be read as a shorter clean list.
+    refused_for("truncated", Fault::Malformed("the fd table"));
+    refused_for("no-trailer", Fault::Malformed("the fd table"));
+}
+
+#[test]
 fn absent_evidence_is_never_fenced() {
     // Every probe that did not run is a fault of its own. Fail closed: nothing becomes Fenced
     // because a probe was skipped.
@@ -503,10 +665,7 @@ fn absent_evidence_is_never_fenced() {
 fn a_truncated_peer_list_is_a_fault_not_a_short_list() {
     // A truncated read is not an empty one: text that does not parse is Malformed.
     let mut captured = Captured::load("ok");
-    captured.peers = format!(
-        "# evidence isolate=iso-1 pid={PID} start={START} netns={NETNS} at={} probe=peers\n2\nno\n",
-        NOW - 100
-    );
+    captured.peers = probe("peers", "2\nno", PROBE_AT);
     assert!(
         matches!(decide(&captured.evidence(), &expected()), Verdict::Refused(f)
             if f.contains(&Fault::Malformed("a vsock peer")))
@@ -521,6 +680,8 @@ fn the_expected_ids_themselves_are_checked() {
         (0, UID, 1000, 1000, Fault::PrivilegedUid(0)),
         (UID, 0, 1000, 1000, Fault::PrivilegedGid(0)),
         (999, UID, 1000, 1000, Fault::PrivilegedUid(999)),
+        (2_000_001, UID, 1000, 1000, Fault::PrivilegedUid(2_000_001)),
+        (UID, 2_000_001, 1000, 1000, Fault::PrivilegedGid(2_000_001)),
         (UID, UID, UID, 1000, Fault::HostUid(UID)),
         (UID, UID, 1000, UID, Fault::HostGid(UID)),
     ] {
@@ -534,4 +695,34 @@ fn the_expected_ids_themselves_are_checked() {
             "{want:?} must be refused by the expectation itself"
         );
     }
+}
+
+#[test]
+fn an_expectation_that_would_disable_a_binding_is_refused() {
+    // `max_age = u64::MAX` would silently make every capture fresh; a zero pid would make the
+    // header check vacuous; configured_at after now leaves no window at all.
+    let captured = Captured::load("ok");
+    let check = |e: &Expected<'_>, why: &str| {
+        let found = match decide(&captured.evidence(), e) {
+            Verdict::Fenced => panic!("{why} must be refused"),
+            Verdict::Refused(f) => f,
+        };
+        assert!(
+            found
+                .iter()
+                .any(|f| matches!(f, Fault::Expectation(_)) && f.to_string().contains(why)),
+            "{why}: {found:?}"
+        );
+    };
+    for max_age in [0, u64::MAX] {
+        let mut e = expected();
+        e.max_age = max_age;
+        check(&e, "max_age");
+    }
+    let mut e = expected();
+    e.configured_at = e.now + 1;
+    check(&e, "configured_at");
+    let mut e = expected();
+    e.pid = 0;
+    check(&e, "process identity");
 }

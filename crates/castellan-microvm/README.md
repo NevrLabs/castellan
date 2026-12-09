@@ -14,18 +14,83 @@ Assignments: [BUILD-MAP](../../docs/plan/BUILD-MAP.md) A1 and the A1 live-half i
 | Piece | What it does | What proves it |
 |---|---|---|
 | `launch::config_json` | The exact `--config-file` JSON from a typed spec: kernel + rootfs with digests, vCPUs, memory, one vsock, **no** network interface, **one** drive. Paths are emitted chroot-relative. | `tests/launch.rs` golden against `fixtures/config.json`; one refusal test per rule (network interface, second vsock, a path outside the chroot, a `..`, a sibling isolate, a non-UTF-8 component, missing or mismatched digest, reserved or `VMADDR_CID_ANY` CID, vCPU and memory bounds) |
-| `jailer::invocation` | argv/env for `jailer`: uid and gid from the isolate range, `--cgroup-version 2` with an allowlisted, bounded cgroup set, `--chroot-base-dir`, `--new-pid-ns`, `--netns` (required), no `--daemonize`, an empty environment, and `--no-api --config-file <in-chroot path>` forwarded after `--`. The config argument is derived from the same `LaunchSpec` the launch crate wrote, so the two cannot diverge. | `tests/jailer.rs`: a hand-written golden `fixtures/jailer.invocation.json`, plus one refusal per rule (root/system/host/out-of-range id, missing netns, relative path, missing/unknown/duplicate cgroup key, non-zero swap, an unbounded value, `memory.max` below the machine, `cpu.max` above the vCPUs, `pids.max` out of range, malformed `io.max`, a chroot file that is missing/duplicated/extra/not owned by the isolate uid/a symlink, `--no-api` absent or duplicated, `--no-seccomp`/`--seccomp-filter`/`--api-sock`/`--daemonize`, a host config path, a bad jail id, `Seccomp::Disabled`) |
-| `attest::decide` | The lease's fence result over seven captured probes, each bound to the isolate: `fd` (`stat -L` mode and device number per descriptor), `links` (`ip -d -j link` in the isolate netns), `unix` (`/proc/<pid>/net/unix`), `peers` (the peers the node accepted, `SO_PEERCRED`), `status` (every thread's `/proc/<pid>/task/<tid>/status`), `cgroup`, `netns`. `Fenced` only when every probe is bound, answered and clean. | `tests/attestation.rs` against `fixtures/attest/`: one clean capture and 55 negative controls, including a tap **named** `fc0`, a link named `lo` that is not the loopback, every kind (tap, veth, macvtap, macvlan, ipvlan, bridge, vxlan, geneve, wireguard, tun, unknown), an entry with no `linkinfo`, a bridge port with only a slave kind, a tun device and a **deleted** tun node, vhost-net, vhost-vsock, `/dev/tap7`, a non-AF_UNIX socket, a second Unix-socket peer, an extra UDS, a second listener, an unconfigured port, root/effective-root/gid-0 ids, a retained capability, `NoNewPrivs: 0`, one thread with `Seccomp: 0`, one-thread evidence, a duplicate `Uid:`, a cgroup line that is garbage or cgroup-v1 or a session scope, a shared and a foreign network namespace, and evidence that is stale, future, pre-configuration, another pid's, another isolate's, a recycled pid's or another probe's — plus **all seven probes absent** (seven faults, never `Fenced`) |
+| `jailer::invocation` | argv/env for `jailer`: uid and gid from the isolate range, `--cgroup-version 2` with an allowlisted, bounded cgroup set, `--parent-cgroup castellan` (so the cgroup is `/castellan/<id>`), `--chroot-base-dir`, `--new-pid-ns`, `--netns` (required), no `--daemonize`, an empty environment, and `--no-api --config-file <in-chroot path>` forwarded after `--`. The config argument is derived from the same `LaunchSpec` the launch crate wrote, and the cgroup bounds from that same spec's vCPU and memory numbers. | `tests/jailer.rs`: a hand-written golden `fixtures/jailer.invocation.json`, plus one refusal per rule (root/system/host/out-of-range id in both uid and gid, missing netns, relative path, missing/unknown/duplicate cgroup key, a value carrying `=`, a key that is a path, non-zero swap, a non-digit value, `memory.max` below the machine / above the ceiling, `cpu.max` quota above the vCPUs / period out of range, `pids.max` out of range, a chroot file that is missing/duplicated/extra/not a regular file/hard-linked/on another filesystem/group-writable/setuid/not owned by the isolate uid/in another group, a parent that is not a directory/is writable/owned by the isolate, `--no-api` absent or duplicated, `--no-seccomp`/`--seccomp-filter`/`--api-sock`/`--daemonize`, a host config path, a bad jail id, `Seccomp::Disabled`), and a direct test that every `--cgroup` argument splits into exactly two parts |
+| `attest::decide` | The lease's fence result over seven captured probes, each bound to the isolate and complete: `fd` (`stat -L` mode and device number per descriptor), `links` (`ip -d -j link` in the isolate netns), `unix` (two `/proc/net/unix` tables: `isolate` and `host`), `peers` (`sock_diag` inode pairs), `status` (every thread's `/proc/<pid>/task/<tid>/status`), `cgroup`, `netns`. `Fenced` only when every probe is bound, whole and clean. | `tests/attestation.rs` against `fixtures/attest/`: one clean capture and one negative control per rule, including a tap **named** `fc0`, a link named `lo` that is not the loopback, a loopback at the wrong `ifindex`, every kind (tap, veth, macvtap, macvlan, ipvlan, bridge, vxlan, geneve, wireguard, tun, unknown), an entry with no `linkinfo`, a bridge port with only a slave kind, a malformed and a non-array and an empty link list, an entry with no `ifname`, a tun device and a **deleted** tun node, vhost-net, vhost-vsock, `/dev/tap7`, a directory descriptor and an unknown anonymous inode (the fail-closed arm), a non-AF_UNIX socket, an extra UDS, a socket in the isolate's table the process does not hold, a second listener, a host-side socket on the vsock path the process does not hold, a missing vsock listener, **a second process connected to the listener**, a dangling peer, a peer on the listener, a peer pairing two held descriptors, root/effective-root/gid-0 ids, a retained capability, `NoNewPrivs: 0`, one vCPU thread with `Seccomp: 0`, one-thread evidence, a repeated thread block, a `Threads:` count that disagrees with the blocks, a duplicate `Uid:`, a supplementary group, a main thread not named `firecracker`, a cgroup line that is garbage or cgroup-v1 or a session scope, a shared, a foreign and a host-recorded network namespace, evidence that is stale, future, pre-configuration, another pid's, another isolate's, a recycled pid's or another probe's, a section **truncated at a line boundary**, a section with no trailer — plus **all seven probes absent** (seven faults, never `Fenced`) |
 | `admit::Admission` | Per-isolate slot plus a hard global cap; saturation is **refused**, never queued. | `tests/admission.rs`: same-isolate refusal, the global cap, a cap of zero, and a burst of 8 callers against a cap of 2 in which exactly 2 are admitted and 6 refused |
 
 Load-bearing claims, precisely: every guard listed above has a test that fails without it **and** a
-mutation in `red-guards.py` (81 mutations, receipt in `receipts/red-guards.log`; 94 tests in the
-gate receipt). Three tests are positive or golden cases with no mutation of their own: the two
-goldens (`the_golden_config_is_exactly_what_firecracker_reads`,
+mutation in `red-guards.py` — 134 tests across the four test binaries and 107 mutations at this
+revision, counted in `receipts/gate.log` and `receipts/red-guards.log`.
+
+Two mutations are **labelled backups** rather than decisions of their own, and their names say so in
+the receipt: removing the guard leaves the case refused by a named backstop, so the named test fails
+on the fault rather than on the verdict. They are listed here so nobody counts them as independent
+proofs:
+
+| Labelled-backup mutation | What still refuses the case |
+|---|---|
+| the tun device arm (`TunFd`) | the character-device allowlist (`UnknownFd`, `10:200` is not on it) |
+| the deleted-node arm (`DeletedFd`) | the same allowlist (`10:238`/`10:200`) |
+
+Three tests are positive or golden cases with no mutation of their own: the two goldens
+(`the_golden_config_is_exactly_what_firecracker_reads`,
 `the_golden_invocation_is_exactly_what_the_jailer_is_exec_d_with`) and `a_clean_isolate_is_fenced`;
 `a_body_without_a_header_is_refused` has no mutation because the body parser refuses the same text.
 The golden files are **not** generated by the code under test: `fixtures/config.json` and
-`fixtures/jailer.invocation.json` are hand-written from the Firecracker v1.18 contract.
+`fixtures/jailer.invocation.json` are hand-written from the Firecracker v1.18 contract — every
+argument was checked against the v1.18 parsers in `src/jailer/src/env.rs` and
+`src/jailer/src/cgroup.rs`, not against the docs.
+
+## Evidence format and the completeness trailer
+
+Every probe is a header, a body, and a trailer:
+
+```text
+# evidence isolate=iso-1 pid=4242 start=123456 netns=4026532200 at=1765300100 probe=fd
+5 20600 1:3 /dev/null
+7 20600 10:232 /dev/kvm
+# end probe=fd lines=2 bytes=45
+```
+
+A section that is cut at a line boundary no longer agrees with its own `lines=`/`bytes=`, so a
+capture that lost its last descriptors is `Malformed`, not a shorter clean list. The node must
+**refuse** an oversized capture, never truncate one, and writes the trailer from the bytes it
+assembled. This catches truncation between capture and decision; it cannot catch a node that
+truncates and then counts the truncated body, which is a capture-discipline item for L3.
+
+Times (`at`, `now`, `configured_at`) are `CLOCK_BOOTTIME` seconds, the same clock as
+`start_ticks`'s base, so a wall-clock step cannot move evidence into or out of the window.
+`max_age` is capped at 300 s and `configured_at` may not be after `now`; an expectation that would
+silently disable a binding is refused. A capture has no nonce, so it is reusable inside `max_age`:
+that is sound only because the capturer is the node, and the verdict is point-in-time — the node
+re-attests on every lease check. A status capture must carry one block per thread id, no repeats,
+the pid itself, and a `Threads:` count equal to the number of blocks.
+
+## The vsock model (M3), and what a host can really observe
+
+The old model was unfeedable: `SO_PEERCRED` on an accepting socket returns the *connector's*
+credentials, so the node could never appear as a peer; a second process connected to the listener
+was invisible; and Firecracker never listens on `<uds>_<port>` (for guest-initiated connections it
+*connects* there). The model is now built from what a host can enumerate:
+
+| Observation | Where it comes from | What the decider does with it |
+|---|---|---|
+| the socket inodes the process holds | `/proc/<pid>/fd` (`stat -L` + `readlink`) | the authority for "held" |
+| sockets in the isolate's namespace | `/proc/<pid>/net/unix` | every entry must be held by the process: an accepted guest-initiated connect, or a process that joined the namespace, is refused |
+| sockets in the host's namespace | `/proc/net/unix` | holds the sockets Firecracker **accepted** (created in the connector's namespace), plus the node's client sockets |
+| which sockets are connected to which | `sock_diag` (`ss -xp`), reduced to inode pairs | each accepted socket must have exactly one peer, in the host's table, not held by the process |
+| the control channel | concept §9: one channel, no guest-initiated control | exactly one listener on the configured UDS, exactly one accepted connection; a second accepted socket is `ExtraPeer` |
+
+Modelling assumptions, and their status:
+
+1. Firecracker opens the listener on the configured UDS and accepts the node's connection. — **L3 live.**
+2. A process's accepted sockets appear in the connector's namespace table, not the listener's. — kernel behaviour (`unix_stream_connect`); **L3 live** confirms the capture.
+3. `sock_diag` reports a peer inode for each connected AF_UNIX pair. — **L3 live.**
+4. The node opens exactly one channel per isolate. — a design rule (concept §9), **L3 live** confirms it holds in the adapter.
+5. Nothing else can create a socket inside the isolate's namespace. — false in general (a process with `CAP_SYS_ADMIN` can `setns`), and that is why the check refuses any socket there that the process does not hold.
+
+**None of these is verified offline.** No `/proc`, `ss` or Firecracker has produced the fixture
+bytes; L3 replaces `ok/` with a capture and keeps the command beside it.
 
 ## Launch order (the only one a config-file boot allows)
 
@@ -37,49 +102,75 @@ the path already exists"), so "the chroot must not exist" cannot be the guard. T
 1. `mkdir <base>/<exec>/<id>` — `EEXIST` is the refusal. This is race-free and is the real guard.
 2. `mkdir root`, mode 0700, owned by the isolate uid (the jailer `chown`s it).
 3. Populate `root/` with `vmlinux`, `root.raw` and (last) `config.json`, each `O_EXCL`/`O_NOFOLLOW`,
-   owned by the isolate uid; check `nlink`; measure the digests **in place** (these become `Observed`).
-4. Hand the observed entries to `ChrootPlan`: the builder refuses anything but exactly those three
-   regular files, each owned by the isolate uid, with no symlink.
+   owned by the isolate uid; measure the digests **in place** (these become `Observed`).
+4. `fstat` each descriptor and hand the observations to `ChrootPlan`: exactly three regular files,
+   one `st_nlink` each, one `st_dev`, `st_mode` with no setuid/setgid/sticky and no group- or
+   world-write bit, owned by the isolate uid and gid; plus the parent directory's kind, owner and
+   mode (the node's or root's, not the isolate's, and not writable by group or other). A writable
+   rootfs hard-linked to a shared image (`nlink > 1`) and a bind mount (`st_dev` differs) are refused.
 5. Run the jailer with `--netns <path>` of the pre-created empty namespace (ADR 0009).
+
+## Cgroups, and the `io.max` correction (N2)
+
+The v1.18 jailer splits each `--cgroup` argument on `=` and refuses anything that is not exactly two
+parts (`JailerError::CgroupFormat`), so `io.max=8:0 rbps=…` could never be exec'd. The allowlist is
+now the four per-controller limits (`cpu.max`, `memory.max`, `memory.swap.max`, `pids.max`), a value
+carrying `=` is refused before the argv is built, and `check_cgroup_args` re-parses the built argv the
+way the jailer does. `--parent-cgroup castellan` makes the cgroup `/castellan/<id>`, which is what the
+attestation is told to expect (`jailer::cgroup_path`, one source). Per-isolate IO bounding is
+**not expressible** through `--cgroup`; if it is wanted it needs a mechanism of its own (for example
+a node-preset parent cgroup), which is an A8/L7 item and not implemented here.
 
 ## Deliberate ceilings
 
 - **The netns is only as empty as its creator made it.** The builder requires a netns path and the
   attestation requires the process to be in a namespace that is not the host's and holds exactly
-  `lo`. Creating that namespace is host-level (A1 live item L5, ADR 0009).
+  `lo` at `ifindex` 1. A fresh namespace can still hold fallback tunnel devices from loaded kernel
+  modules unless `net.core.fb_tunnels_only_for_init_net` is set; that sysctl is a separate owner
+  decision named in ADR 0009, and until it is made such a node fails closed. Creating the namespace
+  is host-level (A1 live item L5).
 - **Path containment is textual.** `..`, sibling isolates and non-UTF-8 components are refused, but
-  this crate cannot follow a symlink; `ChrootPlan` records what the node saw, and a symlink there is
-  a refusal.
-- **The cgroup set is an allowlist.** `cpu.max`, `memory.max`, `memory.swap.max`, `pids.max` are
-  required; `io.max` is allowed with its own parser. Every other key (including `cgroup.procs`) is
-  refused. Every value is bounded; `memory.swap.max` must be `0`.
+  this crate cannot follow a symlink; `ChrootPlan` records what the node saw with `fstat`, and a
+  symlink or any other non-regular entry there is a refusal. Canonical, non-symlink `exec_file` and
+  `chroot_base` are the node's job (L2), not this crate's.
+- **The cgroup set is an allowlist** of four required keys. Every other key (including `io.max`,
+  `cgroup.procs`) is refused. Every value is bounded; `memory.swap.max` must be `0`. The 32 MiB of
+  memory overhead over `mem_size_mib` is an **assumption**, not a measurement; L2 measures it.
 - **The jailer's own binary and `exec_file` are not digest-checked here.** The builder requires both
-  absolute and `..`-free; pinning their digests (and using the musl release build of Firecracker v1.18)
-  is the node's job, and is an A1 live item.
+  absolute and `..`-free; pinning their digests (and using the musl release build of Firecracker
+  v1.18) is the node's job. Named as L2.
 - **Isolate uids are checked, not allocated.** The builder refuses 0, system ids, the node's own ids
-  and ids outside 1,000,000..=2,000,000. Allocating a **unique** one per live isolate belongs beside
-  `Admission` (A8).
+  and ids outside 1,000,000..=2,000,000. Allocating a **unique** one per live isolate, disjoint from
+  every `/etc/subuid`/`/etc/subgid` range, belongs beside `Admission` and is an A8 item.
 - **Admission is a counter, not a queue**, and it has no per-tenant share. A refused caller retries
-  or fails on its own deadline; the per-tenant share is an A8 item. `Permit<'a>` borrows the
-  `Admission` it came from, so the A4a glue must hold the `Admission` in an `Arc` and keep the
-  permit inside the call rather than moving it into `spawn_blocking`.
+  or fails on its own deadline; the per-tenant share and the hung-call bound are A4a/A8 items (m6).
+  `Permit<'a>` borrows the `Admission` it came from, so the A4a glue must hold the `Admission` in an
+  `Arc` and keep the permit inside the call rather than moving it into `spawn_blocking`.
+- **One connection per isolate.** A second node connection is refused rather than pooled; widening
+  that is an A4a/A8 decision.
 
 ## Fixtures are synthetic
 
 `fixtures/attest/*` is hand-written text, not a captured host. `ip -d -j link` output is the array
-v1.18's `iproute2` prints, `/proc/net/unix` has the real column layout, and the fd table carries the
-`/dev/kvm` and vsock descriptors a jailed Firecracker holds — but no live isolate has produced these
-bytes. The first real capture replaces `ok/` and keeps its capture command beside it (A1 live item
-L3). How a host reader sees `/proc/<pid>/fd` for a pivot-rooted jail is likewise unestablished: the
-`fd` probe assumes the in-chroot path, as the config does.
+`iproute2` prints, `/proc/net/unix` has the real column layout in both tables, `sock_diag` pairs are
+written as the canonical `peer <inode> <peer inode>` line, and the fd table carries what a jailed
+Firecracker actually holds: `/dev/kvm`, the vsock descriptors and the anonymous inodes
+(`anon_inode:kvm-vm`, `kvm-vcpu`, `[eventfd]`, `[eventpoll]`, `[timerfd]`). The cgroup path is the one
+`--parent-cgroup castellan` produces. But no live isolate has produced these bytes; the first real
+capture replaces `ok/` and keeps its capture command beside it (A1 live item L3). How a host reader
+sees `/proc/<pid>/fd` for a pivot-rooted jail is likewise unestablished: the `fd` probe assumes the
+in-chroot path, as the config does.
 
 ## What is *not* proven here
 
-- **Nothing has run on Linux.** A1's "one full Linux test run" is still open (BUILD-MAP L1).
-- **No real jailer.** The argv is built and refused-on, never executed (L2).
+- **Nothing has run on Linux.** A1's "one full Linux test run" is still open (BUILD-MAP L1); the
+  gate host is macOS, so every `cfg(target_os = "linux")` test — including the guest crate's
+  `MSG_DONTWAIT` deadline test and its mutation — has never executed.
+- **No real jailer.** The argv is built, checked against the v1.18 parser and refused-on, never
+  executed (L2).
 - **No real Firecracker.** The config has never been fed to `firecracker --config-file` (L2).
-- **No host evidence.** Nothing has read a real `/proc/<pid>/fd`, `ip -d -j link`, unix-socket table
-  or cgroup (L3, L4, L6).
+- **No host evidence.** Nothing has read a real `/proc/<pid>/fd`, `ip -d -j link`, unix-socket
+  table, `sock_diag` pair or cgroup (L3, L4, L6).
 - **The `Adapter` trait is not implemented.** No lease, no fence verdict recorded on a resource.
 
 ## Running the gate
@@ -98,4 +189,5 @@ ssh macbook 'bash -s -- red'  < crates/castellan-microvm/gate.sh \
 ```
 
 `gate` = `fmt --check`, `clippy -D warnings`, the tests, and a musl cross build; `red` = the
-mutation receipt. Both print the sha256 of every input at the top, so a receipt is bound to a tree.
+mutation receipt. Both print the sha256 of every input at the top, so a receipt is bound to a tree —
+including the `../castellan-guest` sources this crate compiles.

@@ -8,8 +8,9 @@
 #   ssh macbook 'bash -s -- gate' < crates/castellan-microvm/gate.sh \
 #       > crates/castellan-microvm/receipts/gate.log 2>&1
 #
-# The guest rsync keeps the `../castellan-guest` path dependency resolvable on the MacBook;
-# it is the crate this one stacks on, so a receipt covers both.
+# The guest rsync keeps the `../castellan-guest` path dependency resolvable on the MacBook. This
+# crate compiles it, so the receipt hashes and touches its sources too (N7): a stale guest rlib
+# would otherwise be invisible here, and the guest receipt binds the guest bytes on its own.
 #
 # Modes: gate (default) = fmt --check, clippy -D warnings, tests, musl cross build.
 #        dev  = resolve Cargo.lock if missing, format, tests only (to watch checks fail, then pass).
@@ -30,7 +31,9 @@ TEST = "cargo test --locked --no-fail-fast -- --nocapture"
 CROSS = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]
 INPUTS = (
     "Cargo.toml Cargo.lock src/*.rs tests/*.rs gate.sh red-guards.py "
-    "fixtures/config.json fixtures/jailer.invocation.json fixtures/attest/*/*"
+    "fixtures/config.json fixtures/jailer.invocation.json fixtures/attest/*/* "
+    "../castellan-guest/Cargo.toml ../castellan-guest/src/*.rs "
+    "../castellan-guest/tests/*.rs"
 )
 
 
@@ -91,7 +94,10 @@ with open(os.path.expanduser("~/.cache/hermes-verification.lock")) as lock:
         # when the two clocks disagree; without this, a gate can pass on a stale binary. Touch every
         # source so the build is always this tree's.
         if not rc:
-            rc = sh("find . -path ./target -prune -o -name '*.rs' -print0 | xargs -0 touch")
+            rc = sh(
+                "find . ../castellan-guest -path '*/target' -prune -o -name '*.rs' -print0 "
+                "| xargs -0 touch"
+            )
         for step in STEPS:
             if rc:
                 break

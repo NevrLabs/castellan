@@ -1,2 +1,3 @@
 # evidence isolate=iso-1 pid=4242 start=123456 netns=4026532200 at=1765300100 probe=peers
-peer /vsock.sock_1024 5150
+peer 123457 123458
+# end probe=peers lines=1 bytes=18

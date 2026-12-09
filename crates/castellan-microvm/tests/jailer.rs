@@ -4,34 +4,55 @@ use std::path::{Path, PathBuf};
 
 use castellan_microvm::Refusal;
 use castellan_microvm::jailer::{
-    Cgroup, ChrootEntry, ChrootPlan, EntryKind, HostIds, Invocation, JailerSpec, Resources,
-    Seccomp, check_guest_args, invocation, isolate_root,
+    CGROUP_PARENT, Cgroup, ChrootEntry, ChrootPlan, EntryKind, HostIds, Invocation, JailerSpec,
+    ParentDir, Seccomp, cgroup_path, check_cgroup_args, check_guest_args, invocation, isolate_root,
 };
-use castellan_microvm::launch::{Artefact, LaunchSpec, Sha256, Vsock};
+use castellan_microvm::launch::{Artefact, LaunchSpec, MAX_MEM_MIB, Sha256, Vsock};
 
 const ROOT: &str = "/srv/jailer/firecracker/iso-1/root";
 const UID: u32 = 1_000_001;
+const DEV: u64 = 64768;
 const KERNEL_SHA: &str = "c7f899cbd24b856bca2a6db1736a48f90b4fe1f75cd3f53e775f36d8e8b00a40";
 const ROOT_SHA: &str = "3b142d0a524a6f85c1c3ffad5fe03af2f05e9d12c058126a3336b9db5fb6578d";
 
-/// The chroot as the node populated it: exactly these three files, owned by the isolate uid.
-static ENTRIES: [ChrootEntry<'static>; 3] = [
+/// `<base>/<exec>/<id>`, as the node's `mkdir` created it: root-owned and 0700.
+fn parent() -> ParentDir {
+    ParentDir {
+        kind: EntryKind::Dir,
+        uid: 0,
+        gid: 0,
+        mode: 0o040_700,
+    }
+}
+
+/// One chroot file, as `fstat` on the descriptor the node opened reports it.
+fn file(name: &str, uid: u32, gid: u32) -> ChrootEntry {
     ChrootEntry {
-        name: "config.json",
+        name: name.to_string(),
         kind: EntryKind::File,
-        uid: UID,
-    },
-    ChrootEntry {
-        name: "vmlinux",
-        kind: EntryKind::File,
-        uid: UID,
-    },
-    ChrootEntry {
-        name: "root.raw",
-        kind: EntryKind::File,
-        uid: UID,
-    },
-];
+        uid,
+        gid,
+        nlink: 1,
+        dev: DEV,
+        mode: 0o100_600,
+    }
+}
+
+/// The chroot as the node populated it: exactly these three files, owned by the isolate id.
+fn entries(uid: u32, gid: u32) -> Vec<ChrootEntry> {
+    vec![
+        file("config.json", uid, gid),
+        file("vmlinux", uid, gid),
+        file("root.raw", uid, gid),
+    ]
+}
+
+fn chroot() -> ChrootPlan {
+    ChrootPlan {
+        parent: parent(),
+        entries: entries(UID, UID),
+    }
+}
 
 fn launch() -> LaunchSpec {
     LaunchSpec {
@@ -63,10 +84,6 @@ fn cgroups() -> Vec<Cgroup> {
             value: "200000 100000".into(),
         },
         Cgroup {
-            key: "io.max".into(),
-            value: "8:0 rbps=104857600 wbps=52428800".into(),
-        },
-        Cgroup {
             key: "memory.max".into(),
             value: "1342177280".into(),
         },
@@ -81,7 +98,7 @@ fn cgroups() -> Vec<Cgroup> {
     ]
 }
 
-fn spec_with<'a>(entries: &'a [ChrootEntry<'a>]) -> JailerSpec<'a> {
+fn spec_with(chroot: ChrootPlan) -> JailerSpec {
     JailerSpec {
         jailer_path: PathBuf::from("/usr/local/bin/jailer"),
         uid: UID,
@@ -90,19 +107,15 @@ fn spec_with<'a>(entries: &'a [ChrootEntry<'a>]) -> JailerSpec<'a> {
             uid: 1000,
             gid: 1000,
         },
-        resources: Resources {
-            vcpus: 2,
-            mem_mib: 1024,
-        },
         cgroups: cgroups(),
         netns: Some(PathBuf::from("/var/run/netns/castellan-iso-1")),
         seccomp: Seccomp::Builtin,
-        chroot: ChrootPlan { entries },
+        chroot,
     }
 }
 
-fn spec() -> JailerSpec<'static> {
-    spec_with(&ENTRIES)
+fn spec() -> JailerSpec {
+    spec_with(chroot())
 }
 
 fn refused(result: Result<Invocation, Refusal>) -> &'static str {
@@ -164,11 +177,91 @@ fn the_isolate_root_follows_the_jailers_own_layout() {
 }
 
 #[test]
+fn the_cgroup_is_the_one_the_jailer_creates() {
+    // N2/M5: the jailer appends the id to `--parent-cgroup`, so `/castellan/iso-1` is derivable
+    // before the boot and the attestation is told to expect exactly that, from one constant.
+    assert_eq!(cgroup_path("iso-1"), "/castellan/iso-1");
+    let inv = invocation(&spec(), &launch()).unwrap();
+    let at = inv
+        .argv
+        .iter()
+        .position(|a| a == "--parent-cgroup")
+        .expect("the argv carries --parent-cgroup");
+    assert_eq!(inv.argv[at + 1], CGROUP_PARENT);
+    assert!(
+        !inv.argv[at + 1].starts_with('/'),
+        "the v1.18 jailer refuses a parent with a root component"
+    );
+}
+
+#[test]
+fn every_cgroup_argument_is_two_parts() {
+    // The check the jailer itself makes: `cg.split('=')` must yield exactly two non-empty parts.
+    let inv = invocation(&spec(), &launch()).unwrap();
+    check_cgroup_args(&inv.argv).unwrap();
+    for pair in inv.argv.windows(2) {
+        if pair[0] == "--cgroup" {
+            assert_eq!(pair[1].split('=').count(), 2, "{}", pair[1]);
+        }
+    }
+    let bad = args(&["jailer", "--cgroup", "io.max=8:0 rbps=104857600"]);
+    assert_eq!(check_cgroup_args(&bad).unwrap_err().rule, "cgroup format");
+    let bad = args(&["jailer", "--cgroup", "memory.max=1=2"]);
+    assert_eq!(check_cgroup_args(&bad).unwrap_err().rule, "cgroup format");
+    let bad = args(&["jailer", "--cgroup", "memory.max="]);
+    assert_eq!(check_cgroup_args(&bad).unwrap_err().rule, "cgroup format");
+    let bad = args(&["jailer", "--cgroup", "/home=1"]);
+    assert_eq!(check_cgroup_args(&bad).unwrap_err().rule, "cgroup format");
+}
+
+#[test]
+fn an_io_limit_is_refused() {
+    // N2: the v1.18 jailer splits on `=`, so an `io.max` value is `CgroupFormat`, never a limit.
+    let mut s = spec();
+    s.cgroups.push(Cgroup {
+        key: "io.max".into(),
+        value: "8:0 rbps=104857600 wbps=52428800".into(),
+    });
+    assert_eq!(refused(invocation(&s, &launch())), "cgroup format");
+}
+
+#[test]
+fn a_cgroup_value_with_an_equals_sign_is_refused() {
+    let mut s = spec();
+    s.cgroups[0].value = "200000 100000=1".into();
+    assert_eq!(refused(invocation(&s, &launch())), "cgroup format");
+}
+
+#[test]
+fn a_cgroup_key_that_is_a_path_is_refused() {
+    let mut s = spec();
+    s.cgroups.push(Cgroup {
+        key: "memory/max".into(),
+        value: "1".into(),
+    });
+    assert_eq!(refused(invocation(&s, &launch())), "cgroup format");
+}
+
+#[test]
 fn a_root_uid_or_gid_is_refused() {
-    let mut s = spec();
+    // The chroot is the isolate's too, so only the identity guard can refuse this.
+    let mut s = spec_with(ChrootPlan {
+        parent: ParentDir {
+            uid: 1000,
+            ..parent()
+        },
+        entries: entries(0, 0),
+    });
     s.uid = 0;
+    s.gid = 0;
     assert_eq!(refused(invocation(&s, &launch())), "privileged id");
-    let mut s = spec();
+    let mut s = spec_with(ChrootPlan {
+        parent: ParentDir {
+            uid: 1000,
+            ..parent()
+        },
+        entries: entries(UID, 0),
+    });
     s.gid = 0;
     assert_eq!(refused(invocation(&s, &launch())), "privileged id");
 }
@@ -177,10 +270,14 @@ fn a_root_uid_or_gid_is_refused() {
 fn a_system_uid_is_refused() {
     // 65534 is shared by every nobody on the node; 1 is daemon.
     for id in [1, 999, 65_534] {
-        let mut s = spec();
+        let mut s = spec_with(ChrootPlan {
+            parent: ParentDir {
+                uid: 1000,
+                ..parent()
+            },
+            entries: entries(id, id),
+        });
         s.uid = id;
-        assert_eq!(refused(invocation(&s, &launch())), "privileged id", "{id}");
-        let mut s = spec();
         s.gid = id;
         assert_eq!(refused(invocation(&s, &launch())), "privileged id", "{id}");
     }
@@ -198,8 +295,26 @@ fn the_hosts_own_uid_is_refused() {
 
 #[test]
 fn an_id_outside_the_isolate_range_is_refused() {
-    let mut s = spec();
+    let mut s = spec_with(ChrootPlan {
+        parent: ParentDir {
+            uid: 1000,
+            ..parent()
+        },
+        entries: entries(2_000_001, UID),
+    });
     s.uid = 2_000_001;
+    assert_eq!(
+        refused(invocation(&s, &launch())),
+        "isolate id out of range"
+    );
+    let mut s = spec_with(ChrootPlan {
+        parent: ParentDir {
+            uid: 1000,
+            ..parent()
+        },
+        entries: entries(UID, 2_000_001),
+    });
+    s.gid = 2_000_001;
     assert_eq!(
         refused(invocation(&s, &launch())),
         "isolate id out of range"
@@ -282,14 +397,14 @@ fn a_duplicate_cgroup_key_is_refused() {
 #[test]
 fn a_non_zero_swap_limit_is_refused() {
     let mut s = spec();
-    s.cgroups[3].value = "max".into();
+    s.cgroups[2].value = "max".into();
     assert_eq!(refused(invocation(&s, &launch())), "swap enabled");
 }
 
 #[test]
 fn an_unbounded_cgroup_is_refused() {
     // `+1` parses as a number but is not a plain digit; `max` and the empty string are not numbers.
-    for (index, value) in [(4, "+1"), (4, "max"), (4, "")] {
+    for (index, value) in [(3, "+1"), (3, "max"), (3, "")] {
         let mut s = spec();
         s.cgroups[index].value = value.into();
         assert_eq!(
@@ -305,7 +420,37 @@ fn an_unbounded_cgroup_is_refused() {
 fn a_memory_limit_below_the_machine_size_is_refused() {
     // 1024 MiB + 32 MiB of overhead must fit inside memory.max.
     let mut s = spec();
-    s.cgroups[2].value = (1024u64 * 1024 * 1024).to_string();
+    s.cgroups[1].value = (1024u64 * 1024 * 1024).to_string();
+    assert_eq!(refused(invocation(&s, &launch())), "unbounded cgroup");
+}
+
+#[test]
+fn a_memory_limit_above_the_ceiling_is_refused() {
+    let mut s = spec();
+    s.cgroups[1].value = ((u64::from(MAX_MEM_MIB) + 33) * 1024 * 1024).to_string();
+    assert_eq!(refused(invocation(&s, &launch())), "unbounded cgroup");
+}
+
+#[test]
+fn the_memory_bound_is_the_machines_ram() {
+    // M11's residual: the bound comes from the LaunchSpec, not from a second free input, so a
+    // memory.max that fits 1 GiB is refused for an 8 GiB launch.
+    let mut l = launch();
+    l.mem_mib = 8192;
+    assert_eq!(refused(invocation(&spec(), &l)), "unbounded cgroup");
+}
+
+#[test]
+fn the_cpu_bound_is_the_machines_vcpus() {
+    let mut l = launch();
+    l.vcpus = 1;
+    assert_eq!(refused(invocation(&spec(), &l)), "unbounded cgroup");
+}
+
+#[test]
+fn a_cpu_period_out_of_range_is_refused() {
+    let mut s = spec();
+    s.cgroups[0].value = "900 500".into();
     assert_eq!(refused(invocation(&s, &launch())), "unbounded cgroup");
 }
 
@@ -320,87 +465,198 @@ fn a_cpu_quota_above_the_vcpu_count_is_refused() {
 fn a_pids_limit_out_of_range_is_refused() {
     for value in ["0", "8193"] {
         let mut s = spec();
-        s.cgroups[4].value = value.into();
+        s.cgroups[3].value = value.into();
         assert_eq!(refused(invocation(&s, &launch())), "unbounded cgroup");
     }
 }
 
 #[test]
-fn a_malformed_io_limit_is_refused() {
-    for value in ["8:0", "8:0 rbps", "8:0 iops=1", "eight:0 rbps=1", ""] {
-        let mut s = spec();
-        s.cgroups[1].value = value.into();
-        assert_eq!(
-            refused(invocation(&s, &launch())),
-            "unbounded cgroup",
-            "io.max={value:?}"
-        );
-    }
+fn a_missing_chroot_file_is_refused() {
+    let mut chroot = chroot();
+    chroot.entries.retain(|e| e.name != "root.raw");
+    assert_eq!(
+        refused(invocation(&spec_with(chroot), &launch())),
+        "chroot content mismatch"
+    );
 }
 
 #[test]
-fn a_missing_chroot_file_is_refused() {
-    let entries = &ENTRIES[..2];
-    let s = spec_with(entries);
+fn an_empty_chroot_plan_is_refused() {
+    let chroot = ChrootPlan {
+        parent: parent(),
+        entries: Vec::new(),
+    };
     assert_eq!(
-        refused(invocation(&s, &launch())),
+        refused(invocation(&spec_with(chroot), &launch())),
         "chroot content mismatch"
     );
 }
 
 #[test]
 fn an_extra_file_in_the_chroot_is_refused() {
-    let mut entries = ENTRIES.to_vec();
-    entries.push(ChrootEntry {
-        name: "authorized_keys",
-        kind: EntryKind::File,
-        uid: UID,
-    });
-    let s = spec_with(&entries);
+    let mut chroot = chroot();
+    chroot.entries.push(file("authorized_keys", UID, UID));
     assert_eq!(
-        refused(invocation(&s, &launch())),
+        refused(invocation(&spec_with(chroot), &launch())),
         "chroot content mismatch"
     );
 }
 
 #[test]
 fn a_duplicate_chroot_file_is_refused() {
-    let mut entries = ENTRIES.to_vec();
-    entries.push(ENTRIES[1].clone());
-    let s = spec_with(&entries);
+    let mut chroot = chroot();
+    let dup = chroot.entries[1].clone();
+    chroot.entries.push(dup);
     assert_eq!(
-        refused(invocation(&s, &launch())),
+        refused(invocation(&spec_with(chroot), &launch())),
         "chroot content mismatch"
     );
 }
 
 #[test]
 fn a_chroot_file_not_owned_by_the_isolate_uid_is_refused() {
-    let mut entries = ENTRIES.to_vec();
-    entries[1].uid = 0;
-    let s = spec_with(&entries);
-    assert_eq!(refused(invocation(&s, &launch())), "chroot file owner");
+    let mut chroot = chroot();
+    chroot.entries[1].uid = 0;
+    assert_eq!(
+        refused(invocation(&spec_with(chroot), &launch())),
+        "chroot file owner"
+    );
+}
+
+#[test]
+fn a_chroot_file_in_another_group_is_refused() {
+    let mut chroot = chroot();
+    chroot.entries[2].gid = 0;
+    assert_eq!(
+        refused(invocation(&spec_with(chroot), &launch())),
+        "chroot file group"
+    );
+}
+
+#[test]
+fn a_hard_linked_rootfs_is_refused() {
+    // A writable rootfs with a second link shares its inode with another name — the base image,
+    // or another isolate's root — so the guest writes into a shared file.
+    let mut chroot = chroot();
+    chroot.entries[2].nlink = 2;
+    assert_eq!(
+        refused(invocation(&spec_with(chroot), &launch())),
+        "chroot file identity"
+    );
+}
+
+#[test]
+fn a_bind_mounted_file_is_refused() {
+    // A bind mount is a regular file with the right owner; only st_dev says it is another
+    // filesystem.
+    let mut chroot = chroot();
+    chroot.entries[2].dev = DEV + 1;
+    assert_eq!(
+        refused(invocation(&spec_with(chroot), &launch())),
+        "chroot file filesystem"
+    );
+}
+
+#[test]
+fn a_group_writable_chroot_file_is_refused() {
+    let mut chroot = chroot();
+    chroot.entries[1].mode = 0o100_666;
+    assert_eq!(
+        refused(invocation(&spec_with(chroot), &launch())),
+        "chroot file mode"
+    );
+}
+
+#[test]
+fn a_setuid_chroot_file_is_refused() {
+    let mut chroot = chroot();
+    chroot.entries[1].mode = 0o104_755;
+    assert_eq!(
+        refused(invocation(&spec_with(chroot), &launch())),
+        "chroot file mode"
+    );
 }
 
 #[test]
 fn two_artefacts_with_one_file_name_are_refused() {
     // A kernel and a rootfs with the same name collapse into one chroot entry, so a plan holding
     // exactly that one file is indistinguishable from the plan the launch needs.
-    let entries = &ENTRIES[..2];
+    let chroot = ChrootPlan {
+        parent: parent(),
+        entries: vec![file("config.json", UID, UID), file("root.raw", UID, UID)],
+    };
     let mut l = launch();
-    l.rootfs.path = l.kernel.path.clone();
+    l.kernel.path = PathBuf::from(format!("{ROOT}/root.raw"));
     assert_eq!(
-        refused(invocation(&spec_with(entries), &l)),
+        refused(invocation(&spec_with(chroot), &l)),
         "chroot content mismatch"
     );
 }
 
 #[test]
 fn a_symlink_in_the_chroot_is_refused() {
-    let mut entries = ENTRIES.to_vec();
-    entries[2].kind = EntryKind::Symlink;
-    let s = spec_with(&entries);
-    assert_eq!(refused(invocation(&s, &launch())), "symlink in the chroot");
+    let mut chroot = chroot();
+    chroot.entries[2].kind = EntryKind::Symlink;
+    assert_eq!(
+        refused(invocation(&spec_with(chroot), &launch())),
+        "chroot content mismatch"
+    );
+}
+
+#[test]
+fn a_fifo_in_the_chroot_is_refused() {
+    let mut chroot = chroot();
+    chroot.entries[1].kind = EntryKind::Fifo;
+    assert_eq!(
+        refused(invocation(&spec_with(chroot), &launch())),
+        "chroot content mismatch"
+    );
+}
+
+#[test]
+fn a_chroot_parent_that_is_not_a_directory_is_refused() {
+    let mut chroot = chroot();
+    chroot.parent.kind = EntryKind::File;
+    assert_eq!(
+        refused(invocation(&spec_with(chroot), &launch())),
+        "chroot parent"
+    );
+}
+
+#[test]
+fn a_writable_chroot_parent_is_refused() {
+    // The parent's mode is what closes the check-to-launch window.
+    let mut chroot = chroot();
+    chroot.parent.mode = 0o040_777;
+    assert_eq!(
+        refused(invocation(&spec_with(chroot), &launch())),
+        "chroot parent"
+    );
+}
+
+#[test]
+fn a_chroot_parent_not_owned_by_the_node_is_refused() {
+    // Neither the isolate nor a stranger may own the directory that closes the check-to-launch
+    // window.
+    for uid in [UID, 4321] {
+        let mut chroot = chroot();
+        chroot.parent.uid = uid;
+        assert_eq!(
+            refused(invocation(&spec_with(chroot), &launch())),
+            "chroot parent",
+            "{uid}"
+        );
+    }
+}
+
+#[test]
+fn a_chroot_parent_owned_by_a_stranger_is_refused() {
+    let mut chroot = chroot();
+    chroot.parent.uid = 4321;
+    assert_eq!(
+        refused(invocation(&spec_with(chroot), &launch())),
+        "chroot parent"
+    );
 }
 
 fn args(list: &[&str]) -> Vec<String> {
@@ -451,6 +707,31 @@ fn api_and_seccomp_flags_are_refused() {
                 .rule,
             "unexpected exec argument",
             "{flag}"
+        );
+    }
+}
+
+#[test]
+fn config_file_argument_forms_are_refused() {
+    let root = Path::new(ROOT);
+    // No value, no argument, and a second one: each is a launch that cannot mean one config.
+    for (form, why) in [
+        (
+            vec!["--no-api", "--config-file"],
+            "config outside the chroot",
+        ),
+        (vec!["--no-api"], "config outside the chroot"),
+        (
+            vec!["--no-api", "--config-file", CONFIG, "--config-file", CONFIG],
+            "config outside the chroot",
+        ),
+    ] {
+        assert_eq!(
+            check_guest_args(&args(form.as_slice()), root)
+                .unwrap_err()
+                .rule,
+            why,
+            "{form:?}"
         );
     }
 }
