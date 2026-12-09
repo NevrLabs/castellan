@@ -7,6 +7,7 @@ use std::path::Path;
 
 use castellan_microvm::attest::{Evidence, Expected, Fault, Verdict, decide};
 use castellan_microvm::jailer::cgroup_path;
+use castellan_microvm::launch::vsock_uds;
 
 const PID: u32 = 4242;
 const START: u64 = 123_456;
@@ -16,6 +17,8 @@ const UID: u32 = 1_000_001;
 const NOW: u64 = 1_765_300_200;
 const CONFIGURED: u64 = 1_765_300_050;
 const PROBE_AT: u64 = 1_765_300_100;
+/// The inode of the node's own connected socket in `fixtures/attest/ok/unix`.
+const NODE_SOCKET: u64 = 123_458;
 
 struct Captured {
     fd: String,
@@ -77,8 +80,9 @@ fn expected() -> Expected<'static> {
         host_uid: 1000,
         host_gid: 1000,
         cgroup_path: Box::leak(cgroup_path("iso-1").into_boxed_str()),
-        vsock_uds: "/vsock.sock",
-        min_threads: 3,
+        vsock_uds: Box::leak(vsock_uds("iso-1").into_boxed_str()),
+        node_socket_inode: NODE_SOCKET,
+        vcpus: 2,
         now: NOW,
         configured_at: CONFIGURED,
         max_age: 300,
@@ -311,23 +315,49 @@ fn a_socket_in_the_isolates_table_that_it_does_not_hold_is_refused() {
     // hold it, so it is a second channel into the namespace.
     refused_for(
         "isolate-unheld",
-        Fault::ExtraSocket("/vsock.sock_1024".into()),
+        Fault::ExtraSocket("/vsock-iso-1.sock_1024".into()),
     );
 }
 
 #[test]
 fn a_second_listener_is_refused() {
-    refused_for("second-listener", Fault::ExtraSocket("/vsock.sock".into()));
+    refused_for(
+        "second-listener",
+        Fault::ExtraSocket("/vsock-iso-1.sock".into()),
+    );
 }
 
 #[test]
-fn a_host_socket_on_the_vsock_path_that_the_process_does_not_hold_is_refused() {
-    refused_for("host-unheld", Fault::ExtraSocket("/vsock.sock".into()));
+fn a_host_socket_on_the_vsock_name_that_the_process_does_not_hold_is_refused() {
+    refused_for(
+        "host-unheld",
+        Fault::ExtraSocket("/vsock-iso-1.sock".into()),
+    );
+}
+
+#[test]
+fn a_held_socket_that_is_not_the_listener_is_refused() {
+    // Firecracker connected outwards on its own UDS name (the `<uds>_<port>` form of a
+    // guest-initiated connect): concept §9 forbids guest-initiated control.
+    refused_for(
+        "held-connecting",
+        Fault::ExtraSocket("/vsock-iso-1.sock".into()),
+    );
 }
 
 #[test]
 fn a_process_without_the_vsock_listener_is_refused() {
     refused_for("no-vsock-fd", Fault::Missing("the vsock listener"));
+}
+
+#[test]
+fn a_process_without_a_connection_to_the_listener_is_refused() {
+    // The listener is there and no one has connected: the channel concept §9 requires is absent,
+    // so the fence cannot be decided from a listener alone.
+    refused_for(
+        "no-connection",
+        Fault::Missing("the node's vsock connection"),
+    );
 }
 
 #[test]
@@ -343,6 +373,22 @@ fn a_second_process_connected_to_the_listener_is_refused() {
 }
 
 #[test]
+fn a_peer_that_is_not_the_node_is_refused() {
+    // N10: the one accepted socket's peer is a stranger's inode. A host process can be the only
+    // connector — before the node's first connect, after it drops, or when its connect failed —
+    // and concept §9 allows no peer besides the node.
+    refused_for("foreign-peer", Fault::ExtraPeer(999_999));
+}
+
+#[test]
+fn a_second_isolate_on_the_node_is_not_this_isolates_channel() {
+    // N11: every isolate binds its own UDS name. The other isolate's accepted socket is in the
+    // host's table and in the dump, and neither it nor its pair belongs to this isolate, so
+    // isolate A's evidence is unaffected by isolate B's connection.
+    assert_eq!(verdict("two-isolates"), Verdict::Fenced);
+}
+
+#[test]
 fn a_peer_list_with_no_entries_is_refused() {
     // A header with no peer lines is a capture that saw no peer: after boot the node is connected.
     refused_for("no-peer", Fault::Missing("the vsock peers"));
@@ -350,8 +396,9 @@ fn a_peer_list_with_no_entries_is_refused() {
 
 #[test]
 fn a_peer_that_names_an_unknown_socket_is_refused() {
-    // A peer edge whose other end is in neither table, and which the accepted socket cannot own.
-    refused_for("peer-dangling", Fault::ExtraPeer(999));
+    // The peer is the inode the node reported, but that inode is in neither table: a socket the
+    // node does not own cannot be the node, so the capture is not a channel.
+    refused_for("peer-dangling", Fault::ExtraPeer(123_458));
 }
 
 #[test]
@@ -373,6 +420,126 @@ fn a_connection_with_two_peers_is_refused() {
         "two-peers",
         Fault::Missing("the peer of a vsock connection"),
     );
+}
+
+#[test]
+fn a_peer_connected_to_itself_is_malformed() {
+    // The kernel never reports a socket as its own peer; a dump that does is not a dump.
+    refused_for(
+        "peer-self",
+        Fault::Malformed("a vsock peer connected to itself"),
+    );
+}
+
+#[test]
+fn a_sock_diag_dump_that_does_not_finish_is_malformed() {
+    // No `NLMSG_DONE`: the dump was cut off, so an absence of peers would mean nothing.
+    let mut captured = Captured::load("ok");
+    let one_socket =
+        "280000001400020001000000000000000101010041e20100ffffffffffffffff0800020042e20100";
+    captured.peers = probe("peers", one_socket, PROBE_AT);
+    assert!(
+        matches!(decide(&captured.evidence(), &expected()), Verdict::Refused(f)
+            if f.contains(&Fault::Malformed("an unfinished sock_diag dump")))
+    );
+}
+
+#[test]
+fn a_peer_list_in_text_is_not_a_sock_diag_dump() {
+    // The old `peer <inode> <peer>` text is refused rather than parsed: text is what a socket
+    // name can inject into, and the dump is read from the wire bytes only.
+    let mut captured = Captured::load("ok");
+    captured.peers = probe("peers", "peer 123457 123458", PROBE_AT);
+    assert!(
+        matches!(decide(&captured.evidence(), &expected()), Verdict::Refused(f)
+            if f.contains(&Fault::Malformed("the sock_diag dump")))
+    );
+}
+
+#[test]
+fn a_sock_diag_message_that_is_not_a_unix_family_dump_is_malformed() {
+    refused_for("peers-family", Fault::Malformed("a sock_diag socket"));
+}
+
+#[test]
+fn a_sock_diag_message_that_runs_past_the_capture_is_malformed() {
+    // `nlmsg_len` longer than the bytes the node captured: a truncated datagram is refused, never
+    // read as a shorter message.
+    refused_for("peers-past", Fault::Malformed("a sock_diag message"));
+}
+
+#[test]
+fn a_sock_diag_attribute_that_runs_past_its_message_is_malformed() {
+    // The peer attribute claims 8 bytes and the message holds 4: the decoder refuses rather than
+    // reading a peer out of whatever follows.
+    refused_for("peers-short", Fault::Malformed("a sock_diag socket"));
+}
+
+#[test]
+fn a_vcpu_descriptor_without_an_id_is_refused() {
+    // The kernel names a vCPU fd `kvm-vcpu:<id>`; the bare name is not a name it writes.
+    refused_for(
+        "vcpu-no-id",
+        Fault::UnknownFd {
+            what: "anonymous inode".into(),
+            target: "anon_inode:kvm-vcpu".into(),
+        },
+    );
+}
+
+#[test]
+fn a_vcpu_descriptor_above_the_machine_is_refused() {
+    // A 2-vCPU machine has ids 0 and 1; 7 is a descriptor this machine cannot have.
+    refused_for(
+        "vcpu-out-of-range",
+        Fault::UnknownFd {
+            what: "a vCPU descriptor for vCPU 7 of 2".into(),
+            target: "anon_inode:kvm-vcpu:7".into(),
+        },
+    );
+}
+
+#[test]
+fn a_repeated_vcpu_descriptor_is_refused() {
+    refused_for(
+        "vcpu-dup",
+        Fault::UnknownFd {
+            what: "a second descriptor for vCPU 0".into(),
+            target: "anon_inode:kvm-vcpu:0".into(),
+        },
+    );
+}
+
+#[test]
+fn a_unix_name_with_a_control_byte_is_malformed() {
+    // `/proc/net/unix` prints the name raw, so a `\\t` or `\\n` in a name is a fabricated column
+    // or row. The parser refuses the name itself, before any socket is attributed.
+    refused_for(
+        "unix-control",
+        Fault::Malformed("a unix socket name with a control byte"),
+    );
+}
+
+#[test]
+fn a_unix_name_that_is_too_long_is_malformed() {
+    // `sun_path` is 108 bytes: anything longer was not printed by the kernel.
+    refused_for(
+        "unix-long",
+        Fault::Malformed("a unix socket name that is too long"),
+    );
+}
+
+#[test]
+fn a_repeated_socket_inode_is_malformed() {
+    // Two rows for one inode make `find` decide which is real, and an injected duplicate could be
+    // the one that wins.
+    refused_for("unix-dup", Fault::Malformed("a repeated socket inode"));
+}
+
+#[test]
+fn a_section_whose_trailer_names_another_probe_is_malformed() {
+    // The trailer's own probe name is part of "this section is whole and is this probe".
+    refused_for("trailer-probe", Fault::Malformed("the fd table"));
 }
 
 #[test]
@@ -662,17 +829,6 @@ fn absent_evidence_is_never_fenced() {
 }
 
 #[test]
-fn a_truncated_peer_list_is_a_fault_not_a_short_list() {
-    // A truncated read is not an empty one: text that does not parse is Malformed.
-    let mut captured = Captured::load("ok");
-    captured.peers = probe("peers", "2\nno", PROBE_AT);
-    assert!(
-        matches!(decide(&captured.evidence(), &expected()), Verdict::Refused(f)
-            if f.contains(&Fault::Malformed("a vsock peer")))
-    );
-}
-
-#[test]
 fn the_expected_ids_themselves_are_checked() {
     // A capture cannot launder a privileged or node-owned uid/gid by being consistent with it.
     let captured = Captured::load("ok");
@@ -723,6 +879,18 @@ fn an_expectation_that_would_disable_a_binding_is_refused() {
     e.configured_at = e.now + 1;
     check(&e, "configured_at");
     let mut e = expected();
+    e.configured_at = 0;
+    check(&e, "unset");
+    let mut e = expected();
     e.pid = 0;
     check(&e, "process identity");
+    let mut e = expected();
+    e.start_ticks = 0;
+    check(&e, "process identity");
+    let mut e = expected();
+    e.node_socket_inode = 0;
+    check(&e, "socket identity");
+    let mut e = expected();
+    e.vcpus = 0;
+    check(&e, "no vCPUs");
 }

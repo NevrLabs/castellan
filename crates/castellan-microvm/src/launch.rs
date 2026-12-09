@@ -35,17 +35,19 @@ pub struct Sha256([u8; 32]);
 
 impl Sha256 {
     pub fn parse(hex: &str) -> Result<Self, Refusal> {
-        if hex.len() != 64 || !hex.is_ascii() {
+        let bytes = hex.as_bytes();
+        if bytes.len() != 64 || !hex.is_ascii() {
             return Err(Refusal::new(
                 "digest is not a sha256",
-                format!("{} bytes, expected 64 hex characters", hex.len()),
+                format!("{} bytes, expected 64 hex characters", bytes.len()),
             ));
         }
         let mut out = [0u8; 32];
-        for (i, pair) in hex.as_bytes().chunks(2).enumerate() {
-            let hi = nibble(pair[0])?;
-            let lo = nibble(pair[1])?;
-            out[i] = (hi << 4) | lo;
+        // `chunks_exact` never yields a short pair, and `get_mut` never indexes past the digest,
+        // so no input can panic here — a short or long string is a refusal, not a crash.
+        for (i, pair) in bytes.chunks_exact(2).enumerate() {
+            let Some(slot) = out.get_mut(i) else { break };
+            *slot = (nibble(pair[0])? << 4) | nibble(pair[1])?;
         }
         Ok(Sha256(out))
     }
@@ -132,11 +134,20 @@ impl Observed {
     }
 }
 
+/// The in-chroot name of an isolate's vsock UDS: one name per isolate, derived from the id, so a
+/// node hosting two isolates can tell their accepted sockets apart (N11). Firecracker binds it
+/// inside its chroot, so this string is also the socket name the host's table shows;
+/// [`crate::attest::Expected::vsock_uds`] is this same function, one source.
+pub fn vsock_uds(id: &str) -> String {
+    format!("/vsock-{id}.sock")
+}
+
 /// The exact `--config-file` body for `spec`, as pretty JSON with a trailing newline.
 pub fn config_json(spec: &LaunchSpec, observed: &Observed) -> Result<String, Refusal> {
     check_spec(spec)?;
     let root = spec.isolate_root()?;
     check_collisions(spec, &root)?;
+    check_vsock_name(spec, &root)?;
     check_digests(spec, observed)?;
 
     let drives = vec![json!({
@@ -170,6 +181,14 @@ pub fn config_json(spec: &LaunchSpec, observed: &Observed) -> Result<String, Ref
 }
 
 fn check_spec(spec: &LaunchSpec) -> Result<(), Refusal> {
+    // The id is a path component here (`vsock-<id>.sock`) and a cgroup and chroot component
+    // later, so it is bounded to one character class before it is used.
+    if !crate::jailer::valid_id(&spec.id) {
+        return Err(Refusal::new(
+            "invalid jailer id",
+            format!("{:?} is not [A-Za-z0-9-]{{1,64}}", spec.id),
+        ));
+    }
     if let Some(nic) = &spec.network {
         return Err(Refusal::new(
             "network interface in an A1 spec",
@@ -211,6 +230,25 @@ fn check_spec(spec: &LaunchSpec) -> Result<(), Refusal> {
         return Err(Refusal::new(
             "reserved guest CID",
             format!("{} is VMADDR_CID_ANY", u32::MAX),
+        ));
+    }
+    Ok(())
+}
+
+/// The socket is named for its isolate: `<root>/vsock-<id>.sock`, whose in-chroot form is
+/// [`vsock_uds`]. A spec that names any other socket would be a channel the attestation cannot
+/// attribute to this isolate on a node that runs several, so it is refused rather than renamed.
+fn check_vsock_name(spec: &LaunchSpec, root: &Path) -> Result<(), Refusal> {
+    let expected = root.join(format!("vsock-{}.sock", spec.id));
+    let named = &spec.vsocks[0].uds;
+    if named != &expected {
+        return Err(Refusal::new(
+            "vsock socket name",
+            format!(
+                "{} is not the isolate's own socket {}",
+                named.display(),
+                vsock_uds(&spec.id)
+            ),
         ));
     }
     Ok(())
@@ -329,6 +367,16 @@ impl LaunchSpec {
     /// cannot disagree about where the isolate lives.
     pub fn isolate_root(&self) -> Result<PathBuf, Refusal> {
         isolate_root(&self.chroot_base, &self.exec_file, &self.id)
+    }
+
+    /// The host path of this isolate's vsock socket: `<root>/vsock-<id>.sock`.
+    pub fn vsock_path(&self) -> Result<PathBuf, Refusal> {
+        Ok(self.isolate_root()?.join(format!("vsock-{}.sock", self.id)))
+    }
+
+    /// The socket name the jailed Firecracker sees, i.e. [`vsock_uds`] of this id.
+    pub fn vsock_uds(&self) -> String {
+        vsock_uds(&self.id)
     }
 
     /// The config path inside the chroot, and the body for it.

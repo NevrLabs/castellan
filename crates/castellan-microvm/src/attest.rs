@@ -49,7 +49,7 @@
 //! | `fd` | `<fd> <st_mode octal> <major:minor or -> <readlink target>`, one line per descriptor |
 //! | `links` | `ip -d -j link` run **inside the isolate's netns**, verbatim |
 //! | `unix` | two `/proc/net/unix` tables: `table isolate` then `table host` |
-//! | `peers` | `peer <inode> <peer inode>`, one line per connected Unix socket pair (`sock_diag`) |
+//! | `peers` | the node's `NETLINK_SOCK_DIAG` dump, hex-encoded: raw netlink bytes, never `ss` text |
 //! | `status` | `thread <tid>` then `/proc/<pid>/task/<tid>/status`, for **every** thread |
 //! | `cgroup` | `/proc/<pid>/cgroup`, verbatim |
 //! | `netns` | `pid net:[<inode>]` and `host net:[<inode>]` |
@@ -74,13 +74,32 @@
 //!   (`unix_stream_connect` → `sock_net(connector)`), so they appear in the host's table
 //!   (`/proc/net/unix`), not the isolate's, and they are held by Firecracker's own descriptor
 //!   table. Exactly one is allowed: the single control channel of concept §9;
-//! - each connected pair comes from `sock_diag` (`ss -xp`), reduced to inode pairs. Every accepted
-//!   socket must have exactly one peer, that peer must be in the host's table and must not be held
-//!   by the process. A second process connected to the same listener is therefore an extra
-//!   accepted socket, and is refused;
+//! - each connected pair comes from `sock_diag`, reduced to inode pairs. Every accepted
+//!   socket must have exactly one peer, that peer must be in the host's table, must not be held
+//!   by the process, and **must be the node's own socket** — its inode is an [`Expected`] field,
+//!   taken from `fstat` on the node's connected descriptor. A second process connected to the same
+//!   listener is therefore an extra accepted socket, and is refused; and a stranger that is the
+//!   *only* connector is refused because its inode is not the node's;
 //! - Firecracker never listens on `<uds>_<port>`: for guest-initiated connections it *connects*
 //!   there (`docs/vsock.md`, `unix/muxer.rs`). Concept §9 forbids guest-initiated control, so no
 //!   port allowance exists: a connecting socket held by the process is refused.
+//!
+//! ## One node, several isolates
+//!
+//! The listener's own in-chroot path is what an accepted socket carries as its name, so a shared
+//! name (`/vsock.sock`) makes every isolate's accepted socket look like every other's: on a node
+//! with two isolates each capture would see the other's connection and refuse. The name is
+//! therefore **per isolate** ([`crate::launch::vsock_uds`], derived from the id) and the decider
+//! is scoped to that name. A connected pair whose ends are neither held by this process nor on
+//! this isolate's UDS name is another isolate's channel, and cannot be this isolate's peer.
+//!
+//! The `unix` tables are `/proc/net/unix` text, whose socket names are printed raw. A name that
+//! carried a newline or another control byte would be a fabricated table row, so the parser
+//! refuses control bytes, bounds the name at `sun_path`, requires the exact column shape, and
+//! refuses a repeated inode in one table. Injection can only *add* rows (a name is the last column,
+//! so it cannot rewrite an earlier one), and an added row either fails the shape, repeats an inode,
+//! or is an unheld socket — which the model already refuses. The `peers` probe does not go through
+//! text at all: it is the raw `NETLINK_SOCK_DIAG` dump, so no socket name can reach it.
 
 use std::fmt;
 
@@ -112,15 +131,20 @@ const ALLOWED_CHAR: [(u32, u32); 5] = [(1, 3), (1, 5), (1, 8), (1, 9), KVM_RDEV]
 /// Anonymous inodes have no `st_mode` type bits (`i_mode = S_IRUSR | S_IWUSR`), so they are
 /// allowlisted **by the kernel-assigned name**, never by "no type bits". Every other anonymous or
 /// untyped descriptor is refused.
-const ANON_INODES: [&str; 5] = [
+const ANON_INODES: [&str; 4] = [
     "anon_inode:kvm-vm",
-    "anon_inode:kvm-vcpu",
     "anon_inode:[eventfd]",
     "anon_inode:[eventpoll]",
     "anon_inode:[timerfd]",
 ];
+/// The kernel names a vCPU descriptor `anon_inode:kvm-vcpu:<id>`, where `id` is the vCPU index
+/// (`snprintf(name, …, "kvm-vcpu:%d", vcpu_id)`), so the name is parameterised, not fixed: the id
+/// must be below the machine's vCPU count and appear once.
+const KVM_VCPU_PREFIX: &str = "anon_inode:kvm-vcpu:";
 /// `SO_ACCEPTCON` in `/proc/net/unix`'s `Flags` column.
 const UNIX_LISTENING: u32 = 0x1_0000;
+/// `sun_path` is 108 bytes; a longer "name" is not one the kernel can print.
+const SUN_PATH_MAX: usize = 108;
 
 /// What the decider demands of the evidence before it reads any body.
 #[derive(Debug, Clone)]
@@ -145,10 +169,15 @@ pub struct Expected<'a> {
     pub host_gid: u32,
     /// The cgroup the jailer creates, from [`crate::jailer::cgroup_path`], e.g. `/castellan/iso-1`.
     pub cgroup_path: &'a str,
-    /// The vsock UDS path as the jailed Firecracker sees it (in-chroot, e.g. `/vsock.sock`).
+    /// The vsock UDS as the jailed Firecracker sees it, from [`crate::launch::vsock_uds`] — one
+    /// name per isolate, so a second isolate's accepted socket cannot be mistaken for this one's.
     pub vsock_uds: &'a str,
-    /// How many threads to demand at least: one VMM thread plus one per vCPU.
-    pub min_threads: usize,
+    /// The inode of the **node's own** connected socket for this isolate, from `fstat` on the
+    /// descriptor the node holds. The one accepted socket must have exactly this peer.
+    pub node_socket_inode: u64,
+    /// The machine's vCPU count: one VMM thread plus one per vCPU is the fewest threads that can
+    /// exist, and it bounds the vCPU descriptor ids.
+    pub vcpus: usize,
     /// The decision time, `CLOCK_BOOTTIME` seconds.
     pub now: u64,
     /// The moment the VM was configured (`--no-api` means the device set cannot change after it).
@@ -310,7 +339,7 @@ pub fn decide(ev: &Evidence<'_>, expect: &Expected<'_>) -> Verdict {
     let cgroup = take!("cgroup", ev.cgroup);
     let netns = take!("netns", ev.netns);
 
-    let scan = fd.map(fd_scan);
+    let scan = fd.map(|body| fd_scan(body, expect.vcpus));
     if let Some(scan) = &scan {
         faults.extend(scan.faults.iter().cloned());
     }
@@ -508,9 +537,24 @@ fn identity_faults(e: &Expected<'_>) -> Vec<Fault> {
             "configured_at is after now, so no capture can be in the window".to_string(),
         ));
     }
+    if e.configured_at == 0 {
+        faults.push(Fault::Expectation(
+            "the VM-configured marker is unset, so the window has no start".to_string(),
+        ));
+    }
     if e.pid == 0 || e.start_ticks == 0 {
         faults.push(Fault::Expectation(
             "the process identity is empty".to_string(),
+        ));
+    }
+    if e.node_socket_inode == 0 {
+        faults.push(Fault::Expectation(
+            "the node's own socket identity is empty, so any peer would pass".to_string(),
+        ));
+    }
+    if e.vcpus == 0 {
+        faults.push(Fault::Expectation(
+            "no vCPUs: a machine with none cannot run a guest".to_string(),
         ));
     }
     faults
@@ -520,6 +564,8 @@ fn identity_faults(e: &Expected<'_>) -> Vec<Fault> {
 struct FdScan {
     /// `(inode, readlink target)` for every socket descriptor.
     sockets: Vec<(u64, String)>,
+    /// The vCPU ids already seen, so a repeated descriptor is refused.
+    vcpus: Vec<u32>,
     kvm: bool,
     faults: Vec<Fault>,
 }
@@ -532,8 +578,8 @@ struct FdLine<'a> {
 
 /// Classify by `st_mode` and `st_rdev`, never by readlink text: the text is not device identity.
 /// One exception is an anonymous inode, which has no type bits at all; it is allowlisted by the
-/// kernel-assigned name.
-fn fd_scan(body: &str) -> FdScan {
+/// kernel-assigned name, and a vCPU descriptor carries its id, which is bounded by the machine.
+fn fd_scan(body: &str, vcpus: usize) -> FdScan {
     let mut scan = FdScan::default();
     let mut any = false;
     for line in body.lines().map(str::trim).filter(|l| !l.is_empty()) {
@@ -589,14 +635,16 @@ fn fd_scan(body: &str) -> FdScan {
             },
             // Regular files (config, log, rootfs) and pipes (`pipe:[N]`, the inherited stdio).
             S_IFREG | S_IFIFO => {}
-            // No type bits: only an anonymous inode looks like this, and only these are allowed.
-            0 if ANON_INODES.contains(&line.target) => {}
-            // The catch-all: a file type or an untyped descriptor with no place here fails closed.
+            // No type bits: only an anonymous inode looks like this, and only the kernel's own
+            // names are allowed; a vCPU id must be one this machine has, used once.
+            0 => {
+                if let Some(fault) = anon_fault(line.target, vcpus, &mut scan.vcpus) {
+                    scan.faults.push(fault);
+                }
+            }
+            // The catch-all: a file type with no place in a jailed Firecracker fails closed.
             _ => scan.faults.push(Fault::UnknownFd {
-                what: match line.mode & S_IFMT {
-                    0 => "anonymous inode".to_string(),
-                    _ => "file type".to_string(),
-                },
+                what: "file type".to_string(),
                 target: line.target.to_string(),
             }),
         }
@@ -609,6 +657,40 @@ fn fd_scan(body: &str) -> FdScan {
         scan.faults.push(Fault::Missing("the /dev/kvm descriptor"));
     }
     scan
+}
+
+/// The untyped-descriptor arm. `None` accepts the descriptor; otherwise the fault names it.
+fn anon_fault(target: &str, vcpus: usize, seen: &mut Vec<u32>) -> Option<Fault> {
+    if ANON_INODES.contains(&target) {
+        return None;
+    }
+    let unknown = || Fault::UnknownFd {
+        what: "anonymous inode".to_string(),
+        target: target.to_string(),
+    };
+    let id = match target.strip_prefix(KVM_VCPU_PREFIX) {
+        Some(digits) if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) => {
+            match digits.parse::<u32>() {
+                Ok(id) => id,
+                Err(_) => return Some(unknown()),
+            }
+        }
+        _ => return Some(unknown()),
+    };
+    if id as usize >= vcpus {
+        return Some(Fault::UnknownFd {
+            what: format!("a vCPU descriptor for vCPU {id} of {vcpus}"),
+            target: target.to_string(),
+        });
+    }
+    if seen.contains(&id) {
+        return Some(Fault::UnknownFd {
+            what: format!("a second descriptor for vCPU {id}"),
+            target: target.to_string(),
+        });
+    }
+    seen.push(id);
+    None
 }
 
 fn socket_inode(target: &str) -> Option<u64> {
@@ -641,14 +723,18 @@ enum Which {
 
 /// `table isolate` then `/proc/<pid>/net/unix`, `table host` then `/proc/net/unix`. Two tables
 /// because an accepted socket lives in the *connector's* namespace, not the listener's.
+///
+/// The text is the kernel's, with the socket name printed raw as the last column. The name is
+/// therefore parsed as a bounded, control-byte-free tail, the other columns must have the exact
+/// `/proc/net/unix` shape, and a repeated inode within one table is refused: an injected name can
+/// only append rows, and an appended row is malformed, a repeat, or an unheld socket.
 fn unix_scan(body: &str) -> (Tables, Vec<Fault>) {
     let mut tables = Tables::default();
     let mut faults = Vec::new();
     let mut current: Option<Which> = None;
     let (mut isolate_tables, mut host_tables) = (0, 0);
     for line in body.lines() {
-        let line = line.trim();
-        if line.is_empty() {
+        if line.trim().is_empty() {
             continue;
         }
         if let Some(name) = line.strip_prefix("table ") {
@@ -675,21 +761,25 @@ fn unix_scan(body: &str) -> (Tables, Vec<Fault>) {
             faults.push(Fault::Malformed("a unix socket line before any table"));
             continue;
         };
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        if cols.len() < 7 {
-            faults.push(Fault::Malformed("a unix socket line"));
-            continue;
-        }
-        let (Some(inode), Some(flags)) = (
-            cols.get(6).and_then(|c| c.parse::<u64>().ok()),
-            cols.get(3).and_then(|c| u32::from_str_radix(c, 16).ok()),
-        ) else {
+        let Some((cols, name)) = split_fields(line, 7) else {
             faults.push(Fault::Malformed("a unix socket line"));
             continue;
         };
+        let Some((inode, flags)) = unix_columns(&cols) else {
+            faults.push(Fault::Malformed("a unix socket line"));
+            continue;
+        };
+        if name.len() > SUN_PATH_MAX {
+            faults.push(Fault::Malformed("a unix socket name that is too long"));
+            continue;
+        }
+        if name.bytes().any(is_control) {
+            faults.push(Fault::Malformed("a unix socket name with a control byte"));
+            continue;
+        }
         let entry = UnixEntry {
             inode,
-            path: cols.get(7..).map(|p| p.join(" ")).unwrap_or_default(),
+            path: name.to_string(),
             listening: flags & UNIX_LISTENING != 0,
         };
         match which {
@@ -702,35 +792,199 @@ fn unix_scan(body: &str) -> (Tables, Vec<Fault>) {
     } else if isolate_tables != 1 || host_tables != 1 {
         faults.push(Fault::Malformed("a unix socket table"));
     }
+    for table in [&tables.isolate, &tables.host] {
+        if first_duplicate(table).is_some() {
+            faults.push(Fault::Malformed("a repeated socket inode"));
+        }
+    }
     (tables, faults)
 }
 
-/// `peer <inode> <peer inode>`: one line per connected pair, from `sock_diag`. Both directions of
-/// a pair are one line; a duplicate is a fault at the check, not silently merged here.
-fn peer_scan(body: &str) -> (Vec<(u64, u64)>, Vec<Fault>) {
-    let mut pairs = Vec::new();
-    let mut faults = Vec::new();
-    for line in body.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let mut it = line.split_whitespace();
-        let (Some("peer"), Some(a), Some(b), None) = (it.next(), it.next(), it.next(), it.next())
-        else {
-            faults.push(Fault::Malformed("a vsock peer"));
-            continue;
-        };
-        let (Ok(a), Ok(b)) = (a.parse::<u64>(), b.parse::<u64>()) else {
-            faults.push(Fault::Malformed("a vsock peer"));
-            continue;
-        };
-        if a == b {
-            faults.push(Fault::Malformed("a vsock peer connected to itself"));
-            continue;
+/// The seven fixed columns and the raw remainder after them. `Num:` is `%pK`'s hash form, the next
+/// five are hex, the inode is decimal, and the kernel writes exactly one space before the name.
+fn split_fields(line: &str, n: usize) -> Option<(Vec<&str>, &str)> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut fields = Vec::with_capacity(n);
+    while fields.len() < n {
+        while i < bytes.len() && bytes[i] == b' ' {
+            i += 1;
         }
-        pairs.push((a, b));
+        if i == bytes.len() {
+            return None;
+        }
+        let start = i;
+        while i < bytes.len() && bytes[i] != b' ' {
+            i += 1;
+        }
+        fields.push(&line[start..i]);
+    }
+    let name = if i < bytes.len() { &line[i + 1..] } else { "" };
+    Some((fields, name))
+}
+
+/// `(inode, flags)` when the line has the table's own shape.
+fn unix_columns(cols: &[&str]) -> Option<(u64, u32)> {
+    let hex = |c: &str| !c.is_empty() && c.bytes().all(|b| b.is_ascii_hexdigit());
+    let num = cols[0].strip_suffix(':')?;
+    if !hex(num) || !cols[1..6].iter().all(|c| hex(c)) {
+        return None;
+    }
+    let inode = cols[6];
+    if inode.is_empty() || !inode.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((inode.parse().ok()?, u32::from_str_radix(cols[3], 16).ok()?))
+}
+
+fn first_duplicate(entries: &[UnixEntry]) -> Option<u64> {
+    entries
+        .iter()
+        .enumerate()
+        .find(|(i, e)| entries[i + 1..].iter().any(|o| o.inode == e.inode))
+        .map(|(_, e)| e.inode)
+}
+
+fn is_control(b: u8) -> bool {
+    b < b' ' || b == 0x7f
+}
+
+/// `probe=peers`: the bytes of the node's `NETLINK_SOCK_DIAG` dump of the **host** netns, hex. A
+/// `unix_diag_msg` per socket carries its inode and, once connected, a `UNIX_DIAG_PEER` attribute;
+/// the dump ends with `NLMSG_DONE`. Both ends of a pair report it, so the pairs are reduced to one
+/// canonical `(low, high)` each — the same fact twice is not two peers.
+///
+/// This is the wire format, not `ss` text: a socket *name* can never reach it, so a hostile name
+/// cannot fabricate a peer. A dump that does not finish, a message that is not a family-1 dump, or
+/// a short attribute is `Malformed`.
+fn peer_scan(body: &str) -> (Vec<(u64, u64)>, Vec<Fault>) {
+    let mut faults = Vec::new();
+    let mut pairs: Vec<(u64, u64)> = Vec::new();
+    let Some(bytes) = hex_bytes(body) else {
+        return (pairs, vec![Fault::Malformed("the sock_diag dump")]);
+    };
+    let mut at = 0;
+    let mut ended = false;
+    while at < bytes.len() {
+        let Some(header) = bytes.get(at..at + NLMSG_HEADER) else {
+            faults.push(Fault::Malformed("a sock_diag message"));
+            break;
+        };
+        let len = le_u32(header, 0) as usize;
+        let kind = le_u16(header, 4);
+        if ended {
+            faults.push(Fault::Malformed("a sock_diag message after the dump ended"));
+            break;
+        }
+        let message = bytes.get(at + NLMSG_HEADER..at + len);
+        let Some(message) = message else {
+            faults.push(Fault::Malformed("a sock_diag message"));
+            break;
+        };
+        at += align4(len);
+        match kind {
+            NLMSG_DONE => ended = true,
+            NLMSG_ERROR => faults.push(Fault::Malformed("a sock_diag error")),
+            SOCK_DIAG_BY_FAMILY => match socket_pair(message) {
+                Err(fault) => faults.push(fault),
+                Ok(None) => {}
+                Ok(Some((a, b))) => {
+                    // A socket cannot be its own peer; the kernel never reports one.
+                    if a == b {
+                        faults.push(Fault::Malformed("a vsock peer connected to itself"));
+                    } else {
+                        let key = (a.min(b), a.max(b));
+                        if !pairs.contains(&key) {
+                            pairs.push(key);
+                        }
+                    }
+                }
+            },
+            _ => faults.push(Fault::Malformed("a sock_diag message")),
+        }
+    }
+    if !ended {
+        faults.push(Fault::Malformed("an unfinished sock_diag dump"));
     }
     if pairs.is_empty() {
         faults.push(Fault::Missing(label("peers")));
     }
     (pairs, faults)
+}
+
+const NLMSG_HEADER: usize = 16;
+const NLMSG_ERROR: u16 = 2;
+const NLMSG_DONE: u16 = 3;
+const SOCK_DIAG_BY_FAMILY: u16 = 20;
+const AF_UNIX: u8 = 1;
+const UNIX_DIAG_PEER: u16 = 2;
+
+/// One `unix_diag_msg` and its attributes: `(inode, peer inode)` when the socket is connected.
+fn socket_pair(message: &[u8]) -> Result<Option<(u64, u64)>, Fault> {
+    let bad = || Fault::Malformed("a sock_diag socket");
+    if message.len() < 16 || message[0] != AF_UNIX {
+        return Err(bad());
+    }
+    let inode = u64::from(le_u32(message, 4));
+    let mut at = 16;
+    let mut peer = None;
+    while at + 4 <= message.len() {
+        let len = le_u16(message, at) as usize;
+        let kind = le_u16(message, at + 2);
+        if len < 4 || at + len > message.len() {
+            return Err(bad());
+        }
+        if kind == UNIX_DIAG_PEER {
+            if len != 8 {
+                return Err(bad());
+            }
+            peer = Some(u64::from(le_u32(message, at + 4)));
+        }
+        at += align4(len);
+    }
+    Ok(peer.map(|peer| (inode, peer)))
+}
+
+fn align4(n: usize) -> usize {
+    (n + 3) & !3
+}
+
+fn le_u16(bytes: &[u8], at: usize) -> u16 {
+    let mut buf = [0u8; 2];
+    buf.copy_from_slice(&bytes[at..at + 2]);
+    u16::from_le_bytes(buf)
+}
+
+fn le_u32(bytes: &[u8], at: usize) -> u32 {
+    let mut buf = [0u8; 4];
+    buf.copy_from_slice(&bytes[at..at + 4]);
+    u32::from_le_bytes(buf)
+}
+
+/// Hex, whitespace ignored. An odd number of digits or a byte that is not a hex digit is not a
+/// dump: text evidence in the old `peer <inode> <peer>` form is refused here, not parsed.
+fn hex_bytes(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut high: Option<u8> = None;
+    for byte in text.bytes() {
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        let value = match byte {
+            b'0'..=b'9' => byte - b'0',
+            b'a'..=b'f' => byte - b'a' + 10,
+            b'A'..=b'F' => byte - b'A' + 10,
+            _ => return None,
+        };
+        match high.take() {
+            Some(high) => out.push((high << 4) | value),
+            None => high = Some(value),
+        }
+    }
+    if high.is_some() {
+        return None;
+    }
+    Some(out)
 }
 
 fn describe(entry: &UnixEntry) -> String {
@@ -742,10 +996,12 @@ fn describe(entry: &UnixEntry) -> String {
 }
 
 /// The sockets the process holds, the two tables, and the connected pairs must describe exactly
-/// one channel: one listener on the vsock UDS in the isolate's namespace, exactly one accepted
-/// socket in the host's namespace (Firecracker's), and one peer for it that the process does not
-/// hold. Anything else — a socket in the isolate's namespace the process does not hold, a second
-/// accepted connection, a connecting socket, an edge that does not touch the process — is refused.
+/// one channel: one listener on **this isolate's** vsock UDS in the isolate's namespace, exactly
+/// one accepted socket in the host's namespace (Firecracker's), and one peer for it that is the
+/// node's own socket. Anything else — a socket in the isolate's namespace the process does not
+/// hold, a second accepted connection, a connecting socket, an edge into a held socket that is not
+/// the accepted one — is refused. A pair that belongs to another isolate on the same node is not
+/// this isolate's channel and is out of scope.
 fn socket_faults(
     scan: &FdScan,
     tables: &Tables,
@@ -756,6 +1012,14 @@ fn socket_faults(
     let held: Vec<u64> = scan.sockets.iter().map(|(inode, _)| *inode).collect();
     let in_isolate = |inode: u64| tables.isolate.iter().find(|u| u.inode == inode);
     let in_host = |inode: u64| tables.host.iter().find(|u| u.inode == inode);
+    // A socket on this isolate's UDS name, in either namespace, is this isolate's channel.
+    let on_channel = |inode: u64| {
+        tables
+            .isolate
+            .iter()
+            .chain(tables.host.iter())
+            .any(|u| u.inode == inode && u.path == e.vsock_uds)
+    };
     let mut listeners = 0;
     let mut accepted: Vec<u64> = Vec::new();
 
@@ -789,7 +1053,7 @@ fn socket_faults(
             faults.push(Fault::ExtraSocket(describe(entry)));
         }
     }
-    // Nothing else may present the vsock path in the host's namespace either.
+    // Nothing else may present this isolate's vsock name in the host's namespace either.
     for entry in &tables.host {
         if entry.path == e.vsock_uds && !held.contains(&entry.inode) {
             faults.push(Fault::ExtraSocket(describe(entry)));
@@ -813,29 +1077,27 @@ fn socket_faults(
     }
     for edge in pairs {
         let (a, b) = *edge;
-        // A pair with no end held by the process is not a channel into it.
-        if !held.contains(&a) && !held.contains(&b) {
-            faults.push(Fault::ExtraPeer(a));
+        let (a_held, b_held) = (held.contains(&a), held.contains(&b));
+        // A node hosting two isolates dumps pairs for both. A pair with no end of this process's
+        // and no end on this isolate's UDS name belongs to another isolate and says nothing about
+        // this one; treating it as ours refused every multi-isolate node (N11).
+        if !a_held && !b_held && !on_channel(a) && !on_channel(b) {
             continue;
         }
         // Two descriptors the process holds are one process talking to itself.
-        if held.contains(&a) && held.contains(&b) {
+        if a_held && b_held {
             faults.push(Fault::ExtraPeer(a));
             continue;
         }
         // An edge into a held socket that is not an accepted connection is a channel that is not
-        // declared: the listener itself, or a socket Firecracker opened outwards.
-        let held_end = if held.contains(&a) {
-            Some(a)
-        } else if held.contains(&b) {
-            Some(b)
-        } else {
-            None
+        // declared: the listener itself, or a socket Firecracker opened outwards. An edge with no
+        // held end needs no reason of its own: an unheld socket on this name is already
+        // `ExtraSocket` from the table scan above.
+        let Some(held_end) = [a, b].into_iter().find(|inode| held.contains(inode)) else {
+            continue;
         };
-        if let Some(inode) = held_end {
-            if !accepted.contains(&inode) {
-                faults.push(Fault::ExtraPeer(inode));
-            }
+        if !accepted.contains(&held_end) {
+            faults.push(Fault::ExtraPeer(held_end));
         }
     }
     for inode in &accepted {
@@ -853,7 +1115,13 @@ fn socket_faults(
             .collect();
         match peers.as_slice() {
             [peer] => {
-                if in_host(*peer).is_none() || held.contains(peer) {
+                // The peer must be the node's own socket (concept §9: no peer besides the node).
+                // A stranger that happens to be the only connector is not the node, and a peer
+                // that is not in the host's table (or is held by Firecracker) is not a socket of
+                // the node's either.
+                let stranger = *peer != e.node_socket_inode;
+                let unknown = in_host(*peer).is_none() || held.contains(peer);
+                if stranger || unknown {
                     faults.push(Fault::ExtraPeer(*peer));
                 }
             }
@@ -910,7 +1178,7 @@ fn status_faults(body: &str, e: &Expected<'_>) -> Vec<Fault> {
         Some(n) if n == threads.len() => {}
         _ => faults.push(Fault::Malformed("the thread count")),
     }
-    if threads.len() < e.min_threads {
+    if threads.len() < e.vcpus.saturating_add(1) {
         faults.push(Fault::Missing("the vCPU threads"));
     }
     for (tid, keys) in &threads {

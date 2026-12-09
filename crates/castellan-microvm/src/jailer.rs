@@ -90,11 +90,62 @@ struct Machine {
 }
 
 /// The chroot as the node observed it: the parent it created and the entries it populated.
+///
+/// There is no way to build one from a caller's assertion: [`ChrootPlan::new`] runs every check
+/// over the `fstat` observations and is the only constructor, so a plan that exists is a plan that
+/// passed. The fields are private for exactly that reason.
 #[derive(Debug, Clone)]
 pub struct ChrootPlan {
-    /// `<base>/<exec file name>/<id>`: the directory the node's `mkdir` created.
-    pub parent: ParentDir,
-    pub entries: Vec<ChrootEntry>,
+    owner: PlanOwner,
+    parent: ParentDir,
+    entries: Vec<ChrootEntry>,
+}
+
+/// The ids a plan is checked against: the isolate's own, and the node's for the parent directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlanOwner {
+    pub uid: u32,
+    pub gid: u32,
+    pub host_uid: u32,
+}
+
+impl ChrootPlan {
+    /// Build the plan from what the node saw with `fstat` on the descriptors it created, refusing
+    /// anything that is not a regular file of the parent's own filesystem, owned by the isolate,
+    /// without group or world write, setuid, setgid or a second link.
+    ///
+    /// The names are not checked here: which names the launch needs is the [`LaunchSpec`]'s
+    /// business, and [`invocation`] compares them.
+    pub fn new(
+        owner: &PlanOwner,
+        parent: ParentDir,
+        entries: Vec<ChrootEntry>,
+    ) -> Result<Self, Refusal> {
+        check_parent(owner, &parent)?;
+        for entry in &entries {
+            check_entry(owner, &parent, entry)?;
+        }
+        Ok(Self {
+            owner: *owner,
+            parent,
+            entries,
+        })
+    }
+
+    /// The ids every entry and the parent were checked against.
+    pub fn owner(&self) -> PlanOwner {
+        self.owner
+    }
+
+    /// The parent directory the node's `mkdir` created.
+    pub fn parent(&self) -> ParentDir {
+        self.parent
+    }
+
+    /// The entries the node populated it with, as `fstat` reported them.
+    pub fn entries(&self) -> &[ChrootEntry] {
+        &self.entries
+    }
 }
 
 /// The parent directory's identity. Its mode is what closes the check-to-launch window: a
@@ -107,6 +158,11 @@ pub struct ParentDir {
     pub gid: u32,
     /// The full `st_mode` word, e.g. `0o040700`.
     pub mode: u32,
+    /// `st_dev`: the filesystem every entry must also be on. A bind mount from another filesystem
+    /// is a regular file with the right owner and a different device; one from the *same*
+    /// filesystem is not distinguishable here, and is caught only by the node reading its own
+    /// `O_EXCL` descriptors (L2).
+    pub dev: u64,
 }
 
 /// One chroot entry, taken from `fstat` on the descriptor the node opened.
@@ -254,6 +310,12 @@ fn absolute(path: &Path, rule: &'static str) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// An isolate id is also a chroot directory name and a cgroup component, so it is exactly
+/// `[A-Za-z0-9-]{1,64}`: no `/`, no `.`, no `..`, nothing that can climb out of a path.
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
 fn check_identity(spec: &JailerSpec, launch: &LaunchSpec) -> Result<(), Refusal> {
     absolute(&spec.jailer_path, "relative jailer path")?;
     absolute(&launch.exec_file, "relative exec file")?;
@@ -282,13 +344,7 @@ fn check_identity(spec: &JailerSpec, launch: &LaunchSpec) -> Result<(), Refusal>
             ));
         }
     }
-    if launch.id.is_empty()
-        || launch.id.len() > 64
-        || !launch
-            .id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    {
+    if !valid_id(&launch.id) {
         return Err(Refusal::new(
             "invalid jailer id",
             format!("{:?} is not [A-Za-z0-9-]{{1,64}}", launch.id),
@@ -318,8 +374,7 @@ fn check_netns(spec: &JailerSpec) -> Result<PathBuf, Refusal> {
 
 /// The parent directory: created by the node (never owned by the isolate) and not writable by
 /// group or other, so nothing can swap a checked file before the jailer execs.
-fn check_parent(spec: &JailerSpec) -> Result<(), Refusal> {
-    let parent = spec.chroot.parent;
+fn check_parent(owner: &PlanOwner, parent: &ParentDir) -> Result<(), Refusal> {
     if !parent.kind.is_dir() {
         return Err(Refusal::new(
             "chroot parent",
@@ -335,24 +390,99 @@ fn check_parent(spec: &JailerSpec) -> Result<(), Refusal> {
             ),
         ));
     }
-    if parent.uid != 0 && parent.uid != spec.host.uid {
+    if parent.uid != 0 && parent.uid != owner.host_uid {
         return Err(Refusal::new(
             "chroot parent",
             format!(
                 "the parent is owned by {}, not the node ({}) or root",
-                parent.uid, spec.host.uid
+                parent.uid, owner.host_uid
             ),
         ));
     }
     Ok(())
 }
 
-/// The chroot must already hold exactly the files this launch needs: regular files of one
-/// filesystem, one link each, no setuid/setgid bits, group- or world-writable bits clear, owned
-/// by the isolate uid/gid, and nothing else. The node populates it before the jailer runs.
+/// One entry, as `fstat` reported it: a regular file of the parent's own filesystem, one link,
+/// no setuid/setgid/sticky and no group- or world-write bit, owned by the isolate's uid and gid.
+fn check_entry(owner: &PlanOwner, parent: &ParentDir, entry: &ChrootEntry) -> Result<(), Refusal> {
+    let name = &entry.name;
+    if !entry.kind.is_file() {
+        return Err(Refusal::new(
+            "chroot content mismatch",
+            format!("{name:?} is not a regular file"),
+        ));
+    }
+    if entry.dev != parent.dev {
+        return Err(Refusal::new(
+            "chroot file filesystem",
+            format!(
+                "{name:?} is on device {}, not {}: it is not a file this chroot's directory holds",
+                entry.dev, parent.dev
+            ),
+        ));
+    }
+    if entry.nlink != 1 {
+        return Err(Refusal::new(
+            "chroot file identity",
+            format!(
+                "{name:?} has {} hard links: a writable rootfs must not share its inode",
+                entry.nlink
+            ),
+        ));
+    }
+    if entry.mode & 0o022 != 0 {
+        return Err(Refusal::new(
+            "chroot file mode",
+            format!("{name:?} mode {:o} is group- or world-writable", entry.mode),
+        ));
+    }
+    if entry.mode & 0o7000 != 0 {
+        return Err(Refusal::new(
+            "chroot file mode",
+            format!(
+                "{name:?} mode {:o} carries setuid, setgid or sticky",
+                entry.mode
+            ),
+        ));
+    }
+    if entry.uid != owner.uid {
+        return Err(Refusal::new(
+            "chroot file owner",
+            format!("{name:?} is owned by {}, not {}", entry.uid, owner.uid),
+        ));
+    }
+    if entry.gid != owner.gid {
+        return Err(Refusal::new(
+            "chroot file group",
+            format!("{name:?} is in group {}, not {}", entry.gid, owner.gid),
+        ));
+    }
+    Ok(())
+}
+
+/// The names the plan holds must be exactly the files this launch needs, each once. The entries
+/// themselves were checked by [`ChrootPlan::new`]; only the launch's own name set is left.
 fn check_chroot(spec: &JailerSpec, launch: &LaunchSpec, root: &Path) -> Result<(), Refusal> {
-    check_parent(spec)?;
     let mismatch = |detail: String| Refusal::new("chroot content mismatch", detail);
+    // The plan is only ever built by a validated scan, but the scan may have been for another
+    // isolate: the ids it checked must be this invocation's.
+    let wanted = PlanOwner {
+        uid: spec.uid,
+        gid: spec.gid,
+        host_uid: spec.host.uid,
+    };
+    if spec.chroot.owner() != wanted {
+        return Err(Refusal::new(
+            "chroot content mismatch",
+            format!(
+                "the plan was checked against uid {} gid {}, not {} {}",
+                spec.chroot.owner().uid,
+                spec.chroot.owner().gid,
+                spec.uid,
+                spec.gid
+            ),
+        ));
+    }
     let expected = [
         CONFIG_NAME,
         name_of(&launch.kernel.path)?,
@@ -364,23 +494,7 @@ fn check_chroot(spec: &JailerSpec, launch: &LaunchSpec, root: &Path) -> Result<(
             "{expected:?} are not three distinct files"
         )));
     }
-    let entries = &spec.chroot.entries;
-    let mut device: Option<u64> = None;
-    for entry in entries {
-        match device {
-            None => device = Some(entry.dev),
-            Some(dev) if entry.dev != dev => {
-                return Err(Refusal::new(
-                    "chroot file filesystem",
-                    format!(
-                        "{:?} is on device {}, not {dev}: a bind mount is not this chroot's file",
-                        entry.name, entry.dev
-                    ),
-                ));
-            }
-            Some(_) => {}
-        }
-    }
+    let entries = spec.chroot.entries();
     for name in expected {
         let found: Vec<&ChrootEntry> = entries.iter().filter(|e| e.name == name).collect();
         if found.is_empty() {
@@ -396,47 +510,6 @@ fn check_chroot(spec: &JailerSpec, launch: &LaunchSpec, root: &Path) -> Result<(
                 root.display(),
                 found.len()
             )));
-        }
-        for entry in found {
-            if !entry.kind.is_file() {
-                return Err(mismatch(format!("{name:?} is not a regular file")));
-            }
-            if entry.nlink != 1 {
-                return Err(Refusal::new(
-                    "chroot file identity",
-                    format!(
-                        "{name:?} has {} hard links: a writable rootfs must not share its inode",
-                        entry.nlink
-                    ),
-                ));
-            }
-            if entry.mode & 0o022 != 0 {
-                return Err(Refusal::new(
-                    "chroot file mode",
-                    format!("{name:?} mode {:o} is group- or world-writable", entry.mode),
-                ));
-            }
-            if entry.mode & 0o7000 != 0 {
-                return Err(Refusal::new(
-                    "chroot file mode",
-                    format!(
-                        "{name:?} mode {:o} carries setuid, setgid or sticky",
-                        entry.mode
-                    ),
-                ));
-            }
-            if entry.uid != spec.uid {
-                return Err(Refusal::new(
-                    "chroot file owner",
-                    format!("{name:?} is owned by {}, not {}", entry.uid, spec.uid),
-                ));
-            }
-            if entry.gid != spec.gid {
-                return Err(Refusal::new(
-                    "chroot file group",
-                    format!("{name:?} is in group {}, not {}", entry.gid, spec.gid),
-                ));
-            }
         }
     }
     if let Some(extra) = entries

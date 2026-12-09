@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use castellan_microvm::Refusal;
 use castellan_microvm::launch::{
     Artefact, LaunchSpec, NetworkIface, Observed, Sha256, Vsock, config_json, in_chroot,
-    parse_config,
+    parse_config, vsock_uds,
 };
 
 /// The real pins from concept §8 row A0. `tests/launch.rs` never reads the files.
@@ -40,7 +40,7 @@ fn spec() -> LaunchSpec {
         mem_mib: 1024,
         vsocks: vec![Vsock {
             guest_cid: 3,
-            uds: PathBuf::from(format!("{ROOT}/vsock.sock")),
+            uds: PathBuf::from(format!("{ROOT}/vsock-iso-1.sock")),
         }],
         network: None,
     }
@@ -176,19 +176,15 @@ fn zero_vcpus_and_zero_memory_are_refused() {
 #[test]
 fn a_dot_dot_component_is_never_resolved() {
     let root = Path::new(ROOT);
+    let rule = |result: Result<String, Refusal>| result.err().map(|e| e.rule);
     assert_eq!(
-        in_chroot(root, &root.join("../etc/shadow"))
-            .unwrap_err()
-            .rule,
-        "path outside the chroot"
+        rule(in_chroot(root, &root.join("../etc/shadow"))),
+        Some("path outside the chroot")
     );
+    assert_eq!(rule(in_chroot(root, root)), Some("path outside the chroot"));
     assert_eq!(
-        in_chroot(root, root).unwrap_err().rule,
-        "path outside the chroot"
-    );
-    assert_eq!(
-        in_chroot(root, Path::new("/vmlinux")).unwrap_err().rule,
-        "path outside the chroot"
+        rule(in_chroot(root, Path::new("/vmlinux"))),
+        Some("path outside the chroot")
     );
 }
 
@@ -198,9 +194,9 @@ fn a_sibling_isolates_path_is_refused() {
     let sibling = "/srv/jailer/firecracker/iso-2/root/root.raw";
     assert_eq!(
         in_chroot(Path::new(ROOT), Path::new(sibling))
-            .unwrap_err()
-            .rule,
-        "path outside the chroot"
+            .err()
+            .map(|e| e.rule),
+        Some("path outside the chroot")
     );
 }
 
@@ -211,8 +207,8 @@ fn a_non_utf8_path_is_refused() {
     bytes.extend_from_slice(b"/\xff.raw");
     let path = PathBuf::from(OsString::from_vec(bytes));
     assert_eq!(
-        in_chroot(Path::new(ROOT), &path).unwrap_err().rule,
-        "path outside the chroot"
+        in_chroot(Path::new(ROOT), &path).err().map(|e| e.rule),
+        Some("path outside the chroot")
     );
 }
 
@@ -225,15 +221,55 @@ fn the_launch_config_names_a_file_inside_the_chroot() {
 
 #[test]
 fn a_digest_that_is_not_64_hex_characters_is_refused() {
+    let rule = |hex: &str| Sha256::parse(hex).err().map(|e| e.rule);
+    // Short, long, and a non-hex character: all three are refusals, none of them a panic.
+    assert_eq!(rule("abc"), Some("digest is not a sha256"));
     assert_eq!(
-        Sha256::parse("abc").unwrap_err().rule,
-        "digest is not a sha256"
+        rule(&format!("{KERNEL_SHA}00")),
+        Some("digest is not a sha256")
     );
     assert_eq!(
-        Sha256::parse(&KERNEL_SHA.replace('c', "z"))
-            .unwrap_err()
-            .rule,
-        "digest is not a sha256"
+        rule(&KERNEL_SHA.replace('c', "z")),
+        Some("digest is not a sha256")
     );
     assert_eq!(Sha256::parse(KERNEL_SHA).unwrap().to_hex(), KERNEL_SHA);
+}
+
+#[test]
+fn the_vsock_socket_is_named_for_its_isolate() {
+    // N11: the in-chroot name (and therefore the name the host's table shows) is per isolate, so
+    // one isolate's accepted socket cannot be read as another's.
+    assert_ne!(vsock_uds("iso-1"), vsock_uds("iso-2"));
+    assert_eq!(vsock_uds("iso-1"), "/vsock-iso-1.sock");
+    let s = spec();
+    assert_eq!(
+        s.vsock_path().unwrap(),
+        Path::new(ROOT).join("vsock-iso-1.sock")
+    );
+    assert_eq!(s.vsock_uds(), vsock_uds("iso-1"));
+    // The generator emits the same name it derives.
+    let json = parse_config(&config_json(&s, &observed()).unwrap()).unwrap();
+    assert_eq!(json["vsock"]["uds_path"], vsock_uds("iso-1"));
+}
+
+#[test]
+fn a_shared_vsock_socket_name_is_refused() {
+    // Two isolates binding one name is exactly the capture that cannot be attributed.
+    let mut s = spec();
+    s.vsocks[0].uds = PathBuf::from(format!("{ROOT}/vsock.sock"));
+    assert_eq!(refused(config_json(&s, &observed())), "vsock socket name");
+}
+
+#[test]
+fn an_id_that_is_not_a_path_component_is_refused() {
+    // The socket name is derived from the id, so the id is bounded before it is used.
+    for id in ["", "iso/1", "iso 1", ".."] {
+        let mut s = spec();
+        s.id = id.to_string();
+        assert_eq!(
+            refused(config_json(&s, &observed())),
+            "invalid jailer id",
+            "id {id:?}"
+        );
+    }
 }

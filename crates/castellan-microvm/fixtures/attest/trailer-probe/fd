@@ -1,0 +1,16 @@
+# evidence isolate=iso-1 pid=4242 start=123456 netns=4026532200 at=1765300100 probe=fd
+5 20600 1:3 /dev/null
+6 20600 1:9 /dev/urandom
+7 20600 10:232 /dev/kvm
+8 140777 0 socket:[123456]
+9 140777 0 socket:[123457]
+10 100600 1:3 /root.raw
+11 100600 1:3 /config.json
+12 10600 0 pipe:[1234]
+13 600 0 anon_inode:kvm-vm
+14 600 0 anon_inode:kvm-vcpu:0
+15 600 0 anon_inode:kvm-vcpu:1
+16 600 0 anon_inode:[eventfd]
+17 600 0 anon_inode:[eventpoll]
+18 600 0 anon_inode:[timerfd]
+# end probe=unix lines=14 bytes=379

@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use castellan_microvm::Refusal;
 use castellan_microvm::jailer::{
     CGROUP_PARENT, Cgroup, ChrootEntry, ChrootPlan, EntryKind, HostIds, Invocation, JailerSpec,
-    ParentDir, Seccomp, cgroup_path, check_cgroup_args, check_guest_args, invocation, isolate_root,
+    ParentDir, PlanOwner, Seccomp, cgroup_path, check_cgroup_args, check_guest_args, invocation,
+    isolate_root, valid_id,
 };
 use castellan_microvm::launch::{Artefact, LaunchSpec, MAX_MEM_MIB, Sha256, Vsock};
 
@@ -22,6 +23,15 @@ fn parent() -> ParentDir {
         uid: 0,
         gid: 0,
         mode: 0o040_700,
+        dev: DEV,
+    }
+}
+
+fn owner() -> PlanOwner {
+    PlanOwner {
+        uid: UID,
+        gid: UID,
+        host_uid: 1000,
     }
 }
 
@@ -47,11 +57,21 @@ fn entries(uid: u32, gid: u32) -> Vec<ChrootEntry> {
     ]
 }
 
+/// A plan built the only way one can be built: the constructor runs the checks over the scan.
+fn plan(entries: Vec<ChrootEntry>) -> Result<ChrootPlan, Refusal> {
+    ChrootPlan::new(&owner(), parent(), entries)
+}
+
+fn plan_with(
+    owner: &PlanOwner,
+    parent: ParentDir,
+    entries: Vec<ChrootEntry>,
+) -> Result<ChrootPlan, Refusal> {
+    ChrootPlan::new(owner, parent, entries)
+}
+
 fn chroot() -> ChrootPlan {
-    ChrootPlan {
-        parent: parent(),
-        entries: entries(UID, UID),
-    }
+    plan(entries(UID, UID)).expect("the clean plan is accepted")
 }
 
 fn launch() -> LaunchSpec {
@@ -71,7 +91,7 @@ fn launch() -> LaunchSpec {
         mem_mib: 1024,
         vsocks: vec![Vsock {
             guest_cid: 3,
-            uds: PathBuf::from(format!("{ROOT}/vsock.sock")),
+            uds: PathBuf::from(format!("{ROOT}/vsock-iso-1.sock")),
         }],
         network: None,
     }
@@ -121,6 +141,15 @@ fn spec() -> JailerSpec {
 fn refused(result: Result<Invocation, Refusal>) -> &'static str {
     match result {
         Ok(inv) => panic!("expected a refusal, got {:?}", inv.argv),
+        Err(e) => e.rule,
+    }
+}
+
+/// The rule a plan was refused for: the constructor is the only way in, so this is where the
+/// chroot checks are proved.
+fn refused_plan(result: Result<ChrootPlan, Refusal>) -> &'static str {
+    match result {
+        Ok(_) => panic!("expected the plan to be refused"),
         Err(e) => e.rule,
     }
 }
@@ -244,24 +273,12 @@ fn a_cgroup_key_that_is_a_path_is_refused() {
 
 #[test]
 fn a_root_uid_or_gid_is_refused() {
-    // The chroot is the isolate's too, so only the identity guard can refuse this.
-    let mut s = spec_with(ChrootPlan {
-        parent: ParentDir {
-            uid: 1000,
-            ..parent()
-        },
-        entries: entries(0, 0),
-    });
+    // The plan is clean and belongs to the isolate; only the identity guard can refuse this.
+    let mut s = spec();
     s.uid = 0;
     s.gid = 0;
     assert_eq!(refused(invocation(&s, &launch())), "privileged id");
-    let mut s = spec_with(ChrootPlan {
-        parent: ParentDir {
-            uid: 1000,
-            ..parent()
-        },
-        entries: entries(UID, 0),
-    });
+    let mut s = spec();
     s.gid = 0;
     assert_eq!(refused(invocation(&s, &launch())), "privileged id");
 }
@@ -270,13 +287,7 @@ fn a_root_uid_or_gid_is_refused() {
 fn a_system_uid_is_refused() {
     // 65534 is shared by every nobody on the node; 1 is daemon.
     for id in [1, 999, 65_534] {
-        let mut s = spec_with(ChrootPlan {
-            parent: ParentDir {
-                uid: 1000,
-                ..parent()
-            },
-            entries: entries(id, id),
-        });
+        let mut s = spec();
         s.uid = id;
         s.gid = id;
         assert_eq!(refused(invocation(&s, &launch())), "privileged id", "{id}");
@@ -295,25 +306,13 @@ fn the_hosts_own_uid_is_refused() {
 
 #[test]
 fn an_id_outside_the_isolate_range_is_refused() {
-    let mut s = spec_with(ChrootPlan {
-        parent: ParentDir {
-            uid: 1000,
-            ..parent()
-        },
-        entries: entries(2_000_001, UID),
-    });
+    let mut s = spec();
     s.uid = 2_000_001;
     assert_eq!(
         refused(invocation(&s, &launch())),
         "isolate id out of range"
     );
-    let mut s = spec_with(ChrootPlan {
-        parent: ParentDir {
-            uid: 1000,
-            ..parent()
-        },
-        entries: entries(UID, 2_000_001),
-    });
+    let mut s = spec();
     s.gid = 2_000_001;
     assert_eq!(
         refused(invocation(&s, &launch())),
@@ -472,119 +471,98 @@ fn a_pids_limit_out_of_range_is_refused() {
 
 #[test]
 fn a_missing_chroot_file_is_refused() {
-    let mut chroot = chroot();
-    chroot.entries.retain(|e| e.name != "root.raw");
+    let mut e = entries(UID, UID);
+    e.retain(|entry| entry.name != "root.raw");
     assert_eq!(
-        refused(invocation(&spec_with(chroot), &launch())),
+        refused(invocation(&spec_with(plan(e).unwrap()), &launch())),
         "chroot content mismatch"
     );
 }
 
 #[test]
 fn an_empty_chroot_plan_is_refused() {
-    let chroot = ChrootPlan {
-        parent: parent(),
-        entries: Vec::new(),
-    };
     assert_eq!(
-        refused(invocation(&spec_with(chroot), &launch())),
+        refused(invocation(&spec_with(plan(Vec::new()).unwrap()), &launch())),
         "chroot content mismatch"
     );
 }
 
 #[test]
 fn an_extra_file_in_the_chroot_is_refused() {
-    let mut chroot = chroot();
-    chroot.entries.push(file("authorized_keys", UID, UID));
+    let mut e = entries(UID, UID);
+    e.push(file("authorized_keys", UID, UID));
     assert_eq!(
-        refused(invocation(&spec_with(chroot), &launch())),
+        refused(invocation(&spec_with(plan(e).unwrap()), &launch())),
         "chroot content mismatch"
     );
 }
 
 #[test]
 fn a_duplicate_chroot_file_is_refused() {
-    let mut chroot = chroot();
-    let dup = chroot.entries[1].clone();
-    chroot.entries.push(dup);
+    let mut e = entries(UID, UID);
+    let duplicate = e[1].clone();
+    e.push(duplicate);
     assert_eq!(
-        refused(invocation(&spec_with(chroot), &launch())),
+        refused(invocation(&spec_with(plan(e).unwrap()), &launch())),
         "chroot content mismatch"
     );
 }
 
 #[test]
 fn a_chroot_file_not_owned_by_the_isolate_uid_is_refused() {
-    let mut chroot = chroot();
-    chroot.entries[1].uid = 0;
-    assert_eq!(
-        refused(invocation(&spec_with(chroot), &launch())),
-        "chroot file owner"
-    );
+    let mut e = entries(UID, UID);
+    e[1].uid = 0;
+    assert_eq!(refused_plan(plan(e)), "chroot file owner");
 }
 
 #[test]
 fn a_chroot_file_in_another_group_is_refused() {
-    let mut chroot = chroot();
-    chroot.entries[2].gid = 0;
-    assert_eq!(
-        refused(invocation(&spec_with(chroot), &launch())),
-        "chroot file group"
-    );
+    let mut e = entries(UID, UID);
+    e[2].gid = 0;
+    assert_eq!(refused_plan(plan(e)), "chroot file group");
 }
 
 #[test]
 fn a_hard_linked_rootfs_is_refused() {
     // A writable rootfs with a second link shares its inode with another name — the base image,
     // or another isolate's root — so the guest writes into a shared file.
-    let mut chroot = chroot();
-    chroot.entries[2].nlink = 2;
-    assert_eq!(
-        refused(invocation(&spec_with(chroot), &launch())),
-        "chroot file identity"
-    );
+    let mut e = entries(UID, UID);
+    e[2].nlink = 2;
+    assert_eq!(refused_plan(plan(e)), "chroot file identity");
 }
 
 #[test]
 fn a_bind_mounted_file_is_refused() {
-    // A bind mount is a regular file with the right owner; only st_dev says it is another
-    // filesystem.
-    let mut chroot = chroot();
-    chroot.entries[2].dev = DEV + 1;
-    assert_eq!(
-        refused(invocation(&spec_with(chroot), &launch())),
-        "chroot file filesystem"
-    );
+    // A bind mount from another filesystem is a regular file with the right owner; only `st_dev`
+    // against the parent's says it is not a file this directory holds.
+    let mut e = entries(UID, UID);
+    e[2].dev = DEV + 1;
+    assert_eq!(refused_plan(plan(e)), "chroot file filesystem");
 }
 
 #[test]
 fn a_group_writable_chroot_file_is_refused() {
-    let mut chroot = chroot();
-    chroot.entries[1].mode = 0o100_666;
-    assert_eq!(
-        refused(invocation(&spec_with(chroot), &launch())),
-        "chroot file mode"
-    );
+    let mut e = entries(UID, UID);
+    e[1].mode = 0o100_666;
+    assert_eq!(refused_plan(plan(e)), "chroot file mode");
 }
 
 #[test]
 fn a_setuid_chroot_file_is_refused() {
-    let mut chroot = chroot();
-    chroot.entries[1].mode = 0o104_755;
-    assert_eq!(
-        refused(invocation(&spec_with(chroot), &launch())),
-        "chroot file mode"
-    );
+    let mut e = entries(UID, UID);
+    e[1].mode = 0o104_755;
+    assert_eq!(refused_plan(plan(e)), "chroot file mode");
 }
 
 #[test]
 fn two_artefacts_with_one_file_name_are_refused() {
     // A kernel and a rootfs with the same name collapse into one chroot entry, so a plan holding
     // exactly that one file is indistinguishable from the plan the launch needs.
-    let chroot = ChrootPlan {
-        parent: parent(),
-        entries: vec![file("config.json", UID, UID), file("root.raw", UID, UID)],
-    };
+    let chroot = plan(vec![
+        file("config.json", UID, UID),
+        file("root.raw", UID, UID),
+    ])
+    .unwrap();
     let mut l = launch();
     l.kernel.path = PathBuf::from(format!("{ROOT}/root.raw"));
     assert_eq!(
@@ -595,30 +573,30 @@ fn two_artefacts_with_one_file_name_are_refused() {
 
 #[test]
 fn a_symlink_in_the_chroot_is_refused() {
-    let mut chroot = chroot();
-    chroot.entries[2].kind = EntryKind::Symlink;
+    let mut e = entries(UID, UID);
+    e[2].kind = EntryKind::Symlink;
     assert_eq!(
-        refused(invocation(&spec_with(chroot), &launch())),
-        "chroot content mismatch"
+        refused_plan(plan(e)),
+        "chroot content mismatch",
+        "a symlink is not a file the node created"
     );
 }
 
 #[test]
 fn a_fifo_in_the_chroot_is_refused() {
-    let mut chroot = chroot();
-    chroot.entries[1].kind = EntryKind::Fifo;
-    assert_eq!(
-        refused(invocation(&spec_with(chroot), &launch())),
-        "chroot content mismatch"
-    );
+    let mut e = entries(UID, UID);
+    e[1].kind = EntryKind::Fifo;
+    assert_eq!(refused_plan(plan(e)), "chroot content mismatch");
 }
 
 #[test]
 fn a_chroot_parent_that_is_not_a_directory_is_refused() {
-    let mut chroot = chroot();
-    chroot.parent.kind = EntryKind::File;
+    let parent = ParentDir {
+        kind: EntryKind::File,
+        ..parent()
+    };
     assert_eq!(
-        refused(invocation(&spec_with(chroot), &launch())),
+        refused_plan(plan_with(&owner(), parent, entries(UID, UID))),
         "chroot parent"
     );
 }
@@ -626,10 +604,12 @@ fn a_chroot_parent_that_is_not_a_directory_is_refused() {
 #[test]
 fn a_writable_chroot_parent_is_refused() {
     // The parent's mode is what closes the check-to-launch window.
-    let mut chroot = chroot();
-    chroot.parent.mode = 0o040_777;
+    let parent = ParentDir {
+        mode: 0o040_777,
+        ..parent()
+    };
     assert_eq!(
-        refused(invocation(&spec_with(chroot), &launch())),
+        refused_plan(plan_with(&owner(), parent, entries(UID, UID))),
         "chroot parent"
     );
 }
@@ -639,10 +619,9 @@ fn a_chroot_parent_not_owned_by_the_node_is_refused() {
     // Neither the isolate nor a stranger may own the directory that closes the check-to-launch
     // window.
     for uid in [UID, 4321] {
-        let mut chroot = chroot();
-        chroot.parent.uid = uid;
+        let parent = ParentDir { uid, ..parent() };
         assert_eq!(
-            refused(invocation(&spec_with(chroot), &launch())),
+            refused_plan(plan_with(&owner(), parent, entries(UID, UID))),
             "chroot parent",
             "{uid}"
         );
@@ -651,11 +630,30 @@ fn a_chroot_parent_not_owned_by_the_node_is_refused() {
 
 #[test]
 fn a_chroot_parent_owned_by_a_stranger_is_refused() {
-    let mut chroot = chroot();
-    chroot.parent.uid = 4321;
+    let parent = ParentDir {
+        uid: 4321,
+        ..parent()
+    };
+    assert_eq!(
+        refused_plan(plan_with(&owner(), parent, entries(UID, UID))),
+        "chroot parent"
+    );
+}
+
+#[test]
+fn a_plan_for_another_isolate_is_refused() {
+    // A plan is only ever built by the validated scan, but the scan may be another isolate's:
+    // the ids it checked must be the ones this invocation will run as.
+    let other = PlanOwner {
+        uid: UID + 1,
+        gid: UID + 1,
+        host_uid: 1000,
+    };
+    let chroot =
+        ChrootPlan::new(&other, parent(), entries(UID + 1, UID + 1)).expect("a clean plan");
     assert_eq!(
         refused(invocation(&spec_with(chroot), &launch())),
-        "chroot parent"
+        "chroot content mismatch"
     );
 }
 
@@ -761,6 +759,7 @@ fn a_host_config_path_is_refused() {
 fn an_invalid_jail_id_is_refused() {
     let long = "x".repeat(65);
     for id in ["", "iso/1", "iso 1", long.as_str()] {
+        assert!(!valid_id(id), "{id:?} must not be a jail id");
         let mut l = launch();
         l.id = id.to_string();
         assert_eq!(
@@ -769,6 +768,7 @@ fn an_invalid_jail_id_is_refused() {
             "id {id:?}"
         );
     }
+    assert!(valid_id("iso-1"));
 }
 
 #[test]

@@ -17,6 +17,6 @@
   },
   "vsock": {
     "guest_cid": 3,
-    "uds_path": "/vsock.sock"
+    "uds_path": "/vsock-iso-1.sock"
   }
 }

@@ -5,7 +5,7 @@ Run by `gate.sh red` on the builder, inside the shared verification lock. Every 
 single exact string replacement; `--check` verifies each string occurs exactly once without
 building anything (safe to run on the editing host).
 
-A mutation whose name starts with `label:` removes a guard that a named backstop also covers: the
+A mutation whose name starts with `backup:` removes a guard that a named backstop also covers: the
 case stays refused, but for a different named reason. Those are recorded as backups in the README;
 every other mutation turns the case `Fenced`, which is the proof the guard is load bearing.
 """
@@ -95,8 +95,8 @@ MUTATIONS = [
         "A1 launch: a path must be strictly inside the chroot",
         "src/launch.rs",
         "    if path_parts.len() <= root_parts.len()",
-        "    if false && path_parts.len() <= root_parts.len()",
-        [("launch", "a_path_outside_the_chroot_is_refused")],
+        "    if path_parts.len() < root_parts.len()",
+        [("launch", "a_dot_dot_component_is_never_resolved")],
         60,
     ),
     (
@@ -110,8 +110,8 @@ MUTATIONS = [
     (
         "A1 launch: a digest that is not 64 hex characters is refused",
         "src/launch.rs",
-        "        if hex.len() != 64 || !hex.is_ascii() {",
-        "        if false && hex.len() != 64 {",
+        "        if bytes.len() != 64 || !hex.is_ascii() {",
+        "        if false {",
         [("launch", "a_digest_that_is_not_64_hex_characters_is_refused")],
         60,
     ),
@@ -335,7 +335,7 @@ MUTATIONS = [
     (
         "A1 jailer: a chroot entry is a regular file",
         "src/jailer.rs",
-        "            if !entry.kind.is_file() {",
+        "    if !entry.kind.is_file() {",
         "            if false {",
         [
             ("jailer", "a_symlink_in_the_chroot_is_refused"),
@@ -346,23 +346,23 @@ MUTATIONS = [
     (
         "A1 jailer: a chroot file has one hard link",
         "src/jailer.rs",
-        "            if entry.nlink != 1 {",
+        "    if entry.nlink != 1 {",
         "            if false {",
         [("jailer", "a_hard_linked_rootfs_is_refused")],
         60,
     ),
     (
-        "A1 jailer: the chroot files are one filesystem",
+        "A1 jailer: the chroot files are on the parent's filesystem",
         "src/jailer.rs",
-        "            Some(dev) if entry.dev != dev => {",
-        "            Some(dev) if false && entry.dev != dev => {",
+        "    if entry.dev != parent.dev {",
+        "    if false {",
         [("jailer", "a_bind_mounted_file_is_refused")],
         60,
     ),
     (
         "A1 jailer: no group- or world-writable chroot file",
         "src/jailer.rs",
-        "            if entry.mode & 0o022 != 0 {",
+        "    if entry.mode & 0o022 != 0 {",
         "            if false {",
         [("jailer", "a_group_writable_chroot_file_is_refused")],
         60,
@@ -370,7 +370,7 @@ MUTATIONS = [
     (
         "A1 jailer: no setuid, setgid or sticky chroot file",
         "src/jailer.rs",
-        "            if entry.mode & 0o7000 != 0 {",
+        "    if entry.mode & 0o7000 != 0 {",
         "            if false {",
         [("jailer", "a_setuid_chroot_file_is_refused")],
         60,
@@ -378,16 +378,16 @@ MUTATIONS = [
     (
         "A1 jailer: every chroot file is owned by the isolate uid",
         "src/jailer.rs",
-        "            if entry.uid != spec.uid {",
-        "            if false {",
+        "    if entry.uid != owner.uid {",
+        "    if false {",
         [("jailer", "a_chroot_file_not_owned_by_the_isolate_uid_is_refused")],
         60,
     ),
     (
         "A1 jailer: every chroot file is in the isolate gid",
         "src/jailer.rs",
-        "            if entry.gid != spec.gid {",
-        "            if false {",
+        "    if entry.gid != owner.gid {",
+        "    if false {",
         [("jailer", "a_chroot_file_in_another_group_is_refused")],
         60,
     ),
@@ -421,7 +421,7 @@ MUTATIONS = [
     (
         "A1 jailer: the chroot parent is owned by the node, not the isolate",
         "src/jailer.rs",
-        "    if parent.uid != 0 && parent.uid != spec.host.uid {",
+        "    if parent.uid != 0 && parent.uid != owner.host_uid {",
         "    if false {",
         [("jailer", "a_chroot_parent_not_owned_by_the_node_is_refused")],
         60,
@@ -480,8 +480,8 @@ MUTATIONS = [
     (
         "A1 jailer: the jail id is [A-Za-z0-9-]{1,64}",
         "src/jailer.rs",
-        "            .all(|b| b.is_ascii_alphanumeric() || b == b'-')",
-        "            .all(|_| true)",
+        "id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')",
+        "id.bytes().all(|_| true)",
         [("jailer", "an_invalid_jail_id_is_refused")],
         60,
     ),
@@ -569,7 +569,7 @@ MUTATIONS = [
         60,
     ),
     (
-        "label: A1 attestation: a tun device is refused by device number",
+        "backup: A1 attestation: a tun device is refused by device number",
         "src/attest.rs",
         "                Some(rdev) if rdev == TUN_RDEV => {",
         "                Some(rdev) if false => {",
@@ -577,7 +577,7 @@ MUTATIONS = [
         60,
     ),
     (
-        "label: A1 attestation: a deleted device node is refused",
+        "backup: A1 attestation: a deleted device node is refused",
         "src/attest.rs",
         '        if line.target.ends_with(" (deleted)") && line.mode & S_IFMT != S_IFREG {',
         "        if false {",
@@ -603,8 +603,8 @@ MUTATIONS = [
     (
         "A1 attestation: an anonymous inode is allowlisted by name (fail closed)",
         "src/attest.rs",
-        "            0 if ANON_INODES.contains(&line.target) => {}",
-        "            0 => {}",
+        "    if ANON_INODES.contains(&target) {",
+        "    if true {",
         [("attestation", "every_unknown_descriptor_type_is_refused")],
         60,
     ),
@@ -612,10 +612,7 @@ MUTATIONS = [
         "A1 attestation: an unknown descriptor type fails closed",
         "src/attest.rs",
         """            _ => scan.faults.push(Fault::UnknownFd {
-                what: match line.mode & S_IFMT {
-                    0 => "anonymous inode".to_string(),
-                    _ => "file type".to_string(),
-                },
+                what: "file type".to_string(),
                 target: line.target.to_string(),
             }),""",
         "            _ => {}",
@@ -666,7 +663,7 @@ MUTATIONS = [
         """    for entry in &tables.host {
         let _ = entry;
     }""",
-        [("attestation", "a_host_socket_on_the_vsock_path_that_the_process_does_not_hold_is_refused")],
+        [("attestation", "a_host_socket_on_the_vsock_name_that_the_process_does_not_hold_is_refused")],
         60,
     ),
     (
@@ -794,7 +791,7 @@ MUTATIONS = [
     (
         "A1 attestation: every thread of the process is read",
         "src/attest.rs",
-        "    if threads.len() < e.min_threads {",
+        "    if threads.len() < e.vcpus.saturating_add(1) {",
         "    if false {",
         [("attestation", "a_status_with_one_thread_is_refused")],
         60,
@@ -957,6 +954,243 @@ MUTATIONS = [
         "    if e.configured_at > e.now {",
         "    if false {",
         [("attestation", "an_expectation_that_would_disable_a_binding_is_refused")],
+        60,
+    ),
+    # ---- attestation: the node's identity, the per-isolate channel, the wire formats (round 3) ----
+    (
+        "A1 attestation: the accepted socket's peer is the node's own socket",
+        "src/attest.rs",
+        "                let stranger = *peer != e.node_socket_inode;",
+        "                let stranger = false;",
+        [("attestation", "a_peer_that_is_not_the_node_is_refused")],
+        60,
+    ),
+    (
+        "A1 attestation: another isolate's connection is not this isolate's peer",
+        "src/attest.rs",
+        """        if !a_held && !b_held && !on_channel(a) && !on_channel(b) {
+            continue;
+        }""",
+        """        if !a_held && !b_held && !on_channel(a) && !on_channel(b) {
+            faults.push(Fault::ExtraPeer(a));
+        }""",
+        [("attestation", "a_second_isolate_on_the_node_is_not_this_isolates_channel")],
+        60,
+    ),
+    (
+        "A1 attestation: the node has a connection to the listener",
+        "src/attest.rs",
+        "    if accepted.is_empty() {",
+        "    if false {",
+        [("attestation", "a_process_without_a_connection_to_the_listener_is_refused")],
+        60,
+    ),
+    (
+        "A1 attestation: a held socket that is not the listener is refused",
+        "src/attest.rs",
+        """                } else {
+                    // Firecracker never listens on `<uds>_<port>`: it connects there. A connecting
+                    // socket it holds is a guest-initiated channel, which concept §9 forbids.
+                    faults.push(Fault::ExtraSocket(describe(entry)));
+                }""",
+        "                } else {}",
+        [("attestation", "a_held_socket_that_is_not_the_listener_is_refused")],
+        60,
+    ),
+    (
+        "A1 attestation: a held host socket is the accepted connection on the vsock name",
+        "src/attest.rs",
+        """                if entry.path == e.vsock_uds && !entry.listening {
+                    accepted.push(*inode);
+                } else {
+                    faults.push(Fault::ExtraSocket(describe(entry)));
+                }""",
+        """                if entry.path == e.vsock_uds && !entry.listening {
+                    accepted.push(*inode);
+                }""",
+        [("attestation", "a_socket_outside_the_vsock_path_is_refused")],
+        60,
+    ),
+    (
+        "backup: A1 attestation: the peer of an accepted socket is in the host's table",
+        "src/attest.rs",
+        "                let unknown = in_host(*peer).is_none() || held.contains(peer);",
+        "                let unknown = false;",
+        [("attestation", "a_peer_that_names_an_unknown_socket_is_refused")],
+        60,
+    ),
+    (
+        "A1 attestation: a vCPU descriptor id is below the machine's vCPU count",
+        "src/attest.rs",
+        "    if id as usize >= vcpus {",
+        "    if false {",
+        [("attestation", "a_vcpu_descriptor_above_the_machine_is_refused")],
+        60,
+    ),
+    (
+        "A1 attestation: a vCPU descriptor appears once",
+        "src/attest.rs",
+        "    if seen.contains(&id) {",
+        "    if false {",
+        [("attestation", "a_repeated_vcpu_descriptor_is_refused")],
+        60,
+    ),
+    (
+        "backup: A1 attestation: an anonymous inode name is one the kernel writes",
+        "src/attest.rs",
+        "        _ => return Some(unknown()),",
+        "        _ => return None,",
+        [
+            ("attestation", "every_unknown_descriptor_type_is_refused"),
+            ("attestation", "a_vcpu_descriptor_without_an_id_is_refused"),
+        ],
+        60,
+    ),
+    (
+        "A1 attestation: a unix socket name may not carry a control byte",
+        "src/attest.rs",
+        "        if name.bytes().any(is_control) {",
+        "        if false {",
+        [("attestation", "a_unix_name_with_a_control_byte_is_malformed")],
+        60,
+    ),
+    (
+        "A1 attestation: a unix socket name is bounded by sun_path",
+        "src/attest.rs",
+        "        if name.len() > SUN_PATH_MAX {",
+        "        if false {",
+        [("attestation", "a_unix_name_that_is_too_long_is_malformed")],
+        60,
+    ),
+    (
+        "A1 attestation: a socket inode appears once per table",
+        "src/attest.rs",
+        "        if first_duplicate(table).is_some() {",
+        "        if false {",
+        [("attestation", "a_repeated_socket_inode_is_malformed")],
+        60,
+    ),
+    (
+        "A1 attestation: the sock_diag dump finishes with NLMSG_DONE",
+        "src/attest.rs",
+        "    if !ended {",
+        "    if false {",
+        [("attestation", "a_sock_diag_dump_that_does_not_finish_is_malformed")],
+        60,
+    ),
+    (
+        "A1 attestation: a sock_diag message is an AF_UNIX family dump",
+        "src/attest.rs",
+        "    if message.len() < 16 || message[0] != AF_UNIX {",
+        "    if message.len() < 16 {",
+        [("attestation", "a_sock_diag_message_that_is_not_a_unix_family_dump_is_malformed")],
+        60,
+    ),
+    (
+        "backup: A1 attestation: a sock_diag message fits in the capture",
+        "src/attest.rs",
+        """        let Some(message) = message else {
+            faults.push(Fault::Malformed("a sock_diag message"));
+            break;
+        };""",
+        """        let Some(message) = message else {
+            break;
+        };""",
+        [("attestation", "a_sock_diag_message_that_runs_past_the_capture_is_malformed")],
+        60,
+    ),
+    (
+        "backup: A1 attestation: a sock_diag attribute fits in its message",
+        "src/attest.rs",
+        """        if len < 4 || at + len > message.len() {
+            return Err(bad());
+        }""",
+        """        if len < 4 || at + len > message.len() {
+            return Ok(None);
+        }""",
+        [("attestation", "a_sock_diag_attribute_that_runs_past_its_message_is_malformed")],
+        60,
+    ),
+    (
+        "A1 attestation: a socket is not its own peer",
+        "src/attest.rs",
+        "                    if a == b {",
+        "                    if false {",
+        [("attestation", "a_peer_connected_to_itself_is_malformed")],
+        60,
+    ),
+    (
+        "A1 attestation: a peer list with no pairs is missing, not empty",
+        "src/attest.rs",
+        """    if pairs.is_empty() {
+        faults.push(Fault::Missing(label("peers")));
+    }""",
+        "    if pairs.is_empty() {}",
+        [("attestation", "a_peer_list_with_no_entries_is_refused")],
+        60,
+    ),
+    (
+        "A1 attestation: the trailer names the probe it closes",
+        "src/attest.rs",
+        "    if n != TRAILER_KEYS.len() || values[0] != probe {",
+        "    if n != TRAILER_KEYS.len() {",
+        [("attestation", "a_section_whose_trailer_names_another_probe_is_malformed")],
+        60,
+    ),
+    (
+        "A1 attestation: the process identity in the expectation is not empty",
+        "src/attest.rs",
+        "    if e.pid == 0 || e.start_ticks == 0 {",
+        "    if false {",
+        [("attestation", "an_expectation_that_would_disable_a_binding_is_refused")],
+        60,
+    ),
+    (
+        "A1 attestation: the VM-configured marker is set",
+        "src/attest.rs",
+        "    if e.configured_at == 0 {",
+        "    if false {",
+        [("attestation", "an_expectation_that_would_disable_a_binding_is_refused")],
+        60,
+    ),
+    (
+        "A1 attestation: the node's socket identity in the expectation is not empty",
+        "src/attest.rs",
+        "    if e.node_socket_inode == 0 {",
+        "    if false {",
+        [("attestation", "an_expectation_that_would_disable_a_binding_is_refused")],
+        60,
+    ),
+    (
+        "A1 attestation: the machine has at least one vCPU",
+        "src/attest.rs",
+        "    if e.vcpus == 0 {",
+        "    if false {",
+        [("attestation", "an_expectation_that_would_disable_a_binding_is_refused")],
+        60,
+    ),
+    (
+        "A1 launch: the vsock socket is named for its isolate",
+        "src/launch.rs",
+        "    if named != &expected {",
+        "    if false {",
+        [("launch", "a_shared_vsock_socket_name_is_refused")],
+        60,
+    ),
+    (
+        "A1 launch: a spec's id is a path component",
+        "src/launch.rs",
+        "    if !crate::jailer::valid_id(&spec.id) {",
+        "    if false {",
+        [("launch", "an_id_that_is_not_a_path_component_is_refused")],
+        60,
+    ),
+    (
+        "A1 jailer: the plan's ids are this invocation's",
+        "src/jailer.rs",
+        "    if spec.chroot.owner() != wanted {",
+        "    if false {",
+        [("jailer", "a_plan_for_another_isolate_is_refused")],
         60,
     ),
     # ---- admission ----

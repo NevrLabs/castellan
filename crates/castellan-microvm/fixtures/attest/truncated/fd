@@ -8,7 +8,8 @@
 11 100600 1:3 /config.json
 12 10600 0 pipe:[1234]
 13 600 0 anon_inode:kvm-vm
-14 600 0 anon_inode:kvm-vcpu
-15 600 0 anon_inode:[eventfd]
-16 600 0 anon_inode:[eventpoll]
-# end probe=fd lines=13 bytes=346
+14 600 0 anon_inode:kvm-vcpu:0
+15 600 0 anon_inode:kvm-vcpu:1
+16 600 0 anon_inode:[eventfd]
+17 600 0 anon_inode:[eventpoll]
+# end probe=fd lines=14 bytes=379

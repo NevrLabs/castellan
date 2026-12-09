@@ -1,6 +1,6 @@
 mode=gate
 + date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version 2>/dev/null; zig version 2>/dev/null; true
-Wed Dec  9 19:13:11 UTC 2026
+Wed Dec  9 22:54:39 UTC 2026
 26.6.2
 arm64
 rustc 1.100.0 (0ef1bc386 2026-11-09)
@@ -18,17 +18,17 @@ rc=0
 7cffba2260011ef87bbb42ea4c3b5ad5467b195f4abf2885f41177a4cc524d56  Cargo.toml
 c5f98038ef7d437f78a52e7caf0054ff60c8a82bcde773a46b6e75e6ab9cb1fd  Cargo.lock
 84acd3e8e0fcf8e03d2aba48b9ec9203221ef55447a1d36335361ce0a6a2f530  src/admit.rs
-6528876a979458cc8f1d6349c8b4c2effa4f42a53d3396418148566a79972173  src/attest.rs
-caf6ea5fdda204ace9bae93474b4d502ff60eeccf4babf7e73eb30fa8b6c0c3e  src/jailer.rs
-acfff05cf09aab131156b870750e0a5bec96c23ab616b1b16d2f0d468ed91952  src/launch.rs
+c67bd122801e98c3362e8b52ff21212c85a86b783545fe14da9cfb3fd4ae134e  src/attest.rs
+f5e782a84314d0a41189540a9bb088dfaec5dd1a3b0cd572916cb8913572328a  src/jailer.rs
+afc5a50ef378749ba57825bbaf58ef1dda1d12196e382105fca80e815b7ef673  src/launch.rs
 6def75cdc04a5848fb20487b3d71ccab5647c752d2eb52d43f006817ce92aec0  src/lib.rs
 948aab9725b32d17f483732bad92d0732d368f2766e4426da4fcd8f74ce2f26f  tests/admission.rs
-8fa1882a25dc19056a3f23a877b42ce8333113fffac855bbcdd052653e36e5ba  tests/attestation.rs
-cacce5e4aa8095707fe840115a5df4c09577a0ed7a5a73d29ab677ae044f7507  tests/jailer.rs
-81a4bb54d5ae50623a592d2bbfadf32461a0a0da1b82686d2d79dfbdcc45197a  tests/launch.rs
+6975e799c75de565aa6de6acc293cab342279395eb7475839de8095be8b4f001  tests/attestation.rs
+fce92691f10e50a0119acfc3ea6dede71cafc7c59e98760ea3be5586ca4e8b1c  tests/jailer.rs
+87776af146ff348f1e0e6b3c53c577913cf20471d46ea16dc89906567aee974a  tests/launch.rs
 d093cf4f6141872b77cc871c613e8745bf866e71cf9a6751b58de2a274828c8b  gate.sh
-6c0d1b008822a6b9ed2b3891908406a2aa2bd4b3faa37a26591cb46b11185995  red-guards.py
-c30fb4c14521543b20212e3a33ee9d75c3e5a69327e11848ab0a976bd8c8aca8  fixtures/config.json
+86ecb7601deffdb27af8156b6dcafe55a45802d4bb1cc58ea05ef7c28c24f350  red-guards.py
+6d6ad7a47d3d5c70fa023e952447c3bf281c36761a1ff3cbfb925dd2c434f6d0  fixtures/config.json
 d91b33feb7fc4c4007c0cc8b98c3286421afd8850e22834639c6b681113c87b4  fixtures/jailer.invocation.json
 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  fixtures/attest/absent/cgroup
 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  fixtures/attest/absent/fd
@@ -37,30 +37,34 @@ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  fixtures/attes
 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  fixtures/attest/absent/peers
 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  fixtures/attest/absent/status
 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  fixtures/attest/absent/unix
-06f8324fb4dddf9627028d94cc8bc416503c7b15555fca349f0c78823c2f0cac  fixtures/attest/anon-unknown/fd
+b8c15b8b51c11cced3a4187872433018f3b7a82af6a8ad9e8202c299d15bc82b  fixtures/attest/anon-unknown/fd
 b4d2183c6de7eef79f22df7b03daa244c327b8ba0d3541abd51b465da7999293  fixtures/attest/bridge/links
 52dc7fa6a7bfc0b2c265094c2d350b218a4500c48d9f0cb22449fd71a5b3af64  fixtures/attest/cap-eff/status
 9ac904e947170cd08e780b592a7ee49fa4a1abd4dce8c855ee212a96f2e2030e  fixtures/attest/cgroup-garbage/cgroup
 d0eb26247ec7d0246271123b42ceffd2b828b74af8a90c276a2f11cee11054db  fixtures/attest/cgroup-root/cgroup
 65373567ec7c02d14fc41681fdb8c046abf63f2fb00cb47d4961b485ff5b80ed  fixtures/attest/cgroup-session/cgroup
 c78da60db086575fa633f9d82f50068e2df9c25b586ca6e72f59b17d4f6fb510  fixtures/attest/cgroup-v1/cgroup
-c4cdc6d273f4127815054b34bdcf0eed29a89048f6754f0d06c2fb67cac9da51  fixtures/attest/deleted-device/fd
+d69f6f2cb8316e1e4c20f35cd6e63897a3b5ca9ce9c49a2f0d5b3f054fcdfadd  fixtures/attest/deleted-device/fd
 cd2eae211925e43e33efa405bf97ee5a09def998bff1b1f36c709043dcbf9fb2  fixtures/attest/dup-uid/status
 3f989fb48ef3d50493f6332122d483291d49f1ca97659916ee7ac69f3f964cc2  fixtures/attest/euid-zero/status
-124bef83a35cc4980df5226a881f79d68e7800ad682e5c7ecb021ed1025fe45e  fixtures/attest/extra-uds/fd
-ea3ccf5bee7244163c12561feca0e5e773c045eb1a3501e46dd58cf096da62d6  fixtures/attest/extra-uds/unix
+38aa695bd086a7f99b9be139bc65ab7eeb195714f0fb2fdaefcf774a0c1746bf  fixtures/attest/extra-uds/fd
+50a57b09051af41dd6b8e08096fb8077df3652a7733c205d6a83d13218e482e7  fixtures/attest/extra-uds/unix
 f75a73ffa7441481b794dbcd7c9d5488d5d6cd59004b11a7880272ccec60fa63  fixtures/attest/fd-bad-mode/fd
-1ffb6f1e390e607e45bb2354bcc51d7fe99297549058c7d36c9ddaa010b0370e  fixtures/attest/fd-deleted-tun/fd
-904d1e38e23d1e0d8931c360184044f628faee6a369f4d909ef48333b0c80d75  fixtures/attest/fd-tun/fd
-6a516b32f8065f71e09a205cb1dc1bf55229de9bb0b0e7276e5df8e3cfffdc1a  fixtures/attest/future/fd
+ac05ebb31d58d21e9bac0557fa9f449b0e0e7dbd036930074264f4f306cd7eaf  fixtures/attest/fd-deleted-tun/fd
+3a77ac1e9992eb5d743b1dedf34b5b5bb4aa78bc6071102ada465c219c94dc37  fixtures/attest/fd-tun/fd
+4f898bb43d26647926962168743d00da50bdd65ed1cf46bcc21d190c85044e9f  fixtures/attest/foreign-peer/peers
+165dfef35cc12a40e7c1100c9d19fba4f8f1b71dc6a99c4306d90084244721e5  fixtures/attest/foreign-peer/unix
+5ccf65cdba7c84da324ed8e7c0584d59017fa3634276b6ad80ceb07c866dba35  fixtures/attest/future/fd
 a995c624a77c8725d8774b4eee7673226e464d22d64f766415fe8950291ba401  fixtures/attest/geneve/links
 a188e79543e93dcb006fdf605bccfa7e68d226f410f1dcc6756b10bda2cef3eb  fixtures/attest/gid-zero/status
 5ed3fa94270eb2519e3c0b3bca067885aabe74ecd988306a598b7cb565c4c2d9  fixtures/attest/groups/status
-081df04db3e797f730154c56a8ee22f494a9eb06300d3568746339d4057af946  fixtures/attest/header-netns/fd
-ff6043052330ba594ae14eb79406a5304486383e7e947c09cd12e0bf6bcdb8d6  fixtures/attest/host-unheld/unix
-439794a099af4cbeec0c520b8f7ab01fdc6ac6b916542ade6716ff51fef57409  fixtures/attest/inet-socket/fd
+af14289cb3a0bd7eb778e06886db768c9394e407e4a32a88f3dcbf69874d4619  fixtures/attest/header-netns/fd
+38aa695bd086a7f99b9be139bc65ab7eeb195714f0fb2fdaefcf774a0c1746bf  fixtures/attest/held-connecting/fd
+79243f3631c12b47dfe62887ddc32b42422ed65fae4acef5de0f49af499a7b93  fixtures/attest/held-connecting/unix
+9a78f6ddba29da6420e53df04b87d014045efd887715a24a1a20c5e19604c398  fixtures/attest/host-unheld/unix
+a750fe5de82e81f806af220384d0ca840dcc1d57d76a218afdaa83bbb6b0a7b9  fixtures/attest/inet-socket/fd
 4fbcd0e2860cd9abd309ce64203ab29dacf7d55cf1319d8f119554ba09013373  fixtures/attest/ipvlan/links
-f944023d43067de765766766b8963aa3df452a245dbeeb60b5e60102ef828d8a  fixtures/attest/isolate-unheld/unix
+f0041f104107aed6605aa2c2a146e9e9db4d27cb96470f27f7848ea9b35946c1  fixtures/attest/isolate-unheld/unix
 379d392538517f4e102aa96b27f93478fedf15f1f7acb0b2178eb8f1df462f92  fixtures/attest/links-empty/links
 db38ca5671cf174d84a10b1bd94c03c6b9cfa66d75be221864cb89ce687e52cb  fixtures/attest/links-no-ifname/links
 93006f4b4837e4f4f01de7f8bb585ae64cb27881fe909440dd61b420bbb00e66  fixtures/attest/links-not-array/links
@@ -72,65 +76,81 @@ db38ca5671cf174d84a10b1bd94c03c6b9cfa66d75be221864cb89ce687e52cb  fixtures/attes
 a224fe5fd3c533f8371b619c5ee6c8351674685fec43afdcf72305c2f032cb27  fixtures/attest/netns-garbage/netns
 ef4ce2fe156bc0509f2fb760f03be9a43efc5618e129d3d8c48fd5bdc41e2793  fixtures/attest/netns-host-other/netns
 9f3b985fe7dafe780c2d68314c25336e967e500a421cd793b1ba1b9adc3d1806  fixtures/attest/netns-is-host/cgroup
-f6215d821f391fea5b1b5e77e1d2d73d9662d4141b442b7113350dfe29afbda7  fixtures/attest/netns-is-host/fd
+97ad8a3981f60594aad5d95326177df275919dfab87d7d9670986c2fa459f32a  fixtures/attest/netns-is-host/fd
 262949a9e0b493d07a6e0e5084e685ea223394d0333055a173bbeef9ccf72727  fixtures/attest/netns-is-host/links
 78a01679f29c6a369237bed8f44e1a67ebb77541180549876faf406393053e8e  fixtures/attest/netns-is-host/netns
-d987b4f6e7452b4937466de49e97a161ea4928ccd1d85c419990f27cc5820daf  fixtures/attest/netns-is-host/peers
+467b31a5ab621ca95722e6bc8c303f44620382f5428aa6e50bc032c369ff31dd  fixtures/attest/netns-is-host/peers
 32d975a926bf0a24d815fc854fd6165511584237a46fa5eead2f70f9b7eeeb23  fixtures/attest/netns-is-host/status
-1e690fa550dbb38053a72fd61529e39f10cf719104e19ece89bf2a394de31eeb  fixtures/attest/netns-is-host/unix
+8a02dd6bdc3523adced84c1e2bb7be3b655ae22a03e44c14abe3750382eb56ed  fixtures/attest/netns-is-host/unix
 ef6a62f07eafcf2f35efff7e8ff269050636e1ca5a5220741eebebca3df0c85b  fixtures/attest/netns-other/netns
 4de89d11126553ba39a38ba668755684d850d741dac59e58ace02aca8d054a64  fixtures/attest/netns-shared/netns
-e8673bc74edee0142086dc18637609472895b5ec5157bc9e3071501507235a8e  fixtures/attest/no-header/fd
+3dfc4a4b2ca3722c61e45e92f1ca56f57ec7ca617890a58c31918dc444944fa1  fixtures/attest/no-connection/fd
+e28913855c9439b78b486d75e4f44879b914515ab103bc7980923e22a48abddd  fixtures/attest/no-connection/unix
+4c81817b384230857605bcc86f30bf42e811b3aff171eda0cac30dc4335d6f97  fixtures/attest/no-header/fd
 7380fa9cf7f880bf50ff2f79b16728ae2ff317b4a65710a805ad94c8181e422b  fixtures/attest/no-kind/links
-19f70bc614116eb0fb9930e66dac25fbe313426a410eb4bd7f4580c00203f575  fixtures/attest/no-kvm/fd
+231b58fd20f90ab32aa1680be57758c23ba33a56ea27a56005779dc56ec1396b  fixtures/attest/no-kvm/fd
 8936dea71f360ed2bc0be079dcbdc0ef1345075c6e15358a1821cb71973b9e30  fixtures/attest/no-new-privs/status
-ec35dbef9068c2c3145051d23695544986d3e353cf6b8857f7754079d805d482  fixtures/attest/no-peer/peers
+c9f52c53525dba633e086f37bd1e8bf4edaabb01e88e7d3be2c52cc9e7ea7a6d  fixtures/attest/no-peer/peers
 3fc2dc75a90ca5990ce09a0ca55e1c05925e3a92d8d13fca6f0638056d709807  fixtures/attest/no-seccomp-field/status
-1d8743a48feb556ae007bb5569d15ca4cb632de657d8a5dec9ced56559ab9e3c  fixtures/attest/no-trailer/fd
-74ef2ce4a3e90297946d6103399b5de0b42c427f97f2363742a25ca40ff8f18a  fixtures/attest/no-vsock-fd/fd
-fbfe2249b24fc0a228f73e33624578873133d4e98bb023d33f601f59b4d30cfc  fixtures/attest/no-vsock-fd/unix
+94d37fdf45e67118a748556623fb89505c0f4afdc0ecd79294a6bca7142c0662  fixtures/attest/no-trailer/fd
+c685e563987e690470e38c17f1ec2700ac8114a6389924f54020b64b54351bf2  fixtures/attest/no-vsock-fd/fd
+6694df37c9c71bb684ad06b95a09d63d5b36d5d96630a7b34087259707a0e81c  fixtures/attest/no-vsock-fd/unix
 c51035ca9878733996509e41147965c63fc0c5506e688376e65815d3438b730d  fixtures/attest/ok/cgroup
-04a5d83aa2982b3e0a97b91cfa3f2508631a7005ed23f71f61112e7d7d8e7aa7  fixtures/attest/ok/fd
+5bc8ffde00a30923e1e6a7ec8af0babcd737412f3afeffb9e70b03ab3578059d  fixtures/attest/ok/fd
 3174633c7b66f131374ad1395b9bcd3184becc7a14e8c26707b01dd6f86918fa  fixtures/attest/ok/links
 a16bb2fedbfa75067f2142b64a6d0eef8bf4787637937ed969e9b995f0bf1304  fixtures/attest/ok/netns
-10f00d66da748cbb196ab5a43ab4abb08f7bf600aa48f13eff6d63e0c899eca9  fixtures/attest/ok/peers
+55fcc6bcf5329859421d790e327b91b2ddf35e4d28d67ef3f767405078970f91  fixtures/attest/ok/peers
 e5fa448ae0305c39a8b26488c4e5485482d7b5aa3d44ab499acd1382fffa11e1  fixtures/attest/ok/status
-4349ce31fa671eb4f0d14e370c917cfd648308c34d407dc17facd040b960a103  fixtures/attest/ok/unix
+91df745672dcec91b182ad93338b40e06f0689be3357cdd73630e8c6fc7d3cd7  fixtures/attest/ok/unix
 01a874bb379818443ea27675a702eebe540afd2d20404598c4f8d3a904124e5b  fixtures/attest/one-thread/status
-9a37afd9f435f5df9c3b39e71f76a312b70e0a47911b32338af56cd2b0564e46  fixtures/attest/other-isolate/fd
-5b7b7158517416fbec28a6e1a873d292d1c8e17e9c0d92ce809d242345d08799  fixtures/attest/peer-both-held/peers
-e421960e625c88fbbb5517f3084a3dbb0046bd7a73a71fc58af37153868b5c3f  fixtures/attest/peer-dangling/peers
-83998d07f6909880bcead6e3c347ff36c20275ef94c0c6d25b30feb9f590bd4f  fixtures/attest/peer-listener/peers
-17ccabfe087e7a73be1d72bb49d23bbb771ee8b68a2cb3e38b0715a260699c3e  fixtures/attest/pre-config/fd
-c8cdcac3c5fb2050b714634d0a0b31aad784994fbbfc9af52e5aa2c1daabb199  fixtures/attest/recycled-pid/fd
+f9d1432777418fea3c1f3eadad7f0f61ff48dd343e39e8fefb2ce21d67f2d5f1  fixtures/attest/other-isolate/fd
+6cf18e70d929e4f438c546f777c5b92639511c57225d0d64d54a46ddf67c231f  fixtures/attest/peer-both-held/peers
+be99fe550f317a9bfb17fef834d8e97a5e417f6540ab9c45e3258d1b1b92d1d9  fixtures/attest/peer-dangling/peers
+ef1098da52182f9dda8622b86575bb6769f5a6acc9dd8c4f1bc325c87a5da5a8  fixtures/attest/peer-dangling/unix
+3c099649523c5797b813e9f5dd56933e3c24b648b7483acfb3ce61a266c66d77  fixtures/attest/peer-listener/peers
+b7b4750fda8010473f59969c30d2a1404bf0dda414f8be3b98d10f3f0661a86c  fixtures/attest/peer-self/peers
+d11ac0c7b496cb30f1bdbc2a83c9b60405c858da106e4a7cd8cb4b613a5b8392  fixtures/attest/peers-family/peers
+6ee0be9a0bda91861e4595737fbb648d58c6df1639685aebbe0d143ff66d2add  fixtures/attest/peers-past/peers
+b90550e22cb88878aac615169f39c409f791ff9db4b1846f0fdc9644ae8d766c  fixtures/attest/peers-short/peers
+595d63bd0da7315d43e3ad8fee88b45102c1758416612c15f8f4ff4e4d7db0d5  fixtures/attest/pre-config/fd
+7b0e9dd55054a4bca6e498cf7e82fd792262a0ef54c8635f7315e0618ca09bee  fixtures/attest/recycled-pid/fd
 527e4cd8c58d137d832fa4b59126be3f346985d7ffbde452f7cb813be6a0a3d8  fixtures/attest/repeated-thread/status
 d34047b89aab7b2a9a6f9c0a9ff5e2be593a33ed7f8c13fdac454ab16373e8b2  fixtures/attest/root-uid/status
 30b9566210e57ec4a9933b98ec069ed80c3a6f68ffbd972a042eb79ffd73749e  fixtures/attest/seccomp-off/status
-0c737280b2b1befee885eed0dfd2fd8cd1d9910c95c5283e0977d5da05832dd1  fixtures/attest/second-listener/unix
-ea7e59f01dc0447365c22d3ac4960e2b92cf561b96ceb3be85a71a16f7047a4e  fixtures/attest/second-peer/fd
-33524e586613791405eb1b8fad09d8a4ba3f11850b00dde3b690fc01bef4e629  fixtures/attest/second-peer/peers
-e5c3c491de1b41772fadbc873e1ed88d4348ef136b5bb73e0a07a5b87c844748  fixtures/attest/second-peer/unix
+5bbfa55e3a84db6cb446e7d2dd055adb04edc616e07f5db754b4894d38322784  fixtures/attest/second-listener/unix
+336be33d94c39c1e501847fe5ed6ef9149c49ff61c0496d36db989ed51cf55ac  fixtures/attest/second-peer/fd
+f902fa5d5fa7dfe598479e408a4ce14cc2ec5bf712139bff512d71d5d427c085  fixtures/attest/second-peer/peers
+1507fc9eac03eed3be5f89bfb6a171448ddc57c281e794ec16e376dd73a26c97  fixtures/attest/second-peer/unix
 cba168c41a16b050a59d63369fe8f3e83131c510f2537ea3712f36ef332db0dc  fixtures/attest/slave-only/links
 19f326dcd362a5e40fd06d3b57c4c773a2a8a9a82c2c0ae7a079fab4c163f963  fixtures/attest/slave/links
-3488f8d463520e518a53009fc2d8ea040f0ad712b347fec0df6cccceb400a5f2  fixtures/attest/stale/fd
+f40306262fb5d084a16bd8ce2a275bd8895ac3d87748ac3ca354d10e8608f429  fixtures/attest/stale/fd
 842348024bee1110e26c46283645da5da38ab7403f3a62dd59b4952576a7c1a8  fixtures/attest/status-before-thread/status
-6b6a8f16dea311217280f4cb4f6e0b214972a663986721963b363eb8771aa1a3  fixtures/attest/swapped-probe/fd
-d2135dc5f73eab4d030a342e229957cded1cff202f27a01113cd7f7ebb731d85  fixtures/attest/tap-char/fd
+8f36f813fd5e57dc83493655c872dd20e742b1ea180f95210d88cf59fc2a9d3a  fixtures/attest/swapped-probe/fd
+0caa38be13fcdc67ab43e0100bbeea2fca03f5dc791a02f1c69608af0c90fdf4  fixtures/attest/tap-char/fd
 35ab0b1a355103783219f23399923cd3e0e82aa0d29646804c98c56b4502638b  fixtures/attest/tap-spoof/links
 457cc93061d9159051c3b116d92d890441018b78ac07a9ed6f9e4f483f493068  fixtures/attest/tap/links
 cabca6bf8969173402e2dac28a773e7d399fc286e5499433bdf41b09b4045cd4  fixtures/attest/threads-mismatch/status
-36d93a242e8bc9f2f9fe697d489a496735b0caf2d30913b6a77e8986711defa1  fixtures/attest/truncated/fd
+bb9beef6cc7b157ec15223fb2734b0c222c78d7376efe10b6cdc3e23f4abf9da  fixtures/attest/trailer-probe/fd
+86b10d397df7952332015c61daf39d671dc9df70476c97311a052a91f56b9547  fixtures/attest/truncated/fd
 702e5a128e5d2ddfd3eec9ea56b36f47c9abf48285b27a0d3d23b2e0df9133b6  fixtures/attest/tun-kind/links
-f7477b8a911f17b47d53bc575f0a427a4a5eb344179dc64741c47ef2269f36cf  fixtures/attest/two-peers/peers
+f1bcedb94224d5acf0de6b076dba9cf6305e01f478e45ce90ea2db28ef51c6fd  fixtures/attest/two-isolates/peers
+187ce156e1fa8bb007a7abd0ef0abfb1020f2b098e4d64a2a3cc8b89cde148c2  fixtures/attest/two-isolates/unix
+d5fa21d1f76bfb3a13e61065a1827725e7bc3cb7c3da106a66b4c7a4f3dee169  fixtures/attest/two-peers/peers
+a172ebccd968f4fd21226cff12a47ef0da7a411ad04ea8c54c046a7c9a366325  fixtures/attest/unix-control/unix
+bdcdb4a91859b27e7e317b1c26bd316351205daf7feaa798aa833b4a6a7a6787  fixtures/attest/unix-dup/unix
+fd871ef48ee0bc3614f0d03766f5a016f3707089735e374b5f10c9a982578d02  fixtures/attest/unix-long/unix
 8062fbf4e730ad033cbfc6011e715d44645c5c1cdb1db6571f97c488ffb9c526  fixtures/attest/unknown-kind/links
-ce9307b0fe1a8f56270ad71161e07c5c09982843bc440537abd29de127887ed3  fixtures/attest/unknown-type/fd
+24934f3774ce2e9a854e7f2822ca19edb5a121a1023a6b59a3363cc7d693ed89  fixtures/attest/unknown-type/fd
+27037b3f57b45c6eac588af22ea6231d05334602c31ca910177ca4cd2a5b5cbb  fixtures/attest/vcpu-dup/fd
+979487b3a660cdb7a13f269e01a6b10fa8f5407dc013022952588ecdc84861ef  fixtures/attest/vcpu-no-id/fd
+712a02f3a9c0c746688dffd1e2b9cfa900833770c8031d291c53e92fafa43d09  fixtures/attest/vcpu-out-of-range/fd
 3e7be0cd5a4be4539da78efae5fdb85b0d1955dfbf8314b4abc2916c52832d96  fixtures/attest/veth/links
-74b94906f30e6a52aef9a78699eb343b7a376fbd7d4bb326dbaf5c222a3558fc  fixtures/attest/vhost-net/fd
-98967dfb6948f5b1fce6182dece2fdccff85a85c57e5f14c46cf3bb753e67d55  fixtures/attest/vhost-vsock/fd
+c6bbd1e7593aab1cd9dee571649dd39c2ac2dacf06d8deddef5a3d60d1898c6b  fixtures/attest/vhost-net/fd
+003e2e910c957afb5e3a84b92cee044753eca23ed919f8cd47346840dbf34346  fixtures/attest/vhost-vsock/fd
 425bb1bc20ef7b9d3e8f844bda935f16fe2e64fb00fb92fc2b7b1918201d62f5  fixtures/attest/vxlan/links
 13cde78721652ec3a819b9c748bbd5538eb533154578aaf953310db5a10724c1  fixtures/attest/wireguard/links
 970c6de624c772219c6ce5742069dfeb78243498f172abcc19046b2d0eb01678  fixtures/attest/wrong-name/status
-3bef046cd4b9d1fb475cc66d27d4c6baab1ed51fd1dd23bfbd8da39f4522e4c6  fixtures/attest/wrong-pid/fd
+31d3b9db6bb33cd590b05b92a4f42687ca5013880d60208030ae91e13c6fd3d9  fixtures/attest/wrong-pid/fd
 365b14f98fd90dc0e13ffd46cd3cea990c9532fb3cf823029ec5bbdfd7b447d6  ../castellan-guest/Cargo.toml
 4662998b0db516af358310d791bba27bf4f8ee488d3142299dec4d53e9fa9b32  ../castellan-guest/src/client.rs
 62fa868d648a8b6d1e87092c651bb527df0198d738382564c0b0653e61d50208  ../castellan-guest/src/exec.rs
@@ -156,7 +176,7 @@ rc=0
 + cargo test --locked --no-fail-fast -- --nocapture
    Compiling castellan-guest v0.1.0 (/Users/rpw/castellan-work/castellan-guest)
    Compiling castellan-microvm v0.1.0 (/Users/rpw/castellan-work/microvm)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.59s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.58s
      Running unittests src/lib.rs (target/debug/build/castellan-microvm/0948aae9b0829fe1/out/castellan_microvm-0948aae9b0829fe1)
 
 running 0 tests
@@ -167,71 +187,87 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
 running 4 tests
 test a_cap_of_zero_is_refused ... ok
-test a_second_call_on_the_same_isolate_is_refused ... ok
 test the_global_cap_is_hard ... ok
+test a_second_call_on_the_same_isolate_is_refused ... ok
 test a_burst_of_callers_is_bounded_to_the_cap ... ok
 
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
      Running tests/attestation.rs (target/debug/build/castellan-microvm/dc196273ed29f3f4/out/attestation-dc196273ed29f3f4)
 
-running 63 tests
+running 79 tests
+test a_bridge_port_is_refused ... ok
+test a_bridge_port_without_a_kind_is_refused ... ok
+test a_held_socket_that_is_not_the_listener_is_refused ... ok
+test a_body_without_a_header_is_refused ... ok
+test a_foreign_cgroup_is_refused ... ok
+test a_duplicate_status_key_is_malformed ... ok
 test a_connection_with_two_peers_is_refused ... ok
 test a_deleted_device_node_is_refused ... ok
-test a_foreign_cgroup_is_refused ... ok
-test a_bridge_port_is_refused ... ok
-test a_duplicate_status_key_is_malformed ... ok
-test a_body_without_a_header_is_refused ... ok
 test a_deleted_tun_node_is_refused ... ok
-test a_bridge_port_without_a_kind_is_refused ... ok
-test a_host_namespace_that_is_not_the_hosts_is_refused ... ok
 test a_clean_isolate_is_fenced ... ok
 test a_cgroup_line_that_does_not_parse_is_malformed ... ok
-test a_host_socket_on_the_vsock_path_that_the_process_does_not_hold_is_refused ... ok
+test a_host_socket_on_the_vsock_name_that_the_process_does_not_hold_is_refused ... ok
+test a_host_namespace_that_is_not_the_hosts_is_refused ... ok
 test a_link_named_lo_that_is_not_the_loopback_is_refused ... ok
 test a_loopback_that_is_not_ifindex_one_is_refused ... ok
 test a_main_thread_that_is_not_firecracker_is_refused ... ok
 test a_netns_line_that_does_not_parse_is_malformed ... ok
 test a_non_unix_socket_is_refused ... ok
+test a_peer_connected_to_itself_is_malformed ... ok
+test a_peer_list_in_text_is_not_a_sock_diag_dump ... ok
 test a_peer_list_with_no_entries_is_refused ... ok
 test a_peer_on_the_listener_is_refused ... ok
+test a_peer_that_is_not_the_node_is_refused ... ok
 test a_peer_that_names_an_unknown_socket_is_refused ... ok
-test a_peer_that_pairs_two_held_descriptors_is_refused ... ok
-test a_probe_captured_for_another_probe_is_refused ... ok
-test a_process_without_dev_kvm_is_refused ... ok
 test a_link_list_that_does_not_parse_is_malformed ... ok
-test a_repeated_thread_block_is_malformed ... ok
+test a_peer_that_pairs_two_held_descriptors_is_refused ... ok
+test a_process_without_a_connection_to_the_listener_is_refused ... ok
+test a_process_without_dev_kvm_is_refused ... ok
 test a_process_without_the_vsock_listener_is_refused ... ok
+test a_probe_captured_for_another_probe_is_refused ... ok
+test a_repeated_socket_inode_is_malformed ... ok
+test a_repeated_thread_block_is_malformed ... ok
+test a_repeated_vcpu_descriptor_is_refused ... ok
 test a_retained_capability_is_refused ... ok
+test a_root_gid_is_refused ... ok
 test a_root_uid_is_refused ... ok
+test a_second_isolate_on_the_node_is_not_this_isolates_channel ... ok
 test a_second_listener_is_refused ... ok
 test a_second_process_connected_to_the_listener_is_refused ... ok
+test a_section_whose_trailer_names_another_probe_is_malformed ... ok
 test a_shared_network_namespace_is_refused ... ok
+test a_sock_diag_attribute_that_runs_past_its_message_is_malformed ... ok
+test a_sock_diag_dump_that_does_not_finish_is_malformed ... ok
+test a_sock_diag_message_that_is_not_a_unix_family_dump_is_malformed ... ok
 test a_section_that_is_truncated_at_a_line_boundary_is_malformed ... ok
+test a_sock_diag_message_that_runs_past_the_capture_is_malformed ... ok
 test a_socket_in_the_isolates_table_that_it_does_not_hold_is_refused ... ok
-test a_root_gid_is_refused ... ok
 test a_socket_outside_the_vsock_path_is_refused ... ok
-test a_status_with_one_thread_is_refused ... ok
 test a_status_line_before_any_thread_is_malformed ... ok
-test a_thread_without_a_seccomp_field_is_refused ... ok
-test a_supplementary_group_is_refused ... ok
+test a_status_with_one_thread_is_refused ... ok
 test a_thread_count_that_does_not_match_the_blocks_is_malformed ... ok
-test a_truncated_peer_list_is_a_fault_not_a_short_list ... ok
 test a_tap_named_fc0_is_refused ... ok
+test a_supplementary_group_is_refused ... ok
+test a_thread_without_a_seccomp_field_is_refused ... ok
+test a_unix_name_that_is_too_long_is_malformed ... ok
+test a_unix_name_with_a_control_byte_is_malformed ... ok
+test a_vcpu_descriptor_without_an_id_is_refused ... ok
+test a_vcpu_descriptor_above_the_machine_is_refused ... ok
 test a_vcpu_thread_without_a_seccomp_filter_is_refused ... ok
 test absent_evidence_is_never_fenced ... ok
-test an_entry_with_no_kind_is_malformed ... ok
 test an_fd_mode_that_does_not_parse_is_malformed ... ok
-test an_expectation_that_would_disable_a_binding_is_refused ... ok
-test an_open_tun_device_is_refused ... ok
+test an_entry_with_no_kind_is_malformed ... ok
 test an_isolate_given_the_hosts_namespace_is_refused ... ok
 test an_effective_uid_of_zero_is_refused ... ok
-test evidence_for_another_isolate_is_refused ... ok
+test an_open_tun_device_is_refused ... ok
 test evidence_captured_before_the_vm_was_configured_is_refused ... ok
-test evidence_for_another_pid_is_refused ... ok
+test evidence_for_another_isolate_is_refused ... ok
 test every_unknown_descriptor_type_is_refused ... ok
-test every_other_character_device_is_refused ... ok
+test an_expectation_that_would_disable_a_binding_is_refused ... ok
+test evidence_for_another_pid_is_refused ... ok
 test evidence_from_a_recycled_pid_is_refused ... ok
+test every_other_character_device_is_refused ... ok
 test evidence_older_than_the_bound_is_refused ... ok
 test evidence_with_a_future_capture_time_is_refused ... ok
 test no_new_privs_is_required ... ok
@@ -240,86 +276,90 @@ test the_root_cgroup_is_refused ... ok
 test the_expected_ids_themselves_are_checked ... ok
 test every_other_link_kind_is_refused ... ok
 
-test result: ok. 63 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 79 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
 
      Running tests/jailer.rs (target/debug/build/castellan-microvm/cb3fa522457029a1/out/jailer-cb3fa522457029a1)
 
-running 51 tests
-test a_duplicate_cgroup_key_is_refused ... ok
-test a_cgroup_value_with_an_equals_sign_is_refused ... ok
-test a_cpu_quota_above_the_vcpu_count_is_refused ... ok
+running 52 tests
+test a_chroot_parent_that_is_not_a_directory_is_refused ... ok
+test a_bind_mounted_file_is_refused ... ok
+test a_chroot_parent_owned_by_a_stranger_is_refused ... ok
 test a_chroot_file_in_another_group_is_refused ... ok
 test a_chroot_file_not_owned_by_the_isolate_uid_is_refused ... ok
-test a_chroot_parent_not_owned_by_the_node_is_refused ... ok
-test a_chroot_parent_that_is_not_a_directory_is_refused ... ok
-test a_chroot_parent_owned_by_a_stranger_is_refused ... ok
+test a_cgroup_value_with_an_equals_sign_is_refused ... ok
+test a_duplicate_cgroup_key_is_refused ... ok
 test a_cpu_period_out_of_range_is_refused ... ok
+test a_chroot_parent_not_owned_by_the_node_is_refused ... ok
+test a_cpu_quota_above_the_vcpu_count_is_refused ... ok
 test a_cgroup_key_that_is_a_path_is_refused ... ok
-test a_bind_mounted_file_is_refused ... ok
-test a_duplicate_chroot_file_is_refused ... ok
 test a_fifo_in_the_chroot_is_refused ... ok
+test a_duplicate_chroot_file_is_refused ... ok
 test a_group_writable_chroot_file_is_refused ... ok
 test a_hard_linked_rootfs_is_refused ... ok
 test a_host_config_path_is_refused ... ok
 test a_memory_limit_above_the_ceiling_is_refused ... ok
 test a_memory_limit_below_the_machine_size_is_refused ... ok
-test a_missing_chroot_file_is_refused ... ok
 test a_missing_network_namespace_is_refused ... ok
+test a_missing_chroot_file_is_refused ... ok
 test a_non_zero_swap_limit_is_refused ... ok
 test a_missing_required_cgroup_is_refused ... ok
+test a_plan_for_another_isolate_is_refused ... ok
 test a_pids_limit_out_of_range_is_refused ... ok
-test a_relative_path_is_refused ... ok
-test a_setuid_chroot_file_is_refused ... ok
 test a_root_uid_or_gid_is_refused ... ok
+test a_setuid_chroot_file_is_refused ... ok
+test a_relative_path_is_refused ... ok
 test a_symlink_in_the_chroot_is_refused ... ok
-test a_system_uid_is_refused ... ok
 test a_writable_chroot_parent_is_refused ... ok
-test an_empty_chroot_plan_is_refused ... ok
+test a_system_uid_is_refused ... ok
 test an_extra_file_in_the_chroot_is_refused ... ok
 test an_id_outside_the_isolate_range_is_refused ... ok
+test an_empty_chroot_plan_is_refused ... ok
 test an_io_limit_is_refused ... ok
 test an_invalid_jail_id_is_refused ... ok
 test an_unbounded_cgroup_is_refused ... ok
-test api_and_seccomp_flags_are_refused ... ok
 test an_unknown_cgroup_key_is_refused ... ok
+test api_and_seccomp_flags_are_refused ... ok
 test config_file_argument_forms_are_refused ... ok
 test guest_args_with_two_no_api_are_refused ... ok
-test every_cgroup_argument_is_two_parts ... ok
 test guest_args_without_no_api_are_refused ... ok
 test seccomp_cannot_be_turned_off ... ok
+test every_cgroup_argument_is_two_parts ... ok
 test the_argv_carries_the_netns_and_no_daemonize ... ok
-test the_cpu_bound_is_the_machines_vcpus ... ok
 test the_cgroup_is_the_one_the_jailer_creates ... ok
-test the_forwarded_config_path_is_the_one_the_jailed_process_sees ... ok
-test the_isolate_root_follows_the_jailers_own_layout ... ok
+test the_cpu_bound_is_the_machines_vcpus ... ok
 test the_hosts_own_uid_is_refused ... ok
-test two_artefacts_with_one_file_name_are_refused ... ok
+test the_isolate_root_follows_the_jailers_own_layout ... ok
 test the_memory_bound_is_the_machines_ram ... ok
+test two_artefacts_with_one_file_name_are_refused ... ok
+test the_forwarded_config_path_is_the_one_the_jailed_process_sees ... ok
 test the_golden_invocation_is_exactly_what_the_jailer_is_exec_d_with ... ok
 
-test result: ok. 51 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 52 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
      Running tests/launch.rs (target/debug/build/castellan-microvm/8de8543cef3044bf/out/launch-8de8543cef3044bf)
 
-running 16 tests
-test a_dot_dot_component_is_never_resolved ... ok
-test a_second_vsock_is_refused ... ok
-test a_sibling_isolates_path_is_refused ... ok
-test a_path_outside_the_chroot_is_refused ... ok
-test a_reserved_guest_cid_is_refused ... ok
-test a_rootfs_digest_that_does_not_match_the_pin_is_refused ... ok
-test a_digest_that_is_not_64_hex_characters_is_refused ... ok
+running 19 tests
 test a_non_utf8_path_is_refused ... ok
+test a_digest_that_is_not_64_hex_characters_is_refused ... ok
+test a_reserved_guest_cid_is_refused ... ok
 test a_kernel_digest_that_was_never_measured_is_refused ... ok
-test a_spec_with_a_network_interface_is_refused ... ok
+test a_rootfs_digest_that_does_not_match_the_pin_is_refused ... ok
+test a_dot_dot_component_is_never_resolved ... ok
+test a_path_outside_the_chroot_is_refused ... ok
+test a_second_vsock_is_refused ... ok
 test a_path_collision_is_refused ... ok
+test a_shared_vsock_socket_name_is_refused ... ok
+test a_sibling_isolates_path_is_refused ... ok
+test a_spec_with_a_network_interface_is_refused ... ok
 test the_any_cid_is_refused ... ok
+test an_id_that_is_not_a_path_component_is_refused ... ok
 test zero_vcpus_and_zero_memory_are_refused ... ok
+test the_vsock_socket_is_named_for_its_isolate ... ok
 test the_config_carries_no_network_interface_key ... ok
-test the_golden_config_is_exactly_what_firecracker_reads ... ok
 test the_launch_config_names_a_file_inside_the_chroot ... ok
+test the_golden_config_is_exactly_what_firecracker_reads ... ok
 
-test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
    Doc-tests castellan_microvm
 
@@ -331,7 +371,7 @@ rc=0
 + cargo zigbuild --locked --release --target x86_64-unknown-linux-musl
    Compiling castellan-guest v0.1.0 (/Users/rpw/castellan-work/castellan-guest)
    Compiling castellan-microvm v0.1.0 (/Users/rpw/castellan-work/microvm)
-    Finished `release` profile [optimized] target(s) in 1.19s
+    Finished `release` profile [optimized] target(s) in 1.27s
 rc=0
 cross=x86_64-unknown-linux-musl ok
 exit=0
