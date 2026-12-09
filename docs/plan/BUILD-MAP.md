@@ -107,6 +107,26 @@ What the numbers say, and do not say:
 - Rule (c) passes narrowly: 0.3 GiB above the floor, with about 4.6 GiB of swap in use (swap free 13.1 GiB of 17.8 GiB), so a 4 GiB VM would eat most of the margin.
 - Script quirk: the `rq_mean_max` column's second number (max run-queue) printed 0 in every window because of an awk comparison bug in [d3_member.sh](preflight/d3_member.sh); only the mean is valid.
 
+### D3 diagnosis (2026-12-09 ~16:15 WIB, read-only, supervisor-approved while PARKED)
+
+Question: is the slow WAL fsync write load, storage latency, or a backup window? Scripts: [diag_member.sh](preflight/diag_member.sh) (60 s etcd deltas per member), [diag_host.sh](preflight/diag_host.sh) (host disk deltas, backup schedules, running tasks, PSI, zpool).
+
+| Reading | fxk3s-01 (tc01 thin-LVM) | fxk3s-02 (tc02 thin-LVM) | fxk3s-03 (akasha ZFS mirror) |
+|---|---|---|---|
+| WAL fsync mean (one 60 s window) | 15.95 ms (n=248) | 7.80 ms (n=257) | **63.02 ms** (n=301) |
+| Backend commit mean (same window) | 6.12 ms | 4.56 ms | **101.82 ms** (n=191) |
+| etcd client requests | 188/min | 495/min | 276/min |
+| Host io PSI (avg10 / avg300, some) | 2.0 / 2.1 | 3.1 / 6.2 | **20.8 / 15.6** |
+| Backup running now | none | none | none (cluster schedules: 01:00, 03:30, 04:30 nightly; weekly Sunday) |
+
+Findings:
+
+1. **Not a backup window.** No backup task is running on any host, and the cluster schedules are nightly/weekly. Nothing was running during the D3 windows either.
+2. **Not etcd write load.** Client request rates are 3 to 8 per second on all members, and db sizes are tiny (17 to 19 MB). The fsyncs are small and rare, yet slow.
+3. **It is the storage path, on all three hosts, worst on akasha.** fxk3s-03 shows both WAL fsync (63 ms) and backend commit (102 ms) slow, with akasha's io PSI spiking to 20% while its NVMe mirror does only ~90 to 190 write ops/s at 4 to 5 MB/s: the sync-write path is slow, not saturated. fxk3s-01 and fxk3s-02 sit at 8 to 22 ms fsync, elevated against their ~3.4 ms lifetime baseline, with LOW host io pressure (2 to 6%), meaning the hosts are not io-saturated; the latency is per-operation, invisible to throughput.
+4. What this does **not** establish: the per-device cause (device health, write-cache state, other guests' writeback patterns, ZFS tunables on akasha, thin-LV allocation stalls on tc01/tc02). The 60 s windows sample means, not tails; a longer or p99-based measurement, or `iostat -x` await/util (sysstat absent), would be the next step if the owner ever wants the cause pinned further. All three hosts are different hardware with the same symptom, so no single bad disk explains it.
+5. Operational read: the D3 stop was correct and stays. tc01/tc02 fsync is marginal-to-over budget even when idle-ish; akasha (which we hold anyway) is clearly pathological right now. Nothing was changed on any host.
+
 ## Out of scope for these lanes
 
 Stellarc app deployment (concept §7.2), the Tart adapter, the gVisor adapter, a second node, Proxmox cluster/SDN/firewall changes, and anything in `docs/spikes/`, `docs/ui/`, `docs/design/` or the untracked `crates/castellan-store` and `crates/castellan-disk` work, which belongs to the thread that owns it.
