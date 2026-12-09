@@ -1,0 +1,205 @@
+mode=red
++ date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version 2>/dev/null; zig version 2>/dev/null; true
+Wed Dec  9 01:32:09 UTC 2026
+26.6.2
+arm64
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+binary: rustc
+commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+commit-date: 2026-11-09
+host: aarch64-apple-darwin
+release: 1.100.0
+LLVM version: 23.1.5
+cargo 1.100.0 (3acc79c0c 2026-11-05)
+cargo-zigbuild 0.24.1
+0.17.1
+rc=0
++ test -f Cargo.lock || cargo generate-lockfile
+rc=0
++ python3 red-guards.py
+building the test binaries
+
+== M1 every read gets a wall-clock deadline from the transport
+RED guards::a_peer_that_stops_sending_hits_the_deadline rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 1.51s
+
+error: test failed, to rerun pass `--test guards`
+
+== M1 an endless chunk stream is bounded by a frame budget
+RED guards::an_endless_chunk_stream_is_bounded_by_frames rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 2.13s
+
+error: test failed, to rerun pass `--test guards`
+
+== M1 empty chunk is refused
+RED guards::an_empty_chunk_flood_is_refused_immediately rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.16s
+
+error: test failed, to rerun pass `--test guards`
+
+== M2 over-cap output is refused before the callback and immediately
+RED guards::over_cap_output_is_refused_at_once_not_drained_to_the_end rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.16s
+
+error: test failed, to rerun pass `--test guards`
+RED guards::the_callback_never_sees_a_byte_past_the_cap rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test guards`
+
+== M2 node output cap is min(request, limits.max_output)
+RED guards::the_node_enforces_its_own_output_cap_over_the_requested_one rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test guards`
+
+== M2 exit total cannot be smaller than the bytes that arrived
+RED guards::an_exit_total_smaller_than_the_bytes_that_arrived_is_refused rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test guards`
+
+== M2 truncation flag must agree with the totals
+RED guards::a_truncation_flag_that_contradicts_the_totals_is_refused rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test guards`
+
+== M2 exit may not carry both a code and a signal
+RED guards::an_exit_with_both_a_code_and_a_signal_is_refused rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test guards`
+
+== M2 Limits.max_file is read and enforced on get
+RED guards::get_refuses_more_than_limits_max_file_even_when_the_caller_asks_for_more rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test guards`
+
+== m1 a protocol fault poisons the client
+RED guards::a_wrong_id_on_a_response_refuses_and_poisons_the_client rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test guards`
+
+== M4 wrong-id refusal on a response frame
+RED guards::get_refuses_a_chunk_for_another_request rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test guards`
+
+== M4 unexpected response kind to exec
+RED guards::an_unexpected_response_kind_is_refused rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test guards`
+
+== M4 get refuses more than its max
+RED guards::get_refuses_more_than_its_max rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test guards`
+
+== M4 get total must equal the bytes that arrived
+RED guards::get_refuses_a_total_that_disagrees_with_the_bytes_that_arrived rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test guards`
+
+== M4 put refuses a frame for another request
+RED guards::a_put_frame_for_another_request_is_refused rc=124 (as required)
+killed after 45s
+
+== M4 put refuses an unexpected frame kind
+RED guards::an_unexpected_frame_during_put_is_refused rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test guards`
+
+== M4 put refuses more bytes than declared
+RED guards::a_put_with_more_bytes_than_declared_is_refused rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `--test guards`
+
+== M4 put drains a refused stream only up to a bound
+RED guards::a_refused_put_that_keeps_streaming_is_cut_off rc=124 (as required)
+killed after 45s
+
+== M4 exec clears the agent environment
+RED guards::exec_clears_the_agent_environment rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `--test guards`
+
+== M4 temp-then-rename protects an existing file
+RED guards::a_refused_put_never_touches_an_existing_file rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test guards`
+
+== M4 quiesce action outside the wire enum is refused
+RED guards::a_quiesce_action_outside_the_wire_enum_is_refused rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test guards`
+
+== m2 a framing fault is reported under id 0
+RED guards::a_framing_fault_is_reported_under_reserved_id_zero rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test guards`
+
+== m3 an error code above u16::MAX is carried whole
+RED guards::an_error_code_above_u16_max_is_carried_whole rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test guards`
+
+== m13 an invalid env key is refused at decode
+RED guards::an_env_key_with_an_equals_sign_is_refused rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test guards`
+
+== m4 the temp file is removed on every exit path
+RED guards::a_refused_put_never_touches_an_existing_file rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test guards`
+RED guards::a_put_that_breaks_mid_stream_leaves_no_temp_file rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test guards`
+
+== m5 the put mode is exact, not umask-reduced
+RED guards::a_put_writes_exactly_the_mode_it_was_given_not_a_umasked_one rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.03s
+
+error: test failed, to rerun pass `--test guards`
+
+== m6 get accepts a regular file only
+RED guards::get_refuses_a_fifo_instead_of_blocking_forever rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test guards`
+
+== m6 get opens with O_NOFOLLOW|O_NONBLOCK
+RED guards::get_refuses_a_symlink_instead_of_following_it rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test guards`
+
+== M3 the drain after a setsid escape is time-bounded
+RED escapes::a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed rc=101 (as required)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out; finished in 7.00s
+
+error: test failed, to rerun pass `--test escapes`
+
+rebuilding from the restored sources
+
+red-guards: 29 mutations, 0 failures
+rc=0
+exit=0
+REDEXIT=0

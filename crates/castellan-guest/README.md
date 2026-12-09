@@ -53,24 +53,55 @@ Rules that are enforced, not documented:
 | Bound | Value | Where |
 |---|---|---|
 | Frame body | 1 MiB | both directions |
-| stdout / stderr cap | request value, clamped to 8 MiB | guest honours, node enforces its own |
-| exec deadline | request value, clamped to 1 h | guest: process group killed at the deadline |
-| put size | declared length ≤ 16 GiB, enforced byte for byte | guest |
-| get size | caller's `max` | node |
+| stdout / stderr cap | `min(request, node max_output)` | guest honours its request; **node enforces its own** before the streaming callback |
+| exec deadline | request value, clamped to 1 h, plus a fixed grace | guest: process group killed at the deadline; node: reads stop at the deadline |
+| per-operation budget | exec: `deadline + grace`; get/put/hooks: fixed | node: socket read timeout, refreshed per frame |
+| output frames per operation | 65536 | node: an empty or tiny chunk cannot spin the loop for ever |
+| put size | declared length ≤ 16 GiB, enforced byte for byte; node also clamps to `Limits.max_file` | guest and node |
+| get size | `min(caller's max, node max_file)` | node: `Limits.max_file` is a real bound |
 | error message | 200 characters | guest |
 
 Overflow is **reported, not hidden**: `ExecExit.stdout_truncated` is set and `stdout_total` still
 counts every byte the child produced, because the reader keeps draining after the cap (a capped
 reader that stops reading kills a child with a full pipe). A node-side overflow is an error
-instead — the node does not accept a guest's word about its own output.
+instead — the node does not accept a guest's word about its own output. The node checks the
+guest's totals and flags against the bytes that actually arrived (`total >= kept`,
+`truncated == (total > kept)`, never both `code` and `signal`).
+
+Every node operation is bounded in wall-clock time through the transport (`set_read_timeout` on
+`UnixStream` and on the vsock stream); when it expires, the client returns `Timeout` and refuses
+all later calls. The first fault that is not a peer refusal **poisons** the client: framing
+cannot be resynchronised, so the connection is dropped rather than reused.
+
+## Escapes and hangs
+
+- Both child pipes are read with `poll` on the calling thread. There are no reader threads for a
+  descendant to pin.
+- After the deadline the group is `SIGKILL`ed, then the drain runs for at most 1 s. When it
+  expires the result says `drain_uncertain` and both pipe descriptors are closed, so nothing from
+  the exec outlives `run`.
+- A descendant that calls `setsid`/`setpgid` leaves the process group. On Linux the guest walks
+  `/proc` and kills every descendant of the leader **before** the leader dies; a process that
+  daemonises faster than that walk escapes the kill (a real fix is one cgroup per exec, A1), but
+  it cannot leak an agent descriptor or thread.
+- If a child cannot be reaped inside the grace (uninterruptible sleep), it is handed to a
+  background thread that `wait()`s for it, so it never becomes a zombie; the exec reports the
+  failure.
+- The agent sets a 5 s socket write timeout on each connection, so a node that stops reading
+  cannot hold a child past its deadline.
+
 
 ## Hooks
 
 `GuestHooks` is the seam for A3. `reset_identity` and `quiesce(Freeze | Thaw)` are defined here,
-served over the wire, and unit-tested with fakes that record the order they were called in. The
-binary deliberately ships an `Unwired` implementation that refuses: identity reset's first real
-consumer is the branch path (A3), quiesce's is `fs-quiesced` capture. No filesystem freeze exists
-in this slice.
+served over the wire, and unit-tested with fakes that record the order they were called in. A
+refusal carries a wire code, so "not wired" (`UNIMPLEMENTED`) is distinguishable from "failed"
+(`IO`). The binary ships `Unwired`, which refuses both hooks with `UNIMPLEMENTED`; identity
+reset's first real consumer is the branch path (A3), quiesce's is `fs-quiesced` capture.
+
+**Open item for the live half:** concept §8 row A0 says the identity-reset hook runs inside the
+microVM. With `Unwired` it cannot, so that line is not true until A3 (or a minimal machine-id
+reset) is wired. It is recorded here because this branch may not edit `docs/plan/BUILD-MAP.md`.
 
 ## Gate
 
@@ -84,12 +115,17 @@ ssh macbook 'bash -s -- gate' < crates/castellan-guest/gate.sh \
 ```
 
 `gate` = `fmt --check`, `clippy --all-targets -D warnings`, the tests, then
-`cargo zigbuild --target x86_64-unknown-linux-musl` (aarch64 is the fallback). `dev` skips clippy
-and formats. Receipts: `receipts/red.log` (tests failing before the implementation) and
-`receipts/gate.log`.
+`cargo zigbuild --target x86_64-unknown-linux-musl` (aarch64 is the fallback). A skipped cross
+build **fails** the gate. `dev` skips clippy and formats; `red` runs `red-guards.py`, which
+removes one guard at a time and shows the test that names it fail. Receipts: `receipts/gate.log`,
+`receipts/red.log` (the original stub-first run) and `receipts/red-guards.log` (one mutation per
+guard).
 
 ## Not in this slice
 
 Live microVM boot and rootfs assembly (owner-approved live work for A0, not this branch); the
-AF_VSOCK path has never accepted a real connection; no PTY; no node-side idle timeout on a silent
-guest — bounding *time* per connection belongs to the mux/transport layer, which is A1's.
+AF_VSOCK path has never accepted a real connection, and the peer-CID refusal
+(`VMADDR_CID_HOST`) is unverified against Firecracker. No PTY; no cgroup per exec (the `/proc`
+sweep is the fallback); no filesystem freeze. The accepted connection has no idle read bound —
+the node is the trusted side, and an idle bound belongs to the mux/transport layer (A1).
+

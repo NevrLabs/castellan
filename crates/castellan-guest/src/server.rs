@@ -1,8 +1,9 @@
 //! Guest side: serve one connection, one request at a time, refusing anything off-spec.
 
-use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::ffi::OsString;
+use std::fs::{File, OpenOptions, Permissions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -38,12 +39,49 @@ impl Policy {
     }
 }
 
+/// A hook refusal: a wire code (so "not wired" is distinguishable from "failed") and a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub code: u32,
+    pub message: String,
+}
+
+impl Refusal {
+    pub fn new(code: u32, message: impl Into<String>) -> Self {
+        Refusal {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
 /// The two hooks whose real consumers arrive in A3. A fake is all A0 needs.
 pub trait GuestHooks {
     /// Replace guest-agent credentials, machine-id and/or MAC before any lease (concept §3).
-    fn reset_identity(&self) -> Result<(), String>;
+    fn reset_identity(&self) -> Result<(), Refusal>;
     /// Freeze or thaw guest filesystem writes for a host-side capture (concept §5.4).
-    fn quiesce(&self, action: QuiesceAction) -> Result<(), String>;
+    fn quiesce(&self, action: QuiesceAction) -> Result<(), Refusal>;
+}
+
+/// The A0 binary's hooks: nothing is wired yet, and each refusal says so with `UNIMPLEMENTED`
+/// rather than pretending a real hook failed. The identity-reset consumer is A3's branch path;
+/// the live half of §8 row A0 therefore has an open item recorded in the README.
+pub struct Unwired;
+
+impl GuestHooks for Unwired {
+    fn reset_identity(&self) -> Result<(), Refusal> {
+        Err(Refusal::new(
+            code::UNIMPLEMENTED,
+            "identity reset is not wired in A0 (first consumer: A3)",
+        ))
+    }
+
+    fn quiesce(&self, action: QuiesceAction) -> Result<(), Refusal> {
+        Err(Refusal::new(
+            code::UNIMPLEMENTED,
+            format!("quiesce {action:?} is not wired in A0 (first consumer: A3)"),
+        ))
+    }
 }
 
 /// Serve requests on one connection until the peer goes away or the stream stops framing.
@@ -61,8 +99,9 @@ pub fn serve<S: Read + Write, H: GuestHooks>(
             Ok(f) => f,
             Err(e) => {
                 // A frame that cannot be parsed cannot be resynchronised either: refuse and
-                // close, rather than guess where the next frame starts.
-                let _ = send_error(s, last, e.code(), &e.to_string());
+                // close, rather than guess where the next frame starts. Id 0 means "cannot be
+                // attributed": the fault may belong to no request at all.
+                let _ = send_error(s, 0, e.code(), &e.to_string());
                 return Err(e);
             }
         };
@@ -112,7 +151,7 @@ fn decode_quiesce(payload: &[u8]) -> Result<QuiesceAction, ProtoError> {
     Ok(action)
 }
 
-fn send_error<W: Write>(w: &mut W, id: u64, code: u16, message: &str) -> Result<(), ProtoError> {
+fn send_error<W: Write>(w: &mut W, id: u64, code: u32, message: &str) -> Result<(), ProtoError> {
     let msg = ErrorMsg {
         code,
         message: message.to_owned(),
@@ -126,10 +165,10 @@ fn send_ok<W: Write>(w: &mut W, id: u64, value: u64) -> Result<(), ProtoError> {
     proto::write_frame(w, id, proto::OK, &e.finish())
 }
 
-fn run_hook<S: Write>(s: &mut S, id: u64, result: Result<(), String>) -> Result<(), ProtoError> {
+fn run_hook<S: Write>(s: &mut S, id: u64, result: Result<(), Refusal>) -> Result<(), ProtoError> {
     match result {
         Ok(()) => send_ok(s, id, 0),
-        Err(message) => send_error(s, id, code::IO, &message),
+        Err(r) => send_error(s, id, r.code, &r.message),
     }
 }
 
@@ -160,6 +199,7 @@ fn run_exec<S: Write>(s: &mut S, id: u64, req: ExecReq, policy: &Policy) -> Resu
                 code: o.code,
                 signal: o.signal,
                 timed_out: o.timed_out,
+                drain_uncertain: o.drain_uncertain,
                 stdout_truncated: o.stdout_truncated,
                 stderr_truncated: o.stderr_truncated,
                 stdout_total: o.stdout_total,
@@ -173,14 +213,89 @@ fn run_exec<S: Write>(s: &mut S, id: u64, req: ExecReq, policy: &Policy) -> Resu
     }
 }
 
-/// The temp name keeps a refused or interrupted put from ever occupying the final path.
+/// `O_EXCL` in the same directory with a name nobody can predict: a refused, interrupted or
+/// crashed put never occupies the final path, and a reconnect cannot collide with a stale temp.
 fn temp_path(path: &Path, id: u64) -> PathBuf {
-    let mut name = path
-        .file_name()
-        .map(|n| n.to_os_string())
-        .unwrap_or_default();
-    name.push(format!(".castellan-tmp-{}-{id}", std::process::id()));
+    let mut name = OsString::from(".");
+    if let Some(n) = path.file_name() {
+        name.push(n);
+    }
+    name.push(format!(
+        ".castellan-tmp-{}-{id}-{:016x}",
+        std::process::id(),
+        nonce()
+    ));
     path.with_file_name(name)
+}
+
+fn nonce() -> u64 {
+    let mut b = [0u8; 8];
+    if let Ok(mut f) = File::open("/dev/urandom") {
+        if f.read_exact(&mut b).is_ok() {
+            return u64::from_ne_bytes(b);
+        }
+    }
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
+}
+
+/// A temp file that removes itself on every exit path until it is renamed into place.
+struct TempFile {
+    path: PathBuf,
+    file: Option<File>,
+    armed: bool,
+}
+
+impl TempFile {
+    fn create(target: &Path, id: u64, mode: u32) -> io::Result<Self> {
+        let path = temp_path(target, id);
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        // Armed before the chmod: a failed chmod must still remove the file it just created.
+        let temp = TempFile {
+            path,
+            file: Some(file),
+            armed: true,
+        };
+        // chmod, not the create mode: `mode` is exact and is not reduced by the agent's umask.
+        if let Some(f) = temp.file.as_ref() {
+            f.set_permissions(Permissions::from_mode(mode & 0o777))?;
+        }
+        Ok(temp)
+    }
+
+    fn file_mut(&mut self) -> Option<&mut File> {
+        self.file.as_mut()
+    }
+
+    /// Sync, then rename into place; the parent directory is synced so the rename survives.
+    fn commit(mut self, target: &Path) -> io::Result<()> {
+        if let Some(f) = self.file.take() {
+            f.sync_all()?;
+        }
+        std::fs::rename(&self.path, target)?;
+        self.armed = false;
+        if let Some(dir) = target.parent() {
+            if let Ok(d) = File::open(dir) {
+                let _ = d.sync_all();
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        if self.armed {
+            self.file.take();
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 fn run_put<S: Read + Write>(
@@ -191,23 +306,13 @@ fn run_put<S: Read + Write>(
 ) -> Result<(), ProtoError> {
     let declared = begin.len;
     let target = Path::new(&begin.path);
-    let mut failure: Option<(u16, String)> = None;
-    let mut file: Option<File> = None;
-    let mut temp: Option<PathBuf> = None;
+    let mut failure: Option<(u32, String)> = None;
+    let mut temp: Option<TempFile> = None;
     if begin.path.is_empty() || declared > policy.max_put || target.file_name().is_none() {
         failure = Some((code::BAD_ARG, "unusable path or size".to_owned()));
     } else {
-        let tmp = temp_path(target, id);
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(begin.mode & 0o777)
-            .open(&tmp)
-        {
-            Ok(f) => {
-                file = Some(f);
-                temp = Some(tmp);
-            }
+        match TempFile::create(target, id, begin.mode) {
+            Ok(t) => temp = Some(t),
             Err(e) => failure = Some((code::IO, format!("{}: {e}", begin.path))),
         }
     }
@@ -218,6 +323,9 @@ fn run_put<S: Read + Write>(
     loop {
         let frame = proto::read_frame(s, policy.max_frame)?;
         if frame.id != id {
+            // Remove the temp file before the refusal leaves: a caller that reads the error
+            // must never find a leftover.
+            temp.take();
             let _ = send_error(
                 s,
                 frame.id,
@@ -234,12 +342,13 @@ fn run_put<S: Read + Write>(
                     drained_bytes = drained_bytes.saturating_add(len);
                     drained_frames += 1;
                     if drained_bytes > declared || drained_frames > declared.saturating_add(2) {
+                        temp.take();
                         let _ = send_error(s, id, *c, m);
                         return Err(ProtoError::BadFrame("put kept streaming past its refusal"));
                     }
                 } else if written.saturating_add(len) > declared {
                     failure = Some((code::TOO_LARGE, "more bytes than declared".to_owned()));
-                } else if let Some(f) = file.as_mut() {
+                } else if let Some(f) = temp.as_mut().and_then(|t| t.file_mut()) {
                     match f.write_all(data) {
                         Ok(()) => written += len,
                         Err(e) => failure = Some((code::IO, e.to_string())),
@@ -248,22 +357,19 @@ fn run_put<S: Read + Write>(
             }
             proto::PUT_END => break,
             _ => {
+                temp.take();
                 let _ = send_error(s, id, code::BAD_FRAME, "unexpected frame during put");
                 return Err(ProtoError::BadFrame("unexpected frame during put"));
             }
         }
     }
-    drop(file);
     if let Some((c, m)) = failure {
-        if let Some(tmp) = &temp {
-            let _ = std::fs::remove_file(tmp);
-        }
+        // Removed before the refusal, as on every other exit path.
+        temp.take();
         return send_error(s, id, c, &m);
     }
     if written != declared {
-        if let Some(tmp) = &temp {
-            let _ = std::fs::remove_file(tmp);
-        }
+        temp.take();
         return send_error(
             s,
             id,
@@ -271,9 +377,8 @@ fn run_put<S: Read + Write>(
             &format!("short put: {written} of {declared} bytes"),
         );
     }
-    if let Some(tmp) = &temp {
-        if let Err(e) = std::fs::rename(tmp, target) {
-            let _ = std::fs::remove_file(tmp);
+    if let Some(t) = temp {
+        if let Err(e) = t.commit(target) {
             return send_error(s, id, code::IO, &e.to_string());
         }
     }
@@ -282,19 +387,29 @@ fn run_put<S: Read + Write>(
 
 fn run_get<S: Write>(s: &mut S, id: u64, get: GetReq) -> Result<(), ProtoError> {
     let path = Path::new(&get.path);
-    match std::fs::metadata(path) {
-        Ok(m) if m.is_file() => {}
-        Ok(_) => return send_error(s, id, code::BAD_ARG, "not a regular file"),
-        Err(e) => return send_error(s, id, code::IO, &format!("{}: {e}", get.path)),
-    }
-    let mut file = match File::open(path) {
+    // Open first, stat the descriptor: a check-then-open follows the path twice, and a guest
+    // workload can swap in a FIFO (which blocks `open` forever) or a growing file.
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+    {
         Ok(f) => f,
         Err(e) => return send_error(s, id, code::IO, &format!("{}: {e}", get.path)),
     };
+    let meta = match file.metadata() {
+        Ok(m) => m,
+        Err(e) => return send_error(s, id, code::IO, &format!("{}: {e}", get.path)),
+    };
+    if !meta.file_type().is_file() {
+        return send_error(s, id, code::BAD_ARG, "not a regular file");
+    }
+    // At most the size the descriptor reported: a file that keeps growing cannot stream forever.
+    let mut reader = file.take(meta.len());
     let mut buf = vec![0u8; proto::CHUNK];
     let mut total = 0u64;
     loop {
-        let n = match file.read(&mut buf) {
+        let n = match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => n,
             Err(e) => return send_error(s, id, code::IO, &format!("{}: {e}", get.path)),

@@ -40,18 +40,18 @@ def sh(cmd, limit=1800):
 
 
 def cross():
-    """One musl build of the guest binary. Missing toolchain is a skip, not a pass."""
+    """One musl build of the guest binary. Missing toolchain is a failure, never a pass."""
     if subprocess.call("command -v cargo-zigbuild >/dev/null 2>&1", shell=True) != 0:
-        print("cross=skipped: cargo-zigbuild not installed", flush=True)
-        return 0
+        print("cross=SKIPPED: cargo-zigbuild not installed (this gate fails, it does not pass)", flush=True)
+        return 1
     for target in CROSS:
         rc = sh("cargo zigbuild --locked --release --target " + target)
         if rc == 0:
             print("cross=%s ok" % target, flush=True)
             return 0
         if rc == 127:
-            print("cross=skipped: %s unsupported by this toolchain" % target, flush=True)
-            return 0
+            print("cross=SKIPPED: %s unsupported by this toolchain (this gate fails)" % target, flush=True)
+            return 1
         print("cross=%s FAILED rc=%d" % (target, rc), flush=True)
     return 1
 
@@ -59,6 +59,7 @@ def cross():
 STEPS = {
     "fmt": [LOCK, "cargo fmt"],
     "dev": [LOCK, "cargo fmt", "cargo test --no-fail-fast -- --nocapture"],
+    "red": [LOCK, "python3 red-guards.py"],
     "gate": [
         "cargo fmt --check",
         "cargo clippy --locked --all-targets -- -D warnings",
@@ -75,7 +76,7 @@ with open(os.path.expanduser("~/.cache/hermes-verification.lock")) as lock:
         rc = sh("date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && "
                 "cargo-zigbuild --version 2>/dev/null; zig version 2>/dev/null; true")
         if not rc and MODE == "gate":
-            rc = sh("shasum -a 256 Cargo.toml Cargo.lock src/*.rs src/bin/*.rs tests/*.rs gate.sh")
+            rc = sh("shasum -a 256 Cargo.toml Cargo.lock src/*.rs src/bin/*.rs tests/*.rs gate.sh red-guards.py")
         for step in STEPS:
             if rc:
                 break

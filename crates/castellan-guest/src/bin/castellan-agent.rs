@@ -10,22 +10,9 @@
 
 #[cfg(target_os = "linux")]
 fn main() {
-    use castellan_guest::proto::QuiesceAction;
-    use castellan_guest::server::{GuestHooks, Policy, serve};
+    use castellan_guest::server::{Policy, Unwired, serve};
     use castellan_guest::vsock;
-
-    struct Unwired;
-
-    impl GuestHooks for Unwired {
-        fn reset_identity(&self) -> Result<(), String> {
-            Err("identity reset is not wired in A0 (first consumer: A3)".into())
-        }
-        fn quiesce(&self, action: QuiesceAction) -> Result<(), String> {
-            Err(format!(
-                "quiesce {action:?} is not wired in A0 (first consumer: A3)"
-            ))
-        }
-    }
+    use std::time::Duration;
 
     let mut port = std::env::var("CASTELLAN_GUEST_PORT")
         .ok()
@@ -68,6 +55,11 @@ fn main() {
                 continue;
             }
         };
+        // A node that stops reading must not keep a child alive past its deadline: every frame
+        // write gives up after this bound, which ends the connection.
+        if let Err(e) = conn.set_write_timeout(Some(Duration::from_secs(5))) {
+            eprintln!("castellan-agent: cannot set write timeout: {e}");
+        }
         if let Err(e) = serve(&mut conn, &hooks, &policy) {
             eprintln!("castellan-agent: connection ended: {e}");
         }

@@ -13,6 +13,6 @@ pub mod server;
 #[cfg(target_os = "linux")]
 pub mod vsock;
 
-pub use client::{Client, ExecOutcome, Limits};
+pub use client::{Client, ExecOutcome, Limits, Transport};
 pub use proto::{ExecReq, QuiesceAction};
-pub use server::{GuestHooks, Policy, serve};
+pub use server::{GuestHooks, Policy, Refusal, Unwired, serve};

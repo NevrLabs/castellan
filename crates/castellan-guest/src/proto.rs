@@ -44,16 +44,17 @@ pub const FILE_CHUNK: u8 = 0x83;
 pub const OK: u8 = 0x84;
 pub const ERROR: u8 = 0x85;
 
-/// Wire error codes carried by an [`ERROR`] frame.
+/// Wire error codes carried by an [`ERROR`] frame. `u32` end to end: the wire field is `u32`
+/// and nothing truncates it on the way in or out.
 pub mod code {
-    pub const BAD_FRAME: u16 = 1;
-    pub const OVERSIZE: u16 = 2;
-    pub const UNKNOWN_OP: u16 = 3;
-    pub const DUPLICATE: u16 = 4;
-    pub const BAD_ARG: u16 = 5;
-    pub const IO: u16 = 6;
-    pub const UNIMPLEMENTED: u16 = 7;
-    pub const TOO_LARGE: u16 = 8;
+    pub const BAD_FRAME: u32 = 1;
+    pub const OVERSIZE: u32 = 2;
+    pub const UNKNOWN_OP: u32 = 3;
+    pub const DUPLICATE: u32 = 4;
+    pub const BAD_ARG: u32 = 5;
+    pub const IO: u32 = 6;
+    pub const UNIMPLEMENTED: u32 = 7;
+    pub const TOO_LARGE: u32 = 8;
 }
 
 /// A framing or payload fault. Never panics: every constructor is a refusal.
@@ -70,21 +71,29 @@ pub enum ProtoError {
     BadFrame(&'static str),
     UnknownKind(u8),
     BadPayload(&'static str),
+    /// A read that did not complete before the operation's wall-clock deadline.
+    Timeout,
+    /// The client saw a fault it could not recover framing from; later calls are refused.
+    Poisoned,
     /// A refusal the peer reported in an `ERROR` frame.
     Remote {
-        code: u16,
+        code: u32,
         message: String,
     },
 }
 
 impl ProtoError {
     /// The [`code`] an [`ERROR`] frame carries for this fault.
-    pub fn code(&self) -> u16 {
+    pub fn code(&self) -> u32 {
         match self {
             ProtoError::Oversize { .. } => code::OVERSIZE,
             ProtoError::UnknownKind(_) => code::UNKNOWN_OP,
             ProtoError::Remote { code, .. } => *code,
-            ProtoError::Io(_) | ProtoError::Truncated | ProtoError::BadFrame(_) => code::BAD_FRAME,
+            ProtoError::Io(_)
+            | ProtoError::Truncated
+            | ProtoError::BadFrame(_)
+            | ProtoError::Timeout
+            | ProtoError::Poisoned => code::BAD_FRAME,
             ProtoError::BadPayload(_) => code::BAD_ARG,
         }
     }
@@ -99,6 +108,8 @@ impl fmt::Display for ProtoError {
             ProtoError::BadFrame(why) => write!(f, "bad frame: {why}"),
             ProtoError::UnknownKind(k) => write!(f, "unknown op 0x{k:02x}"),
             ProtoError::BadPayload(why) => write!(f, "bad payload: {why}"),
+            ProtoError::Timeout => write!(f, "operation deadline elapsed"),
+            ProtoError::Poisoned => write!(f, "client poisoned by an earlier protocol fault"),
             ProtoError::Remote { code, message } => write!(f, "peer refused ({code}): {message}"),
         }
     }
@@ -125,6 +136,11 @@ fn read_exact<R: Read + ?Sized>(r: &mut R, buf: &mut [u8]) -> Result<(), ProtoEr
     match r.read_exact(buf) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Err(ProtoError::Truncated),
+        // A socket read timeout surfaces as WouldBlock or TimedOut (EAGAIN on macOS): it is the
+        // operation deadline, not a broken stream.
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut => {
+            Err(ProtoError::Timeout)
+        }
         Err(e) => Err(ProtoError::Io(e)),
     }
 }
@@ -419,6 +435,11 @@ impl ExecReq {
         for _ in 0..n {
             let k = d.string(MAX_STRING)?;
             let v = d.string(MAX_STRING)?;
+            // An empty key, or one carrying `=` or NUL, is not an environment variable:
+            // `KEY=A=B` would silently become `KEY` with value `A=B`, and NUL fails at spawn.
+            if k.is_empty() || k.contains('=') || k.contains('\0') || v.contains('\0') {
+                return Err(ProtoError::BadPayload("invalid env key or value"));
+            }
             env.push((k, v));
         }
         let cwd = match d.bytes(MAX_STRING)? {
@@ -485,6 +506,9 @@ pub struct ExecExit {
     pub code: Option<i32>,
     pub signal: Option<i32>,
     pub timed_out: bool,
+    /// The guest could not confirm it drained both pipes (a descendant outside the process group
+    /// still holds one); output may be short of `*_total`.
+    pub drain_uncertain: bool,
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
     pub stdout_total: u64,
@@ -499,6 +523,7 @@ impl ExecExit {
             .u8(self.signal.is_some() as u8)
             .u32(self.signal.unwrap_or(0) as u32)
             .u8(self.timed_out as u8)
+            .u8(self.drain_uncertain as u8)
             .u8(self.stdout_truncated as u8)
             .u8(self.stderr_truncated as u8)
             .u64(self.stdout_total)
@@ -521,6 +546,7 @@ impl ExecExit {
             None
         };
         let timed_out = d.bool()?;
+        let drain_uncertain = d.bool()?;
         let stdout_truncated = d.bool()?;
         let stderr_truncated = d.bool()?;
         let stdout_total = d.u64()?;
@@ -530,6 +556,7 @@ impl ExecExit {
             code,
             signal,
             timed_out,
+            drain_uncertain,
             stdout_truncated,
             stderr_truncated,
             stdout_total,
@@ -587,14 +614,14 @@ impl GetReq {
 /// `ERROR`: a refusal, attributed to `id` when one was known.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ErrorMsg {
-    pub code: u16,
+    pub code: u32,
     pub message: String,
 }
 
 impl ErrorMsg {
     pub fn encode(&self) -> Vec<u8> {
         let mut e = Enc::new();
-        e.u32(u32::from(self.code));
+        e.u32(self.code);
         let msg: String = self.message.chars().take(200).collect();
         let _ = e.bytes(msg.as_bytes(), MAX_STRING);
         e.finish()
@@ -602,7 +629,7 @@ impl ErrorMsg {
 
     pub fn decode(b: &[u8]) -> Result<Self, ProtoError> {
         let mut d = Dec::new(b);
-        let code = d.u32()? as u16;
+        let code = d.u32()?;
         let message = String::from_utf8_lossy(d.bytes(MAX_STRING)?).into_owned();
         d.end()?;
         Ok(ErrorMsg { code, message })
@@ -672,6 +699,7 @@ mod tests {
             code: Some(3),
             signal: None,
             timed_out: true,
+            drain_uncertain: false,
             stdout_truncated: true,
             stderr_truncated: false,
             stdout_total: 1,
@@ -691,6 +719,12 @@ mod tests {
             message: "nope".into(),
         };
         assert_eq!(ErrorMsg::decode(&err.encode()).unwrap(), err);
+        // A code above u16::MAX is carried whole, not truncated.
+        let big = ErrorMsg {
+            code: 0x0001_0005,
+            message: "big".into(),
+        };
+        assert_eq!(ErrorMsg::decode(&big.encode()).unwrap().code, 0x0001_0005);
         let chunk = encode_chunk(Out::Stderr, b"abc").unwrap();
         assert_eq!(decode_chunk(&chunk).unwrap(), (Out::Stderr, &b"abc"[..]));
         let fc = encode_file_chunk(b"xyz").unwrap();

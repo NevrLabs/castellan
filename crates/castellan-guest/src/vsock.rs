@@ -3,120 +3,145 @@
 //! Compiled by the musl cross build; A0's live half is what actually accepts a connection.
 //! Everything above this file is transport-agnostic (`Read + Write`), so the tests run the same
 //! protocol over a socketpair on macOS.
+//!
+//! The listener accepts only `VMADDR_CID_HOST`: a process inside the guest (or a second tenant)
+//! must not be able to take the agent's single connection slot.
 
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::time::Duration;
 
-/// `AF_VSOCK`, stable since Linux 4.8. Not in every libc version, so it is named here.
-const AF_VSOCK: i32 = 40;
-const SOCK_CLOEXEC: i32 = 0o2000000;
-/// `VMADDR_CID_ANY`: bind on every CID, which is what a guest wants.
-const VMADDR_CID_ANY: u32 = u32::MAX;
 const BACKLOG: i32 = 8;
-
-#[repr(C)]
-struct SockaddrVm {
-    family: u16,
-    reserved: u16,
-    port: u32,
-    cid: u32,
-    zero: [u8; 4],
-}
-
-fn last_err<T>(rc: T) -> io::Result<T>
-where
-    T: PartialOrd + Default + Copy,
-{
-    if rc < T::default() {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(rc)
-    }
-}
 
 /// A bound vsock listener.
 pub struct Listener(OwnedFd);
 
 impl Listener {
     pub fn bind(port: u32) -> io::Result<Self> {
-        let fd = last_err(unsafe { libc::socket(AF_VSOCK, libc::SOCK_STREAM | SOCK_CLOEXEC, 0) })?;
+        let fd = unsafe { libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
         let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-        let addr = SockaddrVm {
-            family: AF_VSOCK as u16,
-            reserved: 0,
-            port,
-            cid: VMADDR_CID_ANY,
-            zero: [0; 4],
+        let addr = libc::sockaddr_vm {
+            svm_family: libc::AF_VSOCK as u16,
+            svm_reserved1: 0,
+            svm_port: port,
+            svm_cid: libc::VMADDR_CID_ANY,
+            svm_zero: [0; 4],
         };
-        last_err(unsafe {
+        let rc = unsafe {
             libc::bind(
                 fd.as_raw_fd(),
-                (&addr as *const SockaddrVm).cast::<libc::sockaddr>(),
-                std::mem::size_of::<SockaddrVm>() as libc::socklen_t,
+                (&addr as *const libc::sockaddr_vm).cast::<libc::sockaddr>(),
+                std::mem::size_of::<libc::sockaddr_vm>() as libc::socklen_t,
             )
-        })?;
-        last_err(unsafe { libc::listen(fd.as_raw_fd(), BACKLOG) })?;
+        };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let rc = unsafe { libc::listen(fd.as_raw_fd(), BACKLOG) };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
         Ok(Listener(fd))
     }
 
+    /// Accept the next connection from the host CID, closing anything else.
     pub fn accept(&self) -> io::Result<Stream> {
-        let rc = last_err(unsafe {
-            libc::accept4(
-                self.0.as_raw_fd(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                SOCK_CLOEXEC,
-            )
-        })?;
-        Ok(Stream(unsafe { OwnedFd::from_raw_fd(rc) }))
+        loop {
+            let mut addr: libc::sockaddr_vm = unsafe { std::mem::zeroed() };
+            let mut len = std::mem::size_of::<libc::sockaddr_vm>() as libc::socklen_t;
+            let rc = unsafe {
+                libc::accept4(
+                    self.0.as_raw_fd(),
+                    (&mut addr as *mut libc::sockaddr_vm).cast::<libc::sockaddr>(),
+                    &mut len,
+                    libc::SOCK_CLOEXEC,
+                )
+            };
+            if rc < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(e);
+            }
+            let fd = unsafe { OwnedFd::from_raw_fd(rc) };
+            if addr.svm_cid != libc::VMADDR_CID_HOST {
+                // Not the node: drop it, never serve it.
+                continue;
+            }
+            return Ok(Stream(File::from(fd)));
+        }
     }
 }
 
 /// One accepted vsock connection.
-pub struct Stream(OwnedFd);
+pub struct Stream(File);
+
+impl Stream {
+    /// Bound a read in wall-clock time. `None` clears the timeout.
+    pub fn set_read_timeout(&self, d: Option<Duration>) -> io::Result<()> {
+        timeout(self.0.as_raw_fd(), libc::SO_RCVTIMEO, d)
+    }
+
+    /// Bound a write in wall-clock time. `None` clears the timeout.
+    pub fn set_write_timeout(&self, d: Option<Duration>) -> io::Result<()> {
+        timeout(self.0.as_raw_fd(), libc::SO_SNDTIMEO, d)
+    }
+}
+
+fn timeout(fd: libc::c_int, option: libc::c_int, d: Option<Duration>) -> io::Result<()> {
+    let tv = match d {
+        Some(d) => libc::timeval {
+            tv_sec: d.as_secs() as _,
+            tv_usec: d.subsec_micros() as _,
+        },
+        // Zero is "no timeout" for SO_RCVTIMEO/SO_SNDTIMEO.
+        None => libc::timeval {
+            tv_sec: 0,
+            tv_usec: 0,
+        },
+    };
+    let rc = unsafe {
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            option,
+            (&tv as *const libc::timeval).cast(),
+            std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
 
 impl Read for Stream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        loop {
-            let rc = unsafe {
-                libc::read(
-                    self.0.as_raw_fd(),
-                    buf.as_mut_ptr().cast(),
-                    buf.len() as libc::size_t,
-                )
-            };
-            if rc >= 0 {
-                return Ok(rc as usize);
-            }
-            let e = io::Error::last_os_error();
-            if e.kind() != io::ErrorKind::Interrupted {
-                return Err(e);
-            }
-        }
+        self.0.read(buf)
     }
 }
 
 impl Write for Stream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        loop {
-            let rc = unsafe {
-                libc::write(
-                    self.0.as_raw_fd(),
-                    buf.as_ptr().cast(),
-                    buf.len() as libc::size_t,
-                )
-            };
-            if rc >= 0 {
-                return Ok(rc as usize);
-            }
-            let e = io::Error::last_os_error();
-            if e.kind() != io::ErrorKind::Interrupted {
-                return Err(e);
-            }
-        }
+        self.0.write(buf)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+        self.0.flush()
+    }
+}
+
+impl crate::client::Transport for Stream {
+    fn set_read_timeout(&self, d: Option<Duration>) -> io::Result<()> {
+        Stream::set_read_timeout(self, d)
+    }
+
+    fn set_write_timeout(&self, d: Option<Duration>) -> io::Result<()> {
+        Stream::set_write_timeout(self, d)
     }
 }

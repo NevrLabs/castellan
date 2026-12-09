@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use castellan_guest::client::Client;
 use castellan_guest::proto::{self, ErrorMsg, ExecReq, ProtoError, QuiesceAction};
-use castellan_guest::server::{GuestHooks, Policy};
+use castellan_guest::server::{GuestHooks, Policy, Refusal};
 
 /// Any single allocation larger than this during the armed window fails the test.
 const BOUND: usize = 64 * 1024;
@@ -60,10 +60,10 @@ fn disarm() -> usize {
 struct Hooks;
 
 impl GuestHooks for Hooks {
-    fn reset_identity(&self) -> Result<(), String> {
+    fn reset_identity(&self) -> Result<(), Refusal> {
         Ok(())
     }
-    fn quiesce(&self, _: QuiesceAction) -> Result<(), String> {
+    fn quiesce(&self, _: QuiesceAction) -> Result<(), Refusal> {
         Ok(())
     }
 }

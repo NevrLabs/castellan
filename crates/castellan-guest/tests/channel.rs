@@ -11,7 +11,7 @@ use std::thread::{self, JoinHandle};
 
 use castellan_guest::client::Client;
 use castellan_guest::proto::{self, ErrorMsg, ExecExit, ExecReq, ProtoError, QuiesceAction};
-use castellan_guest::server::{GuestHooks, Policy, serve};
+use castellan_guest::server::{GuestHooks, Policy, Refusal, serve};
 
 #[derive(Default)]
 struct Fake {
@@ -19,11 +19,11 @@ struct Fake {
 }
 
 impl GuestHooks for Fake {
-    fn reset_identity(&self) -> Result<(), String> {
+    fn reset_identity(&self) -> Result<(), Refusal> {
         self.calls.lock().unwrap().push("reset".into());
         Ok(())
     }
-    fn quiesce(&self, action: QuiesceAction) -> Result<(), String> {
+    fn quiesce(&self, action: QuiesceAction) -> Result<(), Refusal> {
         self.calls.lock().unwrap().push(format!("{action:?}"));
         Ok(())
     }
@@ -310,10 +310,10 @@ fn hooks_run_in_the_order_the_node_asked_for() {
 fn a_hook_refusal_reaches_the_node() {
     struct Refuses;
     impl GuestHooks for Refuses {
-        fn reset_identity(&self) -> Result<(), String> {
-            Err("no identity file".into())
+        fn reset_identity(&self) -> Result<(), Refusal> {
+            Err(Refusal::new(proto::code::IO, "no identity file"))
         }
-        fn quiesce(&self, _: QuiesceAction) -> Result<(), String> {
+        fn quiesce(&self, _: QuiesceAction) -> Result<(), Refusal> {
             Ok(())
         }
     }

@@ -1,0 +1,154 @@
+//! M3: a descendant that leaves the process group must not pin the agent or leak its pipes.
+//!
+//! One test in its own binary: it counts the process's own file descriptors (and, on Linux,
+//! threads), so no other test may hold a descriptor at the same time.
+
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use castellan_guest::client::Client;
+use castellan_guest::proto::QuiesceAction;
+use castellan_guest::server::{GuestHooks, Policy, Refusal, serve};
+
+struct Fake;
+
+impl GuestHooks for Fake {
+    fn reset_identity(&self) -> Result<(), Refusal> {
+        Ok(())
+    }
+    fn quiesce(&self, _: QuiesceAction) -> Result<(), Refusal> {
+        Ok(())
+    }
+}
+
+fn open_fds() -> usize {
+    // macOS exposes an fd directory at /dev/fd; Linux at /proc/self/fd.
+    let dir = if cfg!(target_os = "linux") {
+        "/proc/self/fd"
+    } else {
+        "/dev/fd"
+    };
+    std::fs::read_dir(dir).map(|d| d.count()).unwrap_or(0)
+}
+
+fn threads() -> usize {
+    if cfg!(target_os = "linux") {
+        std::fs::read_dir("/proc/self/task")
+            .map(|d| d.count())
+            .unwrap_or(0)
+    } else {
+        0
+    }
+}
+
+fn read_pid(path: &Path) -> Option<i32> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+}
+
+#[test]
+fn a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed() {
+    let dir = std::env::temp_dir().join(format!("castellan-escape-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pidfile = dir.join("escape.pid");
+
+    let (near, far) = UnixStream::pair().unwrap();
+    let srv = thread::spawn(move || {
+        let mut far = far;
+        let _ = serve(&mut far, &Fake, &Policy::default());
+    });
+
+    // The python grandchild calls setsid, records its pid, writes one byte and then holds the
+    // stdout write end for far longer than the exec deadline.
+    let script = format!(
+        "python3 -c 'import os,sys,time; os.setsid(); open(sys.argv[1],\"w\").write(str(os.getpid())); sys.stdout.write(\"x\"); sys.stdout.flush(); time.sleep(300)' {} & wait",
+        pidfile.display()
+    );
+
+    let fds_before = open_fds();
+    let threads_before = threads();
+    let started = Instant::now();
+    let mut c = Client::new(near);
+    let out = c
+        .exec(&castellan_guest::ExecReq {
+            argv: vec!["/bin/sh".into(), "-c".into(), script],
+            deadline_ms: 2000,
+            ..Default::default()
+        })
+        .unwrap();
+    let elapsed = started.elapsed();
+
+    assert!(out.timed_out, "the deadline must be reported");
+    assert!(
+        elapsed < Duration::from_secs(15),
+        "exec took {elapsed:?}: a set-sid holder pinned it"
+    );
+    // The escapee holds the write end, so the guest cannot call the drain complete.
+    assert!(
+        out.drain_uncertain,
+        "a pipe held outside the group must be reported, not waited on forever"
+    );
+
+    let escapee = read_pid(&pidfile).expect("the set-sid grandchild did not record its pid");
+    if cfg!(target_os = "linux") {
+        // The /proc sweep must have killed it before the group kill.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let gone = unsafe { libc::kill(escapee, 0) } == -1
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+            if gone {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "set-sid descendant {escapee} survived the sweep"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    } else {
+        // No /proc sweep here; prove the escape happened, then clean it up.
+        assert_eq!(unsafe { libc::kill(escapee, 0) }, 0, "escapee vanished");
+        unsafe { libc::kill(escapee, libc::SIGKILL) };
+    }
+
+    drop(c);
+    srv.join().unwrap();
+
+    let fds_after = open_fds();
+    assert!(
+        fds_after <= fds_before + 1,
+        "leaked file descriptors: {fds_before} before, {fds_after} after"
+    );
+    if cfg!(target_os = "linux") {
+        let threads_after = threads();
+        assert!(
+            threads_after <= threads_before + 1,
+            "leaked threads: {threads_before} before, {threads_after} after"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_client_can_still_exec_after_an_escape() {
+    // Nothing from the escaped exec may have poisoned the process or the next run.
+    let (near, far) = UnixStream::pair().unwrap();
+    let srv = thread::spawn(move || {
+        let mut far = far;
+        let _ = serve(&mut far, &Fake, &Policy::default());
+    });
+    let mut c = Client::new(near);
+    let out = c
+        .exec(&castellan_guest::ExecReq {
+            argv: vec!["/bin/echo".into(), "ok".into()],
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(out.code, Some(0));
+    assert_eq!(out.stdout, b"ok\n");
+    drop(c);
+    srv.join().unwrap();
+}

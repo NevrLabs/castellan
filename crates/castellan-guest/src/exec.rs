@@ -3,22 +3,30 @@
 //! Ported lessons from the predecessor gateway's `src/exec.rs` (bounded output, process-group
 //! identity anchored until the kill, concurrent draining of both pipes, never assume a killed
 //! child is reaped). The SSH/mux half of that file is deliberately absent: this is child I/O only.
+//!
+//! Both pipes are read with `poll` on the calling thread, so an exec owns no reader threads that
+//! a descendant could pin. A descendant that calls `setsid` leaves the process group; Linux gets a
+//! bounded `/proc` sweep before the group kill, and everywhere the drain is time-bounded and both
+//! pipe descriptors are closed before `run` returns.
 
 use std::io::{self, Read};
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
-use std::thread::{self, JoinHandle};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 pub use crate::proto::Out;
 
 /// How long a kill may take to become a reap before the exec is called uncertain.
 const KILL_GRACE: Duration = Duration::from_secs(2);
+/// How long the drain may run after the kill before output is declared uncertain.
+const DRAIN_GRACE: Duration = Duration::from_secs(1);
 /// Polling interval while the child runs; also the chunk-forwarding granularity.
 const POLL: Duration = Duration::from_millis(20);
 /// Read size from one pipe.
 const READ_BUF: usize = 8192;
+/// Reads per pipe per wakeup, so a firehose cannot starve the deadline check.
+const READ_BUDGET: usize = 64;
 
 /// One exec request, already clamped to the guest's policy.
 #[derive(Debug, Clone)]
@@ -37,13 +45,13 @@ pub struct Outcome {
     pub code: Option<i32>,
     pub signal: Option<i32>,
     pub timed_out: bool,
+    /// Both pipes were not drained to EOF inside [`DRAIN_GRACE`]: output may be short.
+    pub drain_uncertain: bool,
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
     pub stdout_total: u64,
     pub stderr_total: u64,
 }
-
-type Pumped = JoinHandle<io::Result<(u64, bool)>>;
 
 /// Run one child. `sink` receives each capped chunk as it arrives; if it fails, the group is
 /// killed and the error is returned (the caller's peer is gone).
@@ -79,68 +87,64 @@ where
         .id()
         .try_into()
         .map_err(|_| io::Error::other("child pid out of range"))?;
-    let out = child
+    let stdout = child
         .stdout
         .take()
         .ok_or_else(|| io::Error::other("no stdout pipe"))?;
-    let err = child
+    let stderr = child
         .stderr
         .take()
         .ok_or_else(|| io::Error::other("no stderr pipe"))?;
-    let mut group = Group { child, pid };
-    let (tx, rx) = sync_channel::<(Out, Vec<u8>)>(16);
-    let ho = pump(out, Out::Stdout, spec.stdout_cap, tx.clone());
-    let he = pump(err, Out::Stderr, spec.stderr_cap, tx);
+
+    let mut out = Pipe::new(stdout, Out::Stdout, spec.stdout_cap)?;
+    let mut err = Pipe::new(stderr, Out::Stderr, spec.stderr_cap)?;
+    let mut group = Group {
+        child: Some(child),
+        pid,
+    };
 
     let deadline = Instant::now() + spec.deadline;
-    let mut timed_out = false;
-    loop {
-        if Instant::now() >= deadline {
-            timed_out = true;
-            break;
-        }
-        match rx.recv_timeout(POLL) {
-            Ok((which, data)) => {
-                if let Err(e) = sink(which, &data) {
-                    group.kill();
-                    let _ = group.reap(KILL_GRACE);
-                    return Err(e);
-                }
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            // Both pipes closed: every writer in the group is gone.
-            Err(RecvTimeoutError::Disconnected) => break,
-        }
-        if group.exited()? {
-            break;
-        }
-    }
+    let driven = drive(&mut group, &mut out, &mut err, &mut sink, deadline);
 
-    // Signal before reaping: the unreaped leader still anchors the process-group id, and a
-    // grandchild holding a pipe is what would otherwise leave the drain below waiting forever.
+    // Whatever happened, kill and reap before returning. The unreaped leader still anchors the
+    // process-group id, so the group is signalled before `wait`.
+    group.sweep_descendants();
     group.kill();
-    let status = group.reap(KILL_GRACE)?;
+    let status = group.reap(KILL_GRACE);
+    let timed_out = driven?;
+    let status = status?;
 
     // Data already in the pipes survives the writers: drain it, bounded, before reporting.
-    let drain_deadline = Instant::now() + KILL_GRACE;
-    loop {
-        match rx.recv_timeout(POLL) {
-            Ok((which, data)) => sink(which, &data)?,
-            Err(RecvTimeoutError::Timeout) => {
-                if Instant::now() >= drain_deadline {
-                    return Err(io::Error::other("output drain uncertain"));
-                }
-            }
-            Err(RecvTimeoutError::Disconnected) => break,
+    // A descendant that left the group can hold a write end open indefinitely; when the budget
+    // runs out the pipes are closed anyway, so nothing outlives `run`.
+    let mut drain_uncertain = false;
+    let drain_deadline = Instant::now() + DRAIN_GRACE;
+    while !(out.eof && err.eof) {
+        let now = Instant::now();
+        if now >= drain_deadline {
+            drain_uncertain = true;
+            break;
+        }
+        let wait = (drain_deadline - now).min(POLL);
+        let (ro, re) = wait_ready([out.fd, err.fd], wait)?;
+        if ro {
+            out.pump(&mut sink)?;
+        }
+        if re {
+            err.pump(&mut sink)?;
         }
     }
-    let (stdout_total, stdout_truncated) = join(ho)?;
-    let (stderr_total, stderr_truncated) = join(he)?;
+    let (stdout_total, stderr_total) = (out.total, err.total);
+    let (stdout_truncated, stderr_truncated) =
+        (out.total > out.cap as u64, err.total > err.cap as u64);
+    drop(out);
+    drop(err);
 
     Ok(Outcome {
         code: status.code(),
         signal: status.signal(),
         timed_out,
+        drain_uncertain,
         stdout_truncated,
         stderr_truncated,
         stdout_total,
@@ -148,43 +152,198 @@ where
     })
 }
 
-fn join(h: Pumped) -> io::Result<(u64, bool)> {
-    h.join()
-        .map_err(|_| io::Error::other("output reader panicked"))?
+/// The main loop: forward output until the deadline, the exit, or both pipes closing.
+fn drive<P: Read + AsRawFd, Q: Read + AsRawFd>(
+    group: &mut Group,
+    out: &mut Pipe<P>,
+    err: &mut Pipe<Q>,
+    sink: &mut impl FnMut(Out, &[u8]) -> io::Result<()>,
+    deadline: Instant,
+) -> io::Result<bool> {
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            return Ok(true);
+        }
+        if out.eof && err.eof {
+            return Ok(false);
+        }
+        let wait = (deadline - now).min(POLL);
+        let (ro, re) = wait_ready([out.fd, err.fd], wait)?;
+        if ro {
+            out.pump(sink)?;
+        }
+        if re {
+            err.pump(sink)?;
+        }
+        if group.exited()? {
+            return Ok(false);
+        }
+    }
 }
 
-/// Read one pipe until EOF, forwarding at most `cap` bytes and counting everything.
-fn pump(
-    mut pipe: impl Read + Send + 'static,
+/// One read end, its forwarding state and its counters.
+struct Pipe<P: Read> {
+    io: P,
+    fd: RawFd,
     which: Out,
     cap: usize,
-    tx: SyncSender<(Out, Vec<u8>)>,
-) -> Pumped {
-    thread::spawn(move || {
+    total: u64,
+    sent: usize,
+    eof: bool,
+}
+
+impl<P: Read + AsRawFd> Pipe<P> {
+    fn new(io: P, which: Out, cap: usize) -> io::Result<Self> {
+        let fd = io.as_raw_fd();
+        set_nonblocking(fd)?;
+        Ok(Pipe {
+            io,
+            fd,
+            which,
+            cap,
+            total: 0,
+            sent: 0,
+            eof: false,
+        })
+    }
+
+    /// Read what is ready, counting every byte and forwarding only the first `cap`.
+    fn pump(&mut self, sink: &mut impl FnMut(Out, &[u8]) -> io::Result<()>) -> io::Result<()> {
+        if self.eof {
+            return Ok(());
+        }
         let mut buf = [0u8; READ_BUF];
-        let (mut total, mut sent) = (0u64, 0usize);
-        loop {
-            let n = pipe.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            total += n as u64;
-            let keep = cap.saturating_sub(sent).min(n);
-            if keep > 0 {
-                sent += keep;
-                // A dead receiver is not an error: keep draining so the child is never
-                // blocked forever on a full pipe.
-                let _ = tx.send((which, buf[..keep].to_vec()));
+        for _ in 0..READ_BUDGET {
+            match self.io.read(&mut buf) {
+                Ok(0) => {
+                    self.eof = true;
+                    return Ok(());
+                }
+                Ok(n) => {
+                    self.total += n as u64;
+                    let keep = self.cap.saturating_sub(self.sent).min(n);
+                    if keep > 0 {
+                        self.sent += keep;
+                        sink(self.which, &buf[..keep])?;
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
             }
         }
-        Ok((total, total > cap as u64))
-    })
+        Ok(())
+    }
+}
+
+fn set_nonblocking(fd: RawFd) -> io::Result<()> {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Wait until either descriptor is readable (or hung up) or `timeout` elapses.
+fn wait_ready(fds: [RawFd; 2], timeout: Duration) -> io::Result<(bool, bool)> {
+    let mut p = [
+        libc::pollfd {
+            fd: fds[0],
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: fds[1],
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
+    let ms = timeout.as_millis().min(i32::MAX as u128) as i32;
+    let rc = unsafe { libc::poll(p.as_mut_ptr(), 2, ms) };
+    if rc < 0 {
+        let e = io::Error::last_os_error();
+        if e.kind() == io::ErrorKind::Interrupted {
+            return Ok((false, false));
+        }
+        return Err(e);
+    }
+    Ok((p[0].revents != 0, p[1].revents != 0))
+}
+
+/// Best effort against a descendant that left the group (`setsid`, `setpgid`, `daemon(3)`).
+///
+/// A cgroup per exec is the real containment; A0 has none, so on Linux every descendant of the
+/// leader is walked through `/proc` and killed **before** the leader dies (once it dies the
+/// descendant reparents and can no longer be attributed). A descendant that daemonises faster
+/// than this walk still escapes the kill; the bounded drain and the dropped pipe descriptors
+/// keep that escape from leaking anything in the agent.
+#[cfg(target_os = "linux")]
+fn sweep_descendants(root: i32) {
+    use std::collections::HashSet;
+
+    let mut frontier = vec![root];
+    let mut hit = HashSet::new();
+    for _ in 0..4 {
+        let mut next = Vec::new();
+        for (pid, ppid) in proc_ppids() {
+            if pid != root && frontier.contains(&ppid) && hit.insert(pid) {
+                next.push(pid);
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        for &pid in &next {
+            // A session/group leader's own group first, then the pid itself.
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+        frontier = next;
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn sweep_descendants(_root: i32) {}
+
+#[cfg(target_os = "linux")]
+fn proc_ppids() -> Vec<(i32, i32)> {
+    let mut v = Vec::new();
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return v;
+    };
+    for entry in dir.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<i32>().ok())
+        else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        // `pid (comm) state ppid ...`: comm can contain spaces and parentheses.
+        if let Some((_, rest)) = stat.rsplit_once(')') {
+            let mut fields = rest.split_whitespace();
+            let _state = fields.next();
+            if let Some(ppid) = fields.next().and_then(|s| s.parse::<i32>().ok()) {
+                v.push((pid, ppid));
+            }
+        }
+    }
+    v
 }
 
 /// Child plus its process-group id. The group id is disarmed before any reap, so a reused
 /// numeric id is never signalled.
 struct Group {
-    child: Child,
+    child: Option<Child>,
     pid: i32,
 }
 
@@ -210,6 +369,12 @@ impl Group {
         Ok(unsafe { info.si_pid() } != 0)
     }
 
+    fn sweep_descendants(&mut self) {
+        if self.pid > 0 {
+            sweep_descendants(self.pid);
+        }
+    }
+
     /// SIGKILL the whole group. A group holding only an exited zombie returns EPERM on macOS
     /// and ESRCH once every member is gone; both are expected and ignored.
     fn kill(&mut self) {
@@ -220,8 +385,10 @@ impl Group {
         }
     }
 
-    /// Wait for the exit to be observable, then reap.
-    fn reap(&mut self, grace: Duration) -> io::Result<std::process::ExitStatus> {
+    /// Wait for the exit to be observable, then reap. A leader that is not reapable inside
+    /// `grace` (for example uninterruptible sleep) is handed to a background reaper so it can
+    /// never become a zombie; the exec still reports the failure.
+    fn reap(&mut self, grace: Duration) -> io::Result<ExitStatus> {
         if self.pid == 0 {
             return Err(io::Error::other("child already reaped"));
         }
@@ -231,12 +398,23 @@ impl Group {
                 break;
             }
             if Instant::now() >= deadline {
-                return Err(io::Error::other("child not reaped"));
+                if let Some(mut child) = self.child.take() {
+                    self.pid = 0;
+                    std::thread::spawn(move || {
+                        let _ = child.wait();
+                    });
+                }
+                return Err(io::Error::other(
+                    "child not reapable; handed to a background reaper",
+                ));
             }
-            thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(5));
         }
         self.pid = 0;
-        self.child.wait()
+        match self.child.take() {
+            Some(mut child) => child.wait(),
+            None => Err(io::Error::other("child already taken")),
+        }
     }
 }
 

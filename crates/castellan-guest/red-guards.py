@@ -1,0 +1,398 @@
+#!/usr/bin/env python3
+"""M4 red receipt: remove one guard at a time, prove the named test fails, restore.
+
+Run by `gate.sh red` on the MacBook, inside the shared verification lock. Every mutation is a
+single exact string replacement; `--check` verifies each string occurs exactly once without
+building anything (safe to run on the editing host).
+"""
+
+import os
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+
+# id, file, old, new, [(test binary, exact test name)], seconds before "still running" counts
+MUTATIONS = [
+    (
+        "M1 every read gets a wall-clock deadline from the transport",
+        "src/client.rs",
+        "        std::os::unix::net::UnixStream::set_read_timeout(self, timeout)",
+        "        let _ = (self, timeout);\n        Ok(())",
+        [("guards", "a_peer_that_stops_sending_hits_the_deadline")],
+        60,
+    ),
+    (
+        "M1 an endless chunk stream is bounded by a frame budget",
+        "src/client.rs",
+        "                    chunks += 1;\n"
+        "                    if chunks > MAX_CHUNKS {\n"
+        '                        return Err(self.fault(ProtoError::BadFrame("too many output chunks")));\n'
+        "                    }",
+        "                    chunks += 1;\n"
+        "                    if false && chunks > MAX_CHUNKS {\n"
+        '                        return Err(self.fault(ProtoError::BadFrame("too many output chunks")));\n'
+        "                    }",
+        [("guards", "an_endless_chunk_stream_is_bounded_by_frames")],
+        90,
+    ),
+    (
+        "M1 empty chunk is refused",
+        "src/client.rs",
+        "                    if data.is_empty() {\n"
+        '                        return Err(self.fault(ProtoError::BadFrame("empty output chunk")));\n'
+        "                    }",
+        "                    if false && data.is_empty() {\n"
+        '                        return Err(self.fault(ProtoError::BadFrame("empty output chunk")));\n'
+        "                    }",
+        [("guards", "an_empty_chunk_flood_is_refused_immediately")],
+        60,
+    ),
+    (
+        "M2 over-cap output is refused before the callback and immediately",
+        "src/client.rs",
+        "                    if dst.len() + data.len() > cap {",
+        "                    if false && dst.len() + data.len() > cap {",
+        [
+            ("guards", "over_cap_output_is_refused_at_once_not_drained_to_the_end"),
+            ("guards", "the_callback_never_sees_a_byte_past_the_cap"),
+        ],
+        60,
+    ),
+    (
+        "M2 node output cap is min(request, limits.max_output)",
+        "src/client.rs",
+        "        let out_cap = (req.stdout_cap as usize).min(self.limits.max_output);\n"
+        "        let err_cap = (req.stderr_cap as usize).min(self.limits.max_output);",
+        "        let out_cap = req.stdout_cap as usize;\n"
+        "        let err_cap = req.stderr_cap as usize;",
+        [("guards", "the_node_enforces_its_own_output_cap_over_the_requested_one")],
+        60,
+    ),
+    (
+        "M2 exit total cannot be smaller than the bytes that arrived",
+        "src/client.rs",
+        "                    if exit.stdout_total < kept_out || exit.stderr_total < kept_err {",
+        "                    if false && (exit.stdout_total < kept_out || exit.stderr_total < kept_err) {",
+        [("guards", "an_exit_total_smaller_than_the_bytes_that_arrived_is_refused")],
+        60,
+    ),
+    (
+        "M2 truncation flag must agree with the totals",
+        "src/client.rs",
+        "                    if exit.stdout_truncated != (exit.stdout_total > kept_out)",
+        "                    if false && exit.stdout_truncated != (exit.stdout_total > kept_out)",
+        [("guards", "a_truncation_flag_that_contradicts_the_totals_is_refused")],
+        60,
+    ),
+    (
+        "M2 exit may not carry both a code and a signal",
+        "src/client.rs",
+        "                    if exit.code.is_some() && exit.signal.is_some() {",
+        "                    if false && exit.code.is_some() && exit.signal.is_some() {",
+        [("guards", "an_exit_with_both_a_code_and_a_signal_is_refused")],
+        60,
+    ),
+    (
+        "M2 Limits.max_file is read and enforced on get",
+        "src/client.rs",
+        "        let max = max.min(self.limits.max_file);",
+        "        let max = max;",
+        [("guards", "get_refuses_more_than_limits_max_file_even_when_the_caller_asks_for_more")],
+        60,
+    ),
+    (
+        "m1 a protocol fault poisons the client",
+        "src/client.rs",
+        "        if !matches!(e, ProtoError::Remote { .. }) {\n            self.poisoned = true;\n        }",
+        "        if !matches!(e, ProtoError::Remote { .. }) {\n            self.poisoned = false;\n        }",
+        [("guards", "a_wrong_id_on_a_response_refuses_and_poisons_the_client")],
+        60,
+    ),
+    (
+        "M4 wrong-id refusal on a response frame",
+        "src/client.rs",
+        "        if frame.id != id {\n"
+        '            return Err(self.fault(ProtoError::BadFrame("response for another request")));\n'
+        "        }",
+        "        if false && frame.id != id {\n"
+        '            return Err(self.fault(ProtoError::BadFrame("response for another request")));\n'
+        "        }",
+        [("guards", "get_refuses_a_chunk_for_another_request")],
+        60,
+    ),
+    (
+        "M4 unexpected response kind to exec",
+        "src/client.rs",
+        '                _ => return Err(self.fault(ProtoError::BadFrame("unexpected response to exec"))),',
+        "                _ => {}",
+        [("guards", "an_unexpected_response_kind_is_refused")],
+        60,
+    ),
+    (
+        "M4 get refuses more than its max",
+        "src/client.rs",
+        "                    if out.len() + data.len() > max {",
+        "                    if false && out.len() + data.len() > max {",
+        [("guards", "get_refuses_more_than_its_max")],
+        60,
+    ),
+    (
+        "M4 get total must equal the bytes that arrived",
+        "src/client.rs",
+        "                    if total != out.len() as u64 {",
+        "                    if false && total != out.len() as u64 {",
+        [("guards", "get_refuses_a_total_that_disagrees_with_the_bytes_that_arrived")],
+        60,
+    ),
+    (
+        "M4 put refuses a frame for another request",
+        "src/server.rs",
+        "        let frame = proto::read_frame(s, policy.max_frame)?;\n        if frame.id != id {",
+        "        let frame = proto::read_frame(s, policy.max_frame)?;\n        if false && frame.id != id {",
+        [("guards", "a_put_frame_for_another_request_is_refused")],
+        45,
+    ),
+    (
+        "M4 put refuses an unexpected frame kind",
+        "src/server.rs",
+        "            _ => {\n"
+        "                temp.take();\n"
+        '                let _ = send_error(s, id, code::BAD_FRAME, "unexpected frame during put");\n'
+        '                return Err(ProtoError::BadFrame("unexpected frame during put"));\n'
+        "            }",
+        "            _ => break,",
+        [("guards", "an_unexpected_frame_during_put_is_refused")],
+        60,
+    ),
+    (
+        "M4 put refuses more bytes than declared",
+        "src/server.rs",
+        "                } else if written.saturating_add(len) > declared {",
+        "                } else if false && written.saturating_add(len) > declared {",
+        [("guards", "a_put_with_more_bytes_than_declared_is_refused")],
+        60,
+    ),
+    (
+        "M4 put drains a refused stream only up to a bound",
+        "src/server.rs",
+        "                    if drained_bytes > declared || drained_frames > declared.saturating_add(2) {",
+        "                    if false && (drained_bytes > declared || drained_frames > declared.saturating_add(2)) {",
+        [("guards", "a_refused_put_that_keeps_streaming_is_cut_off")],
+        45,
+    ),
+    (
+        "M4 exec clears the agent environment",
+        "src/exec.rs",
+        "    cmd.env_clear();",
+        "    // cmd.env_clear();  // mutated: the agent's environment leaks",
+        [("guards", "exec_clears_the_agent_environment")],
+        60,
+    ),
+    (
+        "M4 temp-then-rename protects an existing file",
+        "src/server.rs",
+        "        let path = temp_path(target, id);\n"
+        "        let file = OpenOptions::new()\n"
+        "            .write(true)\n"
+        "            .create_new(true)\n"
+        "            .mode(0o600)\n"
+        "            .open(&path)?;",
+        "        let path = target.to_path_buf();\n"
+        "        let file = OpenOptions::new()\n"
+        "            .write(true)\n"
+        "            .create(true)\n"
+        "            .truncate(true)\n"
+        "            .mode(0o600)\n"
+        "            .open(&path)?;",
+        [("guards", "a_refused_put_never_touches_an_existing_file")],
+        60,
+    ),
+    (
+        "M4 quiesce action outside the wire enum is refused",
+        "src/proto.rs",
+        '            _ => Err(ProtoError::BadPayload("not a quiesce action")),',
+        "            _ => Ok(QuiesceAction::Freeze),",
+        [("guards", "a_quiesce_action_outside_the_wire_enum_is_refused")],
+        60,
+    ),
+    (
+        "m2 a framing fault is reported under id 0",
+        "src/server.rs",
+        "                let _ = send_error(s, 0, e.code(), &e.to_string());",
+        "                let _ = send_error(s, last, e.code(), &e.to_string());",
+        [("guards", "a_framing_fault_is_reported_under_reserved_id_zero")],
+        60,
+    ),
+    (
+        "m3 an error code above u16::MAX is carried whole",
+        "src/proto.rs",
+        "        let code = d.u32()?;\n        let message = String::from_utf8_lossy",
+        "        let code = d.u32()? as u16 as u32;\n        let message = String::from_utf8_lossy",
+        [("guards", "an_error_code_above_u16_max_is_carried_whole")],
+        60,
+    ),
+    (
+        "m13 an invalid env key is refused at decode",
+        "src/proto.rs",
+        "            if k.is_empty() || k.contains('=') || k.contains('\\0') || v.contains('\\0') {",
+        "            if false {",
+        [("guards", "an_env_key_with_an_equals_sign_is_refused")],
+        60,
+    ),
+    (
+        "m4 the temp file is removed on every exit path",
+        "src/server.rs",
+        "        if self.armed {\n"
+        "            self.file.take();\n"
+        "            let _ = std::fs::remove_file(&self.path);\n"
+        "        }",
+        "        if self.armed {\n            self.file.take();\n        }",
+        [
+            ("guards", "a_refused_put_never_touches_an_existing_file"),
+            ("guards", "a_put_that_breaks_mid_stream_leaves_no_temp_file"),
+        ],
+        60,
+    ),
+    (
+        "m5 the put mode is exact, not umask-reduced",
+        "src/server.rs",
+        "            f.set_permissions(Permissions::from_mode(mode & 0o777))?;",
+        "            let _ = (f, mode);",
+        [("guards", "a_put_writes_exactly_the_mode_it_was_given_not_a_umasked_one")],
+        60,
+    ),
+    (
+        "m6 get accepts a regular file only",
+        "src/server.rs",
+        "    if !meta.file_type().is_file() {",
+        "    if false && !meta.file_type().is_file() {",
+        [("guards", "get_refuses_a_fifo_instead_of_blocking_forever")],
+        45,
+    ),
+    (
+        "m6 get opens with O_NOFOLLOW|O_NONBLOCK",
+        "src/server.rs",
+        "        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)",
+        "        .custom_flags(libc::O_CLOEXEC)",
+        [("guards", "get_refuses_a_symlink_instead_of_following_it")],
+        60,
+    ),
+    (
+        "M3 the drain after a setsid escape is time-bounded",
+        "src/exec.rs",
+        "        if now >= drain_deadline {\n            drain_uncertain = true;\n            break;\n        }",
+        "        if false && now >= drain_deadline {\n            drain_uncertain = true;\n            break;\n        }",
+        [("escapes", "a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed")],
+        90,
+    ),
+]
+
+
+def check():
+    bad = 0
+    for name, path, old, _new, _tests, _timeout in MUTATIONS:
+        text = open(os.path.join(ROOT, path), encoding="utf-8").read()
+        n = text.count(old)
+        if n != 1:
+            print("MUTATION %r: %d matches in %s" % (name, n, path))
+            bad += 1
+    print("checked %d mutations, %d bad" % (len(MUTATIONS), bad))
+    return 1 if bad else 0
+
+
+def listed(binary):
+    p = subprocess.run(
+        ["cargo", "test", "--locked", "--test", binary, "--", "--list"],
+        cwd=ROOT,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    names = set()
+    for line in p.stdout.splitlines():
+        if line.endswith(": test"):
+            names.add(line[: -len(": test")].strip())
+    return names
+
+
+def run(binary, test, timeout):
+    cmd = ["cargo", "test", "--locked", "--test", binary, "--", "--exact", test]
+    p = subprocess.Popen(
+        cmd,
+        cwd=ROOT,
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        out, _ = p.communicate(timeout=timeout)
+        return p.returncode, out
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, 9)
+        p.communicate()
+        return 124, "killed after %ds" % timeout
+
+
+def main():
+    if "--check" in sys.argv:
+        sys.exit(check())
+
+    print("building the test binaries", flush=True)
+    rc, out = run("guards", "no_such_test_just_build", 600)
+    # `cargo test` builds before it filters; a "0 filtered out" run is fine.
+    if "error" in out and ("error[E" in out or "could not compile" in out):
+        print(out)
+        print("red-guards: the tree does not build")
+        return 1
+
+    # A mutation whose named test does not exist would "pass" red by running zero tests.
+    listed_names = {}
+    for binary in sorted({b for _n, _p, _o, _w, ts, _t in MUTATIONS for b, _ in ts}):
+        listed_names[binary] = listed(binary)
+    missing = []
+    for name, _path, _old, _new, tests, _timeout in MUTATIONS:
+        for binary, test in tests:
+            if test not in listed_names[binary]:
+                missing.append("%s -> %s::%s (no such test)" % (name, binary, test))
+                print("MISSING TEST %s::%s" % (binary, test), flush=True)
+    if missing:
+        print("red-guards: refusing to run, named tests are missing")
+        return 1
+
+    failures = []
+    for name, path, old, new, tests, timeout in MUTATIONS:
+        full = os.path.join(ROOT, path)
+        original = open(full, encoding="utf-8").read()
+        assert original.count(old) == 1, "mutation target moved: %s" % name
+        print("\n== %s" % name, flush=True)
+        try:
+            open(full, "w", encoding="utf-8").write(original.replace(old, new, 1))
+            for binary, test in tests:
+                rc, out = run(binary, test, timeout)
+                tail = "\n".join(out.strip().splitlines()[-3:])
+                if rc == 0:
+                    print("STILL GREEN %s::%s" % (binary, test), flush=True)
+                    failures.append((name, test, "still green"))
+                elif "error[E" in out or "could not compile" in out:
+                    print("INVALID (does not compile) %s::%s\n%s" % (binary, test, tail), flush=True)
+                    failures.append((name, test, "compile error"))
+                else:
+                    print("RED %s::%s rc=%d (as required)\n%s" % (binary, test, rc, tail), flush=True)
+        finally:
+            open(full, "w", encoding="utf-8").write(original)
+
+    # Rebuild from the restored sources: a restored file whose mtime ties a build output can
+    # otherwise leave the next run executing a mutated object file.
+    print("\nrebuilding from the restored sources", flush=True)
+    run("guards", "no_such_test_just_build", 600)
+
+    print("\nred-guards: %d mutations, %d failures" % (len(MUTATIONS), len(failures)))
+    for name, test, why in failures:
+        print("  FAILED %s -> %s (%s)" % (name, test, why))
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
