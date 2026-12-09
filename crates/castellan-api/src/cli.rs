@@ -45,6 +45,12 @@ pub async fn run(base: &str, token: &str, args: &[String]) -> Result<(u16, Strin
                 let ttl: u64 = ttl.parse().map_err(|_| Error::BadRequest("invalid_ttl"))?;
                 body["ttl_seconds"] = json!(ttl);
             }
+            if let Some(approval) = flags.get("approval") {
+                body["approval"] = json!(approval);
+            }
+            if let Some(class) = flags.get("resource-class") {
+                body["resource_class"] = json!(class);
+            }
             send(
                 base,
                 token,

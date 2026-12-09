@@ -1,6 +1,6 @@
 mode=tests
 + date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version && pg_ctl --version
-Wed Dec  9 11:14:45 UTC 2026
+Wed Dec  9 15:50:36 UTC 2026
 26.6.2
 arm64
 rustc 1.100.0 (0ef1bc386 2026-11-09)
@@ -20,28 +20,29 @@ rc=0
 + shasum -a 256 Cargo.toml Cargo.lock src/*.rs tests/*.rs migrations/*.sql gate.sh red.py
 1df2d602212a3f94bd68abe79e8dfb55d37af7eb39216eeb1b3106f92cc082d3  Cargo.toml
 beed211e9c018e82a599748701f54d1779bf130efe50de4ae1fcf506b2dadf05  Cargo.lock
-01951db9dd381598e07bcee06a1c138a21dacd2dc1fcd631250562ddeed7a5ea  src/adapter.rs
+3177be3ddf47eab62a3d646cb5086ed1cab5f7afa925f7fdd8508c6577df2a88  src/adapter.rs
 b92af0a0bc480fafecbc749151b9296732f40cd8cc0538b3b5e5514cefa58ef2  src/auth.rs
-2e117ad41e1d5f1f0b4eb702832fa055524e479a7b957f406da356e70da5628e  src/catalog.rs
-44ebe01f71dc1d01748c0c8273e4efe06d307af85b8d6ead19871d8df845dc47  src/cli.rs
-4c5e961029c0a7337830cd6a0dac92d0c8dae3b84c188de7962a4c88a411a6d4  src/http.rs
+e4ffe53bfecd4ac05f9cbcf11bf6d65dee441aa117d23ec0b2fad90a4e38a0b3  src/catalog.rs
+d911c50f3ab9feef6a93db815943e3cf1d10c10a841e999c3f4e71ae066a961c  src/cli.rs
+9f9b8e0f553940c04c99f4c67c8391f58c7b979a5afc1714ffe600b8e5f5fbf9  src/http.rs
 098630a92d2eb4d2e20ae1abf2ceb0d08c1cf4d106e8830310042dde18dd18ef  src/lib.rs
-8e63a9ea2ea93b183d8695af798427c90977ca2eb3793b57c0f2b892d40cbd4e  src/main.rs
-44c46a77ee553cdf8cdd494a7f0cfaec37b0bc82d72bdc9640a921a929c09be6  tests/api.rs
+f9ef2209a11b3f0cc2274c4210e94673da3b2e968a408bcc2b54df4521015757  src/main.rs
+36efb1eec3b2d56ca46638aabe776ac2c7cbef05fbe0f37b5dde84fa5ed23822  tests/api.rs
 c374d5434a24f0404020f058d078dbc921dd14e1327ba1233900420e2adcafb7  migrations/0001_catalog.sql
+899321425d639a49a6db446465a20dfe97fd1c4bd598c550121b0d3508514a6d  migrations/0002_approvals_leases.sql
 2e430a615a5b88fefac9a4ddc0987016f47b648417f85bdbc27956eb8ebbfcfe  gate.sh
-e46e70e8b23a8ae3a1e4facb76b5745e979d732ed1400881e2e865784d02a531  red.py
+77ed6307fa84e575ec57563abccd0887d67277f2bac27e8e5f015f2ccf8985e1  red.py
 rc=0
-throwaway Postgres 53781 created in a run-owned directory
+throwaway Postgres 62073 created in a run-owned directory
 filter=a_first_exec_that_loses_the_claim (a filter that matches nothing exits 0: read the counts)
 + cargo test --locked --no-fail-fast -- --nocapture a_first_exec_that_loses_the_claim
    Compiling castellan-api v0.1.0 (/Users/rpw/castellan-work/api)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.54s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.65s
      Running unittests src/lib.rs (target/debug/build/castellan-api/5416a27eaa2a6250/out/castellan_api-5416a27eaa2a6250)
 
 running 0 tests
 
-test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 21 filtered out; finished in 0.00s
 
      Running unittests src/main.rs (target/debug/build/castellan-api/f82521de57e31880/out/castellan_api-f82521de57e31880)
 
@@ -53,8 +54,10 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
 running 1 test
 
-thread 'a_first_exec_that_loses_the_claim_does_not_exec' (70504326) panicked at tests/api.rs:295:13:
-the handler's claim never queued behind the row lock; ["83475 idle Client:ClientRead running select s.id, i.name, s.kind, s.status, s.created_at\n        "]
+thread 'a_first_exec_that_loses_the_claim_does_not_exec' (71125508) panicked at tests/api.rs:3121:5:
+assertion `left == right` failed: {"exit_code":0,"stderr":"","stdout":"fake: true\n","truncated":false}
+  left: 200
+ right: 409
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 test a_first_exec_that_loses_the_claim_does_not_exec ... FAILED
 
@@ -63,7 +66,7 @@ failures:
 failures:
     a_first_exec_that_loses_the_claim_does_not_exec
 
-test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 54 filtered out; finished in 20.12s
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 70 filtered out; finished in 0.07s
 
 error: test failed, to rerun pass `--test api`
    Doc-tests castellan_api

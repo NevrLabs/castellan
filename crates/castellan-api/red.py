@@ -133,18 +133,23 @@ CASES = {
             "            if false {\n                return Ok((status, text));\n            }\n",
         )
     ],
-    # M10: the tenant predicate on snapshot, branch, file and lease lookups.
-    "tenant-paths": [
+    # M10: the tenant predicate on snapshot, branch, file and lease lookups, one per case so
+    # a single revert cannot hide behind another.
+    "tenant-paths-sandbox": [
         (
             "src/catalog.rs",
             '                 where s.tenant_id = $1 and s.id = $2",',
             '                 where ($1::text is not null) and s.id = $2",',
         ),
+    ],
+    "tenant-paths-snapshot": [
         (
             "src/catalog.rs",
             '                 where tenant_id = $1 and id = $2 and state = \'committed\'",',
             '                 where ($1::text is not null) and id = $2 and state = \'committed\'",',
         ),
+    ],
+    "tenant-paths-lease": [
         (
             "src/catalog.rs",
             '                "select id, sandbox_id, fencing_token, expires_at, released_at, created_at\n'
@@ -185,7 +190,7 @@ CASES = {
             "                    .db\n"
             "                    .set_status(&tenant, &sandbox_id, Status::Stopped)\n"
             "                    .await;\n"
-            "                return Err(e);\n"
+            "                return Err(snapshot_failure(e, \"snapshot_committed_restart_failed\"));\n"
             "            }\n",
             "            Err(_) => Status::Running, // red: the row claims a running guest\n",
         )
@@ -270,21 +275,36 @@ CASES = {
             "    {\n",
         )
     ],
-    # P5: the first exec's compare-and-set is never taken, so a claimed row is exec'd.
+    # P5: the first exec's compare-and-set runs but its result is ignored, so a claimed row
+    # is still exec'd. The statement runs, so the check queues and the red lands on the 409.
     "exec-claim": [
         (
             "src/http.rs",
             "    if sandbox.status == Status::Ready\n"
             "        && !state\n"
             "            .db\n"
-            "            .set_status_from(&principal.tenant_id, &id, Status::Ready, Status::Running)\n",
-            "    if false\n"
-            "        && !state\n"
+            "            .set_status_from(&principal.tenant_id, &id, Status::Ready, Status::Running)\n"
+            "            .await?\n"
+            "    {\n"
+            "        let now = state\n"
             "            .db\n"
-            "            .set_status_from(&principal.tenant_id, &id, Status::Ready, Status::Running)\n",
+            "            .sandbox(&principal.tenant_id, &id)\n"
+            "            .await?\n"
+            "            .ok_or(Error::NotFound)?;\n"
+            "        if now.status != Status::Running {\n"
+            "            return Err(Error::Conflict(\"sandbox_not_ready\"));\n"
+            "        }\n"
+            "    }\n",
+            "    if sandbox.status == Status::Ready {\n"
+            "        let _ = state\n"
+            "            .db\n"
+            "            .set_status_from(&principal.tenant_id, &id, Status::Ready, Status::Running)\n"
+            "            .await?;\n"
+            "    }\n",
         )
     ],
-    # P4: the start route's claim is never taken, so a moved row is started anyway.
+    # P4: the start route's claim runs but its result is ignored, so a moved row is started
+    # anyway. The statement runs, so the check queues and the red lands on the 409.
     "start-claim": [
         (
             "src/http.rs",
@@ -292,12 +312,13 @@ CASES = {
             "                .db\n"
             "                .set_status_from(&principal.tenant_id, &id, Status::Stopped, Status::Running)\n"
             "                .await?\n"
-            "            {\n",
-            "            if false && !state\n"
+            "            {\n"
+            "                return Err(Error::Conflict(\"sandbox_busy\"));\n"
+            "            }\n",
+            "            let _ = state\n"
             "                .db\n"
             "                .set_status_from(&principal.tenant_id, &id, Status::Stopped, Status::Running)\n"
-            "                .await?\n"
-            "            {\n",
+            "                .await?;\n",
         )
     ],
     # P5: `serve` no longer reconciles before it answers.
@@ -334,6 +355,262 @@ CASES = {
             "            | Error::AdapterStatus(c) => c,\n",
             "            | Error::Deadline(c) => c,\n"
             "            Error::AdapterStatus(_) => \"adapter_failure\",\n",
+        )
+    ],
+    # Q1: the start undo is dropped, so a failed start leaves `running` over a stopped guest.
+    "start-undo": [
+        (
+            "src/http.rs",
+            "        let _ = state\n"
+            "            .db\n"
+            "            .set_status_from(&tenant, &id, Status::Running, Status::Stopped)\n"
+            "            .await;\n",
+            "        let _ = (&tenant, &id); // red: the claim is not undone\n",
+        )
+    ],
+    # Q2/Q4(b): a commit failure keeps `snapshotting`, the pending row and the key.
+    "commit-failure-cleanup": [
+        (
+            "src/http.rs",
+            "        eprintln!(\"castellan-api: snapshot commit failed: {e}\");\n"
+            "        let _ = state\n"
+            "            .db\n"
+            "            .set_status(&tenant, &sandbox_id, Status::Stopped)\n"
+            "            .await;\n"
+            "        fail_snapshot(&state, &principal, &key, &tenant, &snapshot_id).await;\n"
+            "        return Err(Error::AdapterStatus(\"snapshot_not_published\"));\n",
+            "        // red: nothing is settled or freed\n"
+            "        return Err(Error::AdapterStatus(\"snapshot_not_published\"));\n",
+        )
+    ],
+    # Q4(c): the status guard is skipped, so a moved row reaches the edge table and leaks a
+    # pending snapshot and its key.
+    "snapshot-status-guard": [
+        (
+            "src/http.rs",
+            "    if !matches!(status, Status::Ready | Status::Running | Status::Stopped) {\n",
+            "    if false && !matches!(status, Status::Ready | Status::Running | Status::Stopped) {\n",
+        )
+    ],
+    # Q4(e): a stopped row is stopped again (the capture block runs for every state).
+    "snapshot-stopped-restop": [
+        (
+            "src/http.rs",
+            "    if matches!(status, Status::Ready | Status::Running) {\n",
+            "    if true {\n",
+        )
+    ],
+    # Q4(h): the compensating destroy of a created guest is skipped.
+    "compensating-destroy-create": [
+        (
+            "src/http.rs",
+            "        if !destroy_guest(&state, &principal.tenant_id, &id).await {\n"
+            "            eprintln!(\n"
+            "                \"castellan-api: compensating destroy failed for create {} ({e})\",\n"
+            "                id\n"
+            "            );\n"
+            "        }\n",
+            "        if false && !destroy_guest(&state, &principal.tenant_id, &id).await {\n"
+            "            eprintln!(\"red\");\n"
+            "        }\n",
+        )
+    ],
+    # Q4(h): the compensating destroy of a branch guest is skipped.
+    "compensating-destroy-branch": [
+        (
+            "src/http.rs",
+            "        if !destroy_guest(&state, &principal.tenant_id, &id).await {\n"
+            "            eprintln!(\n"
+            "                \"castellan-api: compensating destroy failed for branch {} ({e})\",\n"
+            "                id\n"
+            "            );\n"
+            "        }\n",
+            "        if false && !destroy_guest(&state, &principal.tenant_id, &id).await {\n"
+            "            eprintln!(\"red\");\n"
+            "        }\n",
+        )
+    ],
+    # Q4(d): the branch's unfenced-guest code falls back to a plain adapter failure.
+    "branch-fence-code": [
+        (
+            "src/http.rs",
+            "            // Same as create: the branch booted, the fence failed and the destroy failed, so\n"
+            "            // the guest may still be running.\n"
+            "            \"fence_failed_guest_running\"\n",
+            "            \"adapter_failure\"\n",
+        )
+    ],
+    # Q4(f): the snapshot task is awaited inline, so a dropped request drops the work.
+    "snapshot-spawn": [
+        (
+            "src/http.rs",
+            "            let task = tokio::spawn(snapshot_now(\n"
+            "                state.clone(),\n"
+            "                principal.clone(),\n"
+            "                key,\n"
+            "                spec,\n"
+            "                sandbox.status,\n"
+            "            ));\n"
+            "            task.await.map_err(join)??;\n",
+            "            snapshot_now(state.clone(), principal.clone(), key, spec, sandbox.status)\n"
+            "                .await?;\n",
+        )
+    ],
+    # Q4(f): the branch task is awaited inline, so a dropped request drops the work.
+    "branch-spawn": [
+        (
+            "src/http.rs",
+            "            let task = tokio::spawn(branch_now(state.clone(), principal.clone(), key, spec));\n"
+            "            // The key is freed inside the task: a dropped request future must not spend it.\n"
+            "            task.await.map_err(join)??;\n",
+            "            // red: awaited inline, so a dropped request drops the work\n"
+            "            branch_now(state.clone(), principal.clone(), key, spec).await?;\n",
+        )
+    ],
+    # Q4: the caller's byte cap is not clamped to EXEC_CAP.
+    "exec-cap-clamp": [
+        (
+            "src/http.rs",
+            "        limit: body.max_bytes.unwrap_or(EXEC_CAP).min(EXEC_CAP),\n",
+            "        limit: body.max_bytes.unwrap_or(EXEC_CAP),\n",
+        )
+    ],
+    # Q4: a single argument longer than 4096 bytes is accepted.
+    "argv-length": [
+        (
+            "src/http.rs",
+            "    if body.argv.is_empty() || body.argv.len() > 64 || body.argv.iter().any(|a| a.len() > 4096) {\n",
+            "    if body.argv.is_empty() || body.argv.len() > 64 {\n",
+        )
+    ],
+    # Q4: the token list ignores its cursor.
+    "token-cursor": [
+        (
+            "src/catalog.rs",
+            "                   and ($3::bigint is null or (created_at, id) < ($3::bigint, $4::text))\n",
+            "                   and ($3::bigint is null or true)\n",
+        )
+    ],
+    # A4b: an agent-issued approval passes the human check.
+    "approval-not-human": [
+        ("src/catalog.rs", "    if kind != \"human\" {\n", "    if false {\n")
+    ],
+    # A4b: an expired approval passes.
+    "approval-expired": [
+        ("src/catalog.rs", "    if expires_at <= now {\n", "    if false {\n")
+    ],
+    # A4b: an approval for another image passes.
+    "approval-image": [
+        ("src/catalog.rs", "    if approval_image != image_id {\n", "    if false {\n")
+    ],
+    # A4b: an approval for another resource class passes.
+    "approval-class": [
+        ("src/catalog.rs", "    if approval_class != resource_class {\n", "    if false {\n")
+    ],
+    # A4b: a TTL above the approval's ceiling passes.
+    "approval-ttl": [
+        ("src/catalog.rs", "    if ttl > max_ttl {\n", "    if false {\n")
+    ],
+    # A4b: both create count guards are ignored, so a 1/1 grant is never exhausted and a race
+    # creates two sandboxes.
+    "approval-counts": [
+        (
+            "src/catalog.rs",
+            "    if lifetime >= max_lifetime as i64 {\n",
+            "    if false {\n",
+        ),
+        (
+            "src/catalog.rs",
+            "    if concurrent >= max_concurrent as i64 {\n",
+            "    if false {\n",
+        ),
+    ],
+    # A4b: expiry destroys before revoking (the revoke is skipped).
+    "sweep-revoke": [
+        (
+            "src/http.rs",
+            "        db.revoke_lease(&lease.tenant_id, &lease.id, now).await?;\n",
+            "        // red: access is not revoked before the destroy\n",
+        )
+    ],
+    # A4b: the failed-row sweep does not call the adapter.
+    "failed-sweep-destroy": [
+        (
+            "src/http.rs",
+            "        match adapter.destroy(&tenant, &id) {\n",
+            "        match Ok::<(), AdapterError>(()) {\n",
+        )
+    ],
+    # A4b: publication accepts an approval not issued by a human.
+    "publication-human": [
+        (
+            "src/catalog.rs",
+            "                   and p.kind = 'human' and a.expires_at > $4\",\n",
+            "                   and p.kind is not null and a.expires_at > $4\",\n",
+        )
+    ],
+    # A4b: the dead create keeps its lease.
+    "reconcile-lease-release": [
+        (
+            "src/catalog.rs",
+            "        tx.execute(\n"
+            "            \"update lease set released_at = $1\n"
+            "             where released_at is null\n"
+            "               and sandbox_id in (select id from sandbox where status = 'creating')\",\n"
+            "            &[&now],\n"
+            "        )\n"
+            "        .await\n"
+            "        .map_err(db)?;\n",
+            "        // red: the dead create keeps an active lease\n",
+        )
+    ],
+    # A4b: serve does not replay expiries.
+    "serve-expiry-sweep": [
+        (
+            "src/http.rs",
+            "    if let Err(e) = sweep_leases(&db, adapter.as_ref(), now).await {\n"
+            "        eprintln!(\"castellan-api: lease sweep: {e}\");\n"
+            "    }\n",
+            "    // red: serve does not replay expiries\n",
+        )
+    ],
+    # Q2: the capture-failure code collapses back to a plain adapter failure.
+    "snapshot-code": [
+        (
+            "src/http.rs",
+            "        return Err(snapshot_failure(e, \"snapshot_failed_sandbox_stopped\"));\n",
+            "        return Err(Error::Adapter(\"red\".into()));\n",
+        )
+    ],
+    # Q3: the fake execs a stopped guest instead of refusing it.
+    "fake-guest-stopped": [
+        (
+            "src/adapter.rs",
+            "        // Exec does not boot: the catalog's first exec moves `ready` to `running`, and the\n"
+            "        // guest was already running from `create`. A stopped guest has no process to exec.\n"
+            "        if !guest.running {\n"
+            "            return Err(AdapterError::Failed(\"guest_stopped\"));\n"
+            "        }\n",
+            "        // red: a stopped guest is exec'd anyway\n",
+        )
+    ],
+    # Q4: `bind` no longer applies the loopback rule.
+    "bind-loopback": [
+        (
+            "src/http.rs",
+            "pub async fn bind(addr: SocketAddr) -> Result<tokio::net::TcpListener> {\n"
+            "    loopback_only(addr)?;\n",
+            "pub async fn bind(addr: SocketAddr) -> Result<tokio::net::TcpListener> {\n",
+        )
+    ],
+    # A4b: serve does not sweep failed rows.
+    "serve-failed-sweep": [
+        (
+            "src/http.rs",
+            "    if let Err(e) = sweep_failed(&db, adapter.as_ref()).await {\n"
+            "        eprintln!(\"castellan-api: failed-row sweep: {e}\");\n"
+            "    }\n",
+            "    // red: serve does not sweep failed rows\n",
         )
     ],
 }

@@ -16,8 +16,12 @@ use tokio_postgres::{Client, NoTls, Transaction};
 
 use crate::{Error, Result, Status, now_ms};
 
-pub const SCHEMA_VERSION: i32 = 1;
-const DDL: &str = include_str!("../migrations/0001_catalog.sql");
+pub const SCHEMA_VERSION: i32 = 2;
+const DDL: &str = concat!(
+    include_str!("../migrations/0001_catalog.sql"),
+    "\n",
+    include_str!("../migrations/0002_approvals_leases.sql"),
+);
 
 /// The exact shape this build writes. Startup compares it with the live catalog, so a
 /// catalog created by a different build of the same version is refused instead of used.
@@ -76,6 +80,7 @@ const EXPECTED_COLUMNS: &[(&str, &[&str])] = &[
             "expires_at",
             "released_at",
             "created_at",
+            "revoked_at",
         ],
     ),
     (
@@ -93,6 +98,7 @@ const EXPECTED_COLUMNS: &[(&str, &[&str])] = &[
             "created_by",
             "created_at",
             "updated_at",
+            "approval_id",
         ],
     ),
     (
@@ -168,6 +174,37 @@ pub struct Lease {
     /// Every list item carries the position a client pages from; without it `/v1/leases`
     /// rows past the first page were unreachable.
     pub created_at: i64,
+}
+
+/// One approval row, as the gate and the two approval routes read it.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Approval {
+    pub id: String,
+    pub issued_by: String,
+    pub image: String,
+    pub resource_class: String,
+    pub max_ttl_seconds: i64,
+    pub max_concurrent: i32,
+    pub max_lifetime: i32,
+    pub expires_at: i64,
+    pub created_at: i64,
+}
+
+/// An active lease whose TTL has run out: the sweep revokes it, then destroys the guest.
+#[derive(Debug, Clone)]
+pub struct ExpiredLease {
+    pub id: String,
+    pub tenant_id: String,
+    pub sandbox_id: String,
+}
+
+/// What one sweep did, so the caller can log a failure instead of hiding it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SweepReport {
+    pub seen: usize,
+    pub destroyed: usize,
+    /// Sandbox ids whose guest could not be destroyed. Empty is success.
+    pub failed: Vec<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -310,6 +347,16 @@ impl Db {
         )
         .await
         .map_err(db)?;
+        // A create that died before its guest booted leaves the lease `reserve_sandbox`
+        // wrote. It never granted access to anything, so release it with the row.
+        tx.execute(
+            "update lease set released_at = $1
+             where released_at is null
+               and sandbox_id in (select id from sandbox where status = 'creating')",
+            &[&now],
+        )
+        .await
+        .map_err(db)?;
         tx.execute(
             "update sandbox set status = 'failed', updated_at = $1 where status = 'creating'",
             &[&now],
@@ -426,6 +473,11 @@ impl Db {
         rows.into_iter().map(row_to_sandbox).collect()
     }
 
+    /// Reserves the key, the sandbox row and its lease. The approval gate runs here, in the
+    /// same transaction and after the replay check: a replay of a successful create is
+    /// answered even if its approval has since expired, while every new create locks its
+    /// approval row (`for update`) before counting, so a concurrent race consumes exactly
+    /// one.
     #[allow(clippy::too_many_arguments)]
     pub async fn reserve_sandbox(
         &self,
@@ -437,6 +489,9 @@ impl Db {
         id: &str,
         image_id: &str,
         kind: &str,
+        approval_id: Option<&str>,
+        resource_class: &str,
+        ttl_seconds: Option<i64>,
     ) -> Result<Reserve> {
         let mut client = self.client.lock().await;
         let tx = client.transaction().await.map_err(db)?;
@@ -450,10 +505,36 @@ impl Db {
                 None => Err(Error::Conflict("idempotency_race")),
             };
         }
+        let expires_at = gate(
+            &tx,
+            tenant,
+            approval_id,
+            image_id,
+            resource_class,
+            ttl_seconds,
+            now,
+        )
+        .await?;
         tx.execute(
-            "insert into sandbox (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at)
-             values ($1, $2, $3, $4, 'creating', $5, $6, $6)",
-            &[&id, &tenant, &image_id, &kind, &principal, &now],
+            "insert into sandbox
+               (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at, approval_id)
+             values ($1, $2, $3, $4, 'creating', $5, $6, $6, $7)",
+            &[&id, &tenant, &image_id, &kind, &principal, &now, &approval_id],
+        )
+        .await
+        .map_err(db)?;
+        // The lease is the TTL grant, written with the row so a create that dies is
+        // reconciled (the startup reconcile releases the leases of `creating` rows).
+        tx.execute(
+            "insert into lease (id, tenant_id, sandbox_id, fencing_token, expires_at, created_at)
+             values ($1, $2, $3, 1, $4, $5)",
+            &[
+                &format!("ls-{}", crate::random_hex(8)),
+                &tenant,
+                &id,
+                &expires_at,
+                &now,
+            ],
         )
         .await
         .map_err(db)?;
@@ -829,6 +910,322 @@ impl Db {
         tx.commit().await.map_err(db)?;
         Ok((tenant_id, principal_id, token_id, token))
     }
+
+    /// One approval, with its image name, as both approval routes answer it.
+    pub async fn approval(&self, tenant: &str, id: &str) -> Result<Option<Approval>> {
+        let client = self.client.lock().await;
+        let row = client
+            .query_opt(
+                "select a.id, a.issued_by, i.name, a.resource_class, a.max_ttl_seconds,
+                        a.max_concurrent, a.max_lifetime, a.expires_at, a.created_at
+                 from approval a
+                 join image i on i.id = a.image_id and i.tenant_id = a.tenant_id
+                 where a.tenant_id = $1 and a.id = $2",
+                &[&tenant, &id],
+            )
+            .await
+            .map_err(db)?;
+        row.map(row_to_approval).transpose()
+    }
+
+    /// A human's grant. Counts, TTL and expiry are validated by the handler; the database
+    /// only enforces that the issuer and image are in the same tenant.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn mint_approval(
+        &self,
+        tenant: &str,
+        issued_by: &str,
+        image_id: &str,
+        resource_class: &str,
+        max_ttl_seconds: i64,
+        max_concurrent: i32,
+        max_lifetime: i32,
+        expires_at: i64,
+    ) -> Result<Approval> {
+        let id = format!("apr-{}", crate::random_hex(8));
+        let now = now_ms();
+        let client = self.client.lock().await;
+        client
+            .execute(
+                "insert into approval
+                   (id, tenant_id, issued_by, image_id, resource_class, max_ttl_seconds,
+                    max_concurrent, max_lifetime, expires_at, created_at)
+                 values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+                &[
+                    &id,
+                    &tenant,
+                    &issued_by,
+                    &image_id,
+                    &resource_class,
+                    &max_ttl_seconds,
+                    &max_concurrent,
+                    &max_lifetime,
+                    &expires_at,
+                    &now,
+                ],
+            )
+            .await
+            .map_err(db)?;
+        drop(client);
+        self.approval(tenant, &id)
+            .await?
+            .ok_or_else(|| Error::Db("approval vanished after insert".into()))
+    }
+
+    /// Widen only: every ceiling is raised with `greatest`, never lowered, so a PATCH can
+    /// grant more and never quietly narrows an approval a create is relying on.
+    pub async fn widen_approval(
+        &self,
+        tenant: &str,
+        id: &str,
+        max_ttl_seconds: i64,
+        max_concurrent: i32,
+        max_lifetime: i32,
+        expires_at: i64,
+    ) -> Result<Approval> {
+        let client = self.client.lock().await;
+        let changed = client
+            .execute(
+                "update approval set
+                   max_ttl_seconds = greatest(max_ttl_seconds, $3),
+                   max_concurrent = greatest(max_concurrent, $4),
+                   max_lifetime   = greatest(max_lifetime, $5),
+                   expires_at     = greatest(expires_at, $6)
+                 where tenant_id = $1 and id = $2",
+                &[
+                    &tenant,
+                    &id,
+                    &max_ttl_seconds,
+                    &max_concurrent,
+                    &max_lifetime,
+                    &expires_at,
+                ],
+            )
+            .await
+            .map_err(db)?;
+        drop(client);
+        if changed != 1 {
+            return Err(Error::NotFound);
+        }
+        self.approval(tenant, id).await?.ok_or(Error::NotFound)
+    }
+
+    /// Publication needs a recorded human approval naming the image (§9: publishing a
+    /// snapshot's disk is an explicit operator act, never an agent's). The A2 publish route
+    /// is later; this is the store-level refusal it will call.
+    pub async fn image_publication_approved(
+        &self,
+        tenant: &str,
+        image_id: &str,
+        approval_id: &str,
+        now: i64,
+    ) -> Result<bool> {
+        let client = self.client.lock().await;
+        let row = client
+            .query_opt(
+                "select 1 from approval a
+                 join principal p on p.id = a.issued_by and p.tenant_id = a.tenant_id
+                 where a.tenant_id = $1 and a.id = $3 and a.image_id = $2
+                   and p.kind = 'human' and a.expires_at > $4",
+                &[&tenant, &image_id, &approval_id, &now],
+            )
+            .await
+            .map_err(db)?;
+        Ok(row.is_some())
+    }
+
+    /// Active leases whose TTL has run out, oldest first. The sweep revokes then destroys.
+    pub async fn expired_leases(&self, now: i64) -> Result<Vec<ExpiredLease>> {
+        let client = self.client.lock().await;
+        let rows = client
+            .query(
+                "select id, tenant_id, sandbox_id from lease
+                 where released_at is null and expires_at <= $1
+                 order by expires_at, id",
+                &[&now],
+            )
+            .await
+            .map_err(db)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| ExpiredLease {
+                id: r.get(0),
+                tenant_id: r.get(1),
+                sandbox_id: r.get(2),
+            })
+            .collect())
+    }
+
+    /// Step one of expiry: withdraw access. `released_at` stays null until the guest is
+    /// gone, so a failed destroy is retried and never looks released.
+    pub async fn revoke_lease(&self, tenant: &str, id: &str, now: i64) -> Result<()> {
+        let client = self.client.lock().await;
+        client
+            .execute(
+                "update lease set revoked_at = coalesce(revoked_at, $3)
+                 where tenant_id = $1 and id = $2 and released_at is null",
+                &[&tenant, &id, &now],
+            )
+            .await
+            .map_err(db)?;
+        Ok(())
+    }
+
+    /// Step two of expiry: the guest is gone, so the lease ends and the sandbox is destroyed.
+    pub async fn finish_expiry(
+        &self,
+        tenant: &str,
+        lease_id: &str,
+        sandbox_id: &str,
+        now: i64,
+    ) -> Result<()> {
+        let mut client = self.client.lock().await;
+        let tx = client.transaction().await.map_err(db)?;
+        tx.execute(
+            "update lease set released_at = $3, revoked_at = coalesce(revoked_at, $3)
+             where tenant_id = $1 and id = $2 and released_at is null",
+            &[&tenant, &lease_id, &now],
+        )
+        .await
+        .map_err(db)?;
+        tx.execute(
+            "update sandbox set status = 'destroyed', updated_at = $3
+             where tenant_id = $1 and id = $2 and status <> 'destroyed'",
+            &[&tenant, &sandbox_id, &now],
+        )
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(())
+    }
+
+    /// Every `failed` row, for the P2 sweep: a guest whose fence failed and whose destroy
+    /// failed is still running and no request will ever name it again.
+    pub async fn failed_sandboxes(&self) -> Result<Vec<(String, String)>> {
+        let client = self.client.lock().await;
+        let rows = client
+            .query(
+                "select tenant_id, id from sandbox where status = 'failed' order by id",
+                &[],
+            )
+            .await
+            .map_err(db)?;
+        Ok(rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
+    }
+
+    /// A destroy (manual or expiry) ends the sandbox's active lease, if any.
+    pub async fn release_active_lease(
+        &self,
+        tenant: &str,
+        sandbox_id: &str,
+        now: i64,
+    ) -> Result<()> {
+        let client = self.client.lock().await;
+        client
+            .execute(
+                "update lease set released_at = $3
+                 where tenant_id = $1 and sandbox_id = $2 and released_at is null",
+                &[&tenant, &sandbox_id, &now],
+            )
+            .await
+            .map_err(db)?;
+        Ok(())
+    }
+}
+
+/// The create gate. Runs inside the reserve transaction, after the replay check and after
+/// the approval row is locked `for update`, so two concurrent creates are serialised and
+/// the lifetime/concurrent counts each see the other's committed row.
+async fn gate(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    approval_id: Option<&str>,
+    image_id: &str,
+    resource_class: &str,
+    ttl_seconds: Option<i64>,
+    now: i64,
+) -> Result<i64> {
+    let approval_id = approval_id.ok_or(Error::BadRequest("approval_required"))?;
+    let row = tx
+        .query_opt(
+            "select p.kind, a.image_id, a.resource_class, a.max_ttl_seconds,
+                    a.max_concurrent, a.max_lifetime, a.expires_at
+             from approval a
+             join principal p on p.id = a.issued_by and p.tenant_id = a.tenant_id
+             where a.tenant_id = $1 and a.id = $2
+             for update of a",
+            &[&tenant, &approval_id],
+        )
+        .await
+        .map_err(db)?;
+    let Some(row) = row else {
+        return Err(Error::Forbidden("approval_invalid"));
+    };
+    let kind: String = row.get(0);
+    let approval_image: String = row.get(1);
+    let approval_class: String = row.get(2);
+    let max_ttl: i64 = row.get(3);
+    let max_concurrent: i32 = row.get(4);
+    let max_lifetime: i32 = row.get(5);
+    let expires_at: i64 = row.get(6);
+    if kind != "human" {
+        return Err(Error::Forbidden("approval_not_human"));
+    }
+    if expires_at <= now {
+        return Err(Error::Forbidden("approval_expired"));
+    }
+    if approval_image != image_id {
+        return Err(Error::Forbidden("approval_wrong_image"));
+    }
+    if approval_class != resource_class {
+        return Err(Error::Forbidden("approval_wrong_resource_class"));
+    }
+    let ttl = ttl_seconds.unwrap_or(max_ttl);
+    if ttl < 1 {
+        return Err(Error::BadRequest("invalid_ttl"));
+    }
+    if ttl > max_ttl {
+        return Err(Error::Forbidden("approval_ttl_exceeded"));
+    }
+    let lifetime: i64 = tx
+        .query_one(
+            "select count(*) from sandbox where tenant_id = $1 and approval_id = $2",
+            &[&tenant, &approval_id],
+        )
+        .await
+        .map_err(db)?
+        .get(0);
+    if lifetime >= max_lifetime as i64 {
+        return Err(Error::Conflict("approval_exhausted"));
+    }
+    let concurrent: i64 = tx
+        .query_one(
+            "select count(*) from sandbox
+             where tenant_id = $1 and approval_id = $2
+               and status not in ('failed', 'destroyed')",
+            &[&tenant, &approval_id],
+        )
+        .await
+        .map_err(db)?
+        .get(0);
+    if concurrent >= max_concurrent as i64 {
+        return Err(Error::Conflict("approval_exhausted"));
+    }
+    Ok(now + ttl * 1000)
+}
+
+fn row_to_approval(row: tokio_postgres::Row) -> Result<Approval> {
+    Ok(Approval {
+        id: row.get(0),
+        issued_by: row.get(1),
+        image: row.get(2),
+        resource_class: row.get(3),
+        max_ttl_seconds: row.get(4),
+        max_concurrent: row.get(5),
+        max_lifetime: row.get(6),
+        expires_at: row.get(7),
+        created_at: row.get(8),
+    })
 }
 
 fn row_to_sandbox(row: tokio_postgres::Row) -> Result<Sandbox> {

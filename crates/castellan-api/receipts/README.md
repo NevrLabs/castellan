@@ -82,3 +82,59 @@ the handler is queued behind the lock (`pg_blocking_pids`), so the change lands 
 read and its claim. The snapshot check cannot do that — the reserve's foreign key would
 block first — so a test-only trigger moves the row inside the reserve transaction, after the
 handler's read and before the task's claim.
+
+## A4b and review-4 receipts (offline half)
+
+`gate-11.log` is the receipt for the A4b head: `fmt --check`, clippy `-D warnings`, 21 unit
++ 71 integration checks, Linux cross-build, `exit=0`. `fmt-1..6.log` are the formatting
+passes the gate requires. The new red receipts (each `tests <one check>` against a tree with
+exactly one guard removed; the log's `shasum` block pins the mutated inputs):
+
+| Case | Guard removed | Check that fails |
+|---|---|---|
+| `start-undo` | the start route's claim undo in the spawned task (Q1) | `a_failed_start_undoes_the_claim_and_a_second_start_reaches_the_backend` |
+| `commit-failure-cleanup` | settling the row and freeing the key after a failed commit (Q2/Q4b) | `a_commit_failure_leaves_the_sandbox_stopped_and_publishes_nothing` |
+| `snapshot-code` | the capture-failure code (Q2) | `a_failed_snapshot_publishes_nothing_and_restores_the_status` |
+| `snapshot-status-guard` | the snapshot status guard (Q4c) | `a_snapshot_of_a_destroyed_row_cleans_up_its_claim` |
+| `snapshot-stopped-restop` | the no-stop rule for a `stopped` row (Q4e) | `a_snapshot_of_a_stopped_row_does_not_stop_it_again` |
+| `fake-guest-stopped` | the fake refusing exec on a stopped guest (Q3) | `adapter::tests::a_stopped_guest_refuses_exec_put_and_get` |
+| `bind-loopback` | the loopback rule at the `bind` call site (Q4) | `http::tests::bind_refuses_a_non_loopback_address` |
+| `exec-cap-clamp` | the `max_bytes` clamp (Q4) | `the_exec_cap_and_argument_length_are_observed` |
+| `argv-length` | the 4096-byte argument limit (Q4) | `the_exec_cap_and_argument_length_are_observed` |
+| `token-cursor` | the `/v1/tokens` keyset cursor (Q4) | `lists_are_bounded_and_page_by_cursor` |
+| `tenant-paths-sandbox` | the sandbox tenant predicate (Q4) | `cross_tenant_lookups_are_tenant_scoped` |
+| `tenant-paths-snapshot` | the snapshot tenant predicate (Q4) | `cross_tenant_lookups_are_tenant_scoped` |
+| `tenant-paths-lease` | the lease tenant predicate (Q4) | `cross_tenant_lookups_are_tenant_scoped` |
+| `serve-reconcile` | the reconcile-before-serving call (Q4g) | `health_waits_for_the_startup_reconcile` |
+| `compensating-destroy-create` | the compensating destroy of a created guest (Q4h) | `a_guest_the_catalog_refuses_is_destroyed` |
+| `compensating-destroy-branch` | the compensating destroy of a branch guest (Q4h) | `a_guest_the_catalog_refuses_is_destroyed` |
+| `branch-fence-code` | the branch's `fence_failed_guest_running` code (Q4d) | `an_unfenced_branch_that_cannot_be_destroyed_is_reported` |
+| `snapshot-spawn` | the spawned snapshot task (Q4f) | `a_snapshot_and_a_branch_past_the_deadline_finish_and_replay` |
+| `branch-spawn` | the spawned branch task (Q4f) | `a_snapshot_and_a_branch_past_the_deadline_finish_and_replay` |
+| `exec-claim` | the first-exec compare-and-set result (Q4i) | `a_first_exec_that_loses_the_claim_does_not_exec` |
+| `start-claim` | the start claim result (Q4i) | `a_start_that_loses_the_claim_does_not_call_the_backend` |
+| `snapshot-cleanup` | the failed-capture cleanup (regenerated at this head) | `a_failed_snapshot_publishes_nothing_and_restores_the_status` |
+| `snapshot-order` | the stop before a capture (regenerated at this head) | `a_snapshot_stops_captures_and_starts_in_that_order` |
+| `approval-not-human` | the human-issuer check (A4b gate) | `a_create_without_a_usable_approval_is_refused` |
+| `approval-expired` | the expiry check | `a_create_without_a_usable_approval_is_refused` |
+| `approval-image` | the image check | `a_create_without_a_usable_approval_is_refused` |
+| `approval-class` | the resource-class check | `a_create_without_a_usable_approval_is_refused` |
+| `approval-ttl` | the TTL ceiling | `ttl_is_bounded_by_the_approval_and_unknown_fields_are_refused` |
+| `approval-counts` | both lifetime/concurrent counts | `a_concurrent_create_race_consumes_exactly_one_approval` |
+| `sweep-revoke` | revoke-before-destroy on expiry | `an_expired_lease_revokes_then_destroys` |
+| `failed-sweep-destroy` | the P2 sweep calling the adapter | `restart_mid_create_reconciles_without_leaking_a_guest` |
+| `publication-human` | the human-issuer check on publication | `an_image_cannot_be_published_without_a_recorded_human_approval` |
+| `reconcile-lease-release` | releasing a dead create's lease | `restart_mid_create_reconciles_without_leaking_a_guest` |
+| `serve-expiry-sweep` | the expiry sweep in `serve` | `serve_sweeps_expiries_and_failed_rows_before_it_answers` |
+| `serve-failed-sweep` | the P2 sweep in `serve` | `serve_sweeps_expiries_and_failed_rows_before_it_answers` |
+
+Not provable offline (named in ADR 0008 decision 14): the **periodic** P2 pass and the live
+proof that a real microVM process is gone after a restart. Both need an enrolled KVM host and
+are the parked live half. The `for update` on the approval row is also not what serialises the
+offline race — the catalog's single connection does that — but it is the live guarantee that
+the counts are read under the lock; the `approval-counts` red proves the counts, not the lock.
+
+Process note: a red run mutates the synced copy, and restoring with `rsync` preserves the
+older source mtime, so Cargo can reuse the mutated artifact. The green receipts here were
+taken after `touch`-ing `src/*.rs` and `tests/*.rs` on the MacBook; a green run after a red
+without that is not evidence.

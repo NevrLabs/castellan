@@ -15,6 +15,7 @@
 //! it runs inside the request, backend first, and a retry converges on `NotFound`, so a
 //! dropped future costs one retry and never a live guest behind a `destroyed` row.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,7 +31,7 @@ use sha2::{Digest, Sha256};
 
 use crate::adapter::{Adapter, AdapterError, BranchSpec, CreateSpec, ExecSpec, SnapshotSpec};
 use crate::auth::{self, Kind, Principal};
-use crate::catalog::{After, Db, Reserve, Revoked};
+use crate::catalog::{After, Db, Reserve, Revoked, SweepReport};
 use crate::{
     AGENT_TOKEN_MAX_MS, BODY_CAP, EXEC_CAP, EXEC_DEADLINE, Error, LIST_CAP, LIST_DEFAULT,
     REQUEST_TIMEOUT, Result, Status,
@@ -99,7 +100,82 @@ pub async fn serve(
         eprintln!("castellan-api: reconcile: {e}");
         return Err(std::io::Error::other("catalog reconcile failed"));
     }
+    // Expiries are replayed before any new lease (§5.6), and a guest a dead process left
+    // behind a `failed` row is destroyed by exact id before anything can ask for it.
+    let now = crate::now_ms();
+    if let Err(e) = sweep_leases(&db, adapter.as_ref(), now).await {
+        eprintln!("castellan-api: lease sweep: {e}");
+    }
+    if let Err(e) = sweep_failed(&db, adapter.as_ref()).await {
+        eprintln!("castellan-api: failed-row sweep: {e}");
+    }
     axum::serve(listener, router(db, adapter)).await
+}
+
+/// Bind a listener only on loopback: the rule is a function with a call site, so it is not
+/// only a unit check. Cleartext bearer tokens stay here until there is a TLS door (A6).
+pub async fn bind(addr: SocketAddr) -> Result<tokio::net::TcpListener> {
+    loopback_only(addr)?;
+    tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(|e| Error::Db(e.to_string()))
+}
+
+/// TTL sweep: one testable pass, not a background loop. For each expired lease it revokes
+/// access first (`revoked_at`), then destroys the guest, then ends the lease and the sandbox.
+/// A failed destroy leaves the lease revoked and unreleased, so the next pass retries it.
+///
+/// ponytail: the adapter call runs inline. The offline fake is instant; the live half must
+/// wrap it in `spawn_blocking` (A1's adapter is blocking).
+pub async fn sweep_leases(db: &Db, adapter: &dyn Adapter, now: i64) -> Result<SweepReport> {
+    let leases = db.expired_leases(now).await?;
+    let mut report = SweepReport {
+        seen: leases.len(),
+        ..Default::default()
+    };
+    for lease in leases {
+        db.revoke_lease(&lease.tenant_id, &lease.id, now).await?;
+        match adapter.destroy(&lease.tenant_id, &lease.sandbox_id) {
+            Ok(()) | Err(AdapterError::NotFound) => {
+                db.finish_expiry(&lease.tenant_id, &lease.id, &lease.sandbox_id, now)
+                    .await?;
+                report.destroyed += 1;
+            }
+            Err(e) => {
+                // The alert is the report line and stderr: a TTL is never advisory, so a
+                // guest that survived its expiry is surfaced, not swallowed.
+                eprintln!(
+                    "castellan-api: expired lease {} could not destroy {}: {e:?}",
+                    lease.id, lease.sandbox_id
+                );
+                report.failed.push(lease.sandbox_id);
+            }
+        }
+    }
+    Ok(report)
+}
+
+/// P2 sweep: every `failed` row's guest is destroyed by exact id. `NotFound` is success —
+/// there is nothing to kill — and the row is closed; a real failure is logged and reported.
+pub async fn sweep_failed(db: &Db, adapter: &dyn Adapter) -> Result<SweepReport> {
+    let rows = db.failed_sandboxes().await?;
+    let mut report = SweepReport {
+        seen: rows.len(),
+        ..Default::default()
+    };
+    for (tenant, id) in rows {
+        match adapter.destroy(&tenant, &id) {
+            Ok(()) | Err(AdapterError::NotFound) => {
+                db.set_status(&tenant, &id, Status::Destroyed).await?;
+                report.destroyed += 1;
+            }
+            Err(e) => {
+                eprintln!("castellan-api: failed-row sweep could not destroy {id}: {e:?}");
+                report.failed.push(id);
+            }
+        }
+    }
+    Ok(report)
 }
 
 impl IntoResponse for Error {
@@ -254,14 +330,24 @@ struct CreateBody {
     image: String,
     #[serde(default = "ephemeral")]
     kind: String,
-    /// Refused in A4a: TTL belongs to leases (A4b). Accepting it and ignoring it would
-    /// hand a caller a sandbox that never expires.
+    /// The lease's TTL. A create without one uses the approval's ceiling; a TTL above it
+    /// is refused by the gate, never clamped silently.
     #[serde(default)]
-    ttl_seconds: Option<u64>,
+    ttl_seconds: Option<i64>,
+    /// The approval this create consumes. Optional here only so an idempotency replay is
+    /// answered before the gate: a fresh create without it is refused `approval_required`.
+    #[serde(default)]
+    approval: Option<String>,
+    #[serde(default = "default_class")]
+    resource_class: String,
 }
 
 fn ephemeral() -> String {
     "ephemeral".to_string()
+}
+
+fn default_class() -> String {
+    "default".to_string()
 }
 
 async fn create_sandbox(
@@ -272,9 +358,6 @@ async fn create_sandbox(
 ) -> Result<Response> {
     let key = idem_key(&headers)?;
     let body: CreateBody = parse(&body)?;
-    if body.ttl_seconds.is_some() {
-        return Err(Error::BadRequest("ttl_seconds_is_a4b"));
-    }
     match body.kind.as_str() {
         "ephemeral" => {}
         // docs/concept.md §5.6: persistent creation is refused until park/resume (A7).
@@ -300,6 +383,9 @@ async fn create_sandbox(
             &id,
             &image_id,
             &body.kind,
+            body.approval.as_deref(),
+            &body.resource_class,
+            body.ttl_seconds,
         )
         .await?;
     match reserve {
@@ -333,12 +419,16 @@ async fn create_sandbox(
     }
 }
 
-/// A failed attempt is a `failed` row and a free key: the retry is a new attempt, not a
-/// replay of a row that already failed.
+/// A failed attempt is a `failed` row, a free key and no active lease: the retry is a new
+/// attempt, not a replay of a row that already failed.
 async fn fail_attempt(state: &AppState, principal: &Principal, key: &str, id: &str) {
     let _ = state
         .db
         .set_status(&principal.tenant_id, id, Status::Failed)
+        .await;
+    let _ = state
+        .db
+        .release_active_lease(&principal.tenant_id, id, crate::now_ms())
         .await;
     let _ = state
         .db
@@ -376,6 +466,12 @@ async fn create_now(
         // the only thing that can name it — destroy it before the row is called `failed`,
         // and leave the row `failed` (a DELETE retries it) even if the destroy fails.
         let destroyed = destroy_guest(&state, &principal.tenant_id, &id).await;
+        if !destroyed {
+            eprintln!(
+                "castellan-api: unfenced guest {} could not be destroyed",
+                id
+            );
+        }
         fail_attempt(&state, &principal, &key, &id).await;
         let code = if destroyed {
             "fence_attestation_failed"
@@ -395,7 +491,12 @@ async fn create_now(
     {
         // The guest exists but the catalog no longer accepts it (a destroy raced the
         // create, or the connection died): kill the guest rather than leave it unowned.
-        let _ = destroy_guest(&state, &principal.tenant_id, &id).await;
+        if !destroy_guest(&state, &principal.tenant_id, &id).await {
+            eprintln!(
+                "castellan-api: compensating destroy failed for create {} ({e})",
+                id
+            );
+        }
         fail_attempt(&state, &principal, &key, &id).await;
         return Err(e);
     }
@@ -529,22 +630,35 @@ async fn start_sandbox(
             {
                 return Err(Error::Conflict("sandbox_busy"));
             }
-            let (tenant, owned) = (principal.tenant_id.clone(), id.clone());
-            if let Err(e) =
-                run_adapter(state.adapter.clone(), move |a| a.start(&tenant, &owned)).await
-            {
-                // `start` leaves the guest as it was, so the row goes back to `stopped` —
-                // but only if nothing else claimed it in the meantime.
-                let _ = state
-                    .db
-                    .set_status_from(&principal.tenant_id, &id, Status::Running, Status::Stopped)
-                    .await;
-                return Err(e);
-            }
+            // The claim, the backend call and the undo run in a spawned task, as create
+            // does: a request future dropped at the deadline cannot leave the undo unrun,
+            // which would put `running` over a stopped guest (Q1).
+            let task = tokio::spawn(start_now(
+                state.clone(),
+                principal.tenant_id.clone(),
+                id.clone(),
+            ));
+            task.await.map_err(join)??;
         }
         _ => return Err(Error::Conflict("sandbox_not_startable")),
     }
     Ok(Json(json!({ "id": id, "status": "running" })))
+}
+
+/// One `start` of a stopped guest after the route's claim. `start` leaves the guest as it
+/// was, so a failure undoes the claim only when nothing else has claimed the row since.
+/// The row reads `running` while this runs: the ADR states that `running` after a start
+/// means "start issued", and exec or snapshot in that window may be refused by the backend.
+async fn start_now(state: AppState, tenant: String, id: String) -> Result<()> {
+    let (t, i) = (tenant.clone(), id.clone());
+    if let Err(e) = run_adapter(state.adapter.clone(), move |a| a.start(&t, &i)).await {
+        let _ = state
+            .db
+            .set_status_from(&tenant, &id, Status::Running, Status::Stopped)
+            .await;
+        return Err(e);
+    }
+    Ok(())
 }
 
 #[derive(serde::Deserialize)]
@@ -706,6 +820,16 @@ async fn fail_snapshot(state: &AppState, principal: &Principal, key: &str, tenan
     let _ = state.db.release_key(tenant, &principal.id, key).await;
 }
 
+/// A failed snapshot is not one failure: the caller needs to know whether to retry, to
+/// start the sandbox first, or that the generation exists. A backend deadline keeps its
+/// 504; every other error becomes the distinct code for the state the sandbox ended in.
+fn snapshot_failure(e: Error, code: &'static str) -> Error {
+    match e {
+        Error::Deadline(_) => e,
+        _ => Error::AdapterStatus(code),
+    }
+}
+
 /// One `start` of a stopped guest, after the stop half of a capture.
 async fn start_guest(state: &AppState, tenant: &str, id: &str) -> Result<()> {
     let (tenant, id) = (tenant.to_string(), id.to_string());
@@ -754,7 +878,7 @@ async fn snapshot_now(
                 .set_status(&tenant, &sandbox_id, Status::Running)
                 .await;
             fail_snapshot(&state, &principal, &key, &tenant, &snapshot_id).await;
-            return Err(e);
+            return Err(snapshot_failure(e, "snapshot_failed_sandbox_running"));
         }
     }
     let was_running = status == Status::Running;
@@ -766,20 +890,19 @@ async fn snapshot_now(
             .set_status(&tenant, &sandbox_id, Status::Stopped)
             .await;
         fail_snapshot(&state, &principal, &key, &tenant, &snapshot_id).await;
-        return Err(e);
+        return Err(snapshot_failure(e, "snapshot_failed_sandbox_stopped"));
     }
     if let Err(e) = state.db.commit_snapshot(&tenant, &snapshot_id).await {
-        // The capture happened but nothing is published. Leave `snapshotting` the way the
-        // failure edge does — restart only if it was running — so the row never claims a
-        // guest state the backend did not reach.
-        let to = if was_running && start_guest(&state, &tenant, &sandbox_id).await.is_ok() {
-            Status::Running
-        } else {
-            Status::Stopped
-        };
-        let _ = state.db.set_status(&tenant, &sandbox_id, to).await;
+        // Nothing is published, so this is §3's failure edge: the local copy is kept and
+        // the sandbox stays stopped. The capture-failure exit above follows the same rule
+        // (ADR 0008 decision 6): a failed snapshot never restarts the guest.
+        eprintln!("castellan-api: snapshot commit failed: {e}");
+        let _ = state
+            .db
+            .set_status(&tenant, &sandbox_id, Status::Stopped)
+            .await;
         fail_snapshot(&state, &principal, &key, &tenant, &snapshot_id).await;
-        return Err(e);
+        return Err(Error::AdapterStatus("snapshot_not_published"));
     }
     let to = if was_running {
         // The restart is part of the snapshot, not a courtesy: a row that says `running`
@@ -794,7 +917,7 @@ async fn snapshot_now(
                     .db
                     .set_status(&tenant, &sandbox_id, Status::Stopped)
                     .await;
-                return Err(e);
+                return Err(snapshot_failure(e, "snapshot_committed_restart_failed"));
             }
         }
     } else {
@@ -895,6 +1018,12 @@ async fn branch_now(
         // §9: a branch boots with no network and no lease; a failed fence means it is
         // running and unowned, so it is destroyed before the row is called failed.
         let destroyed = destroy_guest(&state, &principal.tenant_id, &id).await;
+        if !destroyed {
+            eprintln!(
+                "castellan-api: unfenced branch {} could not be destroyed",
+                id
+            );
+        }
         fail_attempt(&state, &principal, &key, &id).await;
         let code = if destroyed {
             "fence_attestation_failed"
@@ -910,7 +1039,12 @@ async fn branch_now(
         .set_status(&principal.tenant_id, &id, Status::Ready)
         .await
     {
-        let _ = destroy_guest(&state, &principal.tenant_id, &id).await;
+        if !destroy_guest(&state, &principal.tenant_id, &id).await {
+            eprintln!(
+                "castellan-api: compensating destroy failed for branch {} ({e})",
+                id
+            );
+        }
         fail_attempt(&state, &principal, &key, &id).await;
         return Err(e);
     }
@@ -942,6 +1076,10 @@ async fn destroy_sandbox(
     state
         .db
         .set_status(&principal.tenant_id, &id, Status::Destroyed)
+        .await?;
+    state
+        .db
+        .release_active_lease(&principal.tenant_id, &id, crate::now_ms())
         .await?;
     Ok(Json(json!({ "id": id, "status": "destroyed" })))
 }
@@ -1067,19 +1205,87 @@ async fn revoke_token(
     }
 }
 
-/// Approvals are human-only and the gate itself is A4b. An agent is refused here, before
-/// anything is written; a human gets an explicit 501, not a fake success.
-async fn mint_approval(Extension(principal): Extension<Principal>) -> Result<Json<Value>> {
+/// Approvals are human-only. An agent is refused before anything is written; a human gets a
+/// real grant naming an image, a resource class and the two counts the gate enforces.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApprovalBody {
+    image: String,
+    #[serde(default = "default_class")]
+    resource_class: String,
+    max_ttl_seconds: i64,
+    max_concurrent: i32,
+    max_lifetime: i32,
+    expires_at: i64,
+}
+
+async fn mint_approval(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    body: Bytes,
+) -> Result<Response> {
     refuse_agent(&principal)?;
-    Err(Error::Unavailable("approval_gate_is_a4b"))
+    let body: ApprovalBody = parse(&body)?;
+    let now = crate::clock_ms()?;
+    if body.max_ttl_seconds < 1 || body.max_concurrent < 1 || body.max_lifetime < 1 {
+        return Err(Error::BadRequest("invalid_approval_limits"));
+    }
+    if body.expires_at <= now {
+        return Err(Error::BadRequest("expiry_in_the_past"));
+    }
+    let image_id = state
+        .db
+        .image_id(&principal.tenant_id, &body.image)
+        .await?
+        .ok_or(Error::NotFound)?;
+    let approval = state
+        .db
+        .mint_approval(
+            &principal.tenant_id,
+            &principal.id,
+            &image_id,
+            &body.resource_class,
+            body.max_ttl_seconds,
+            body.max_concurrent,
+            body.max_lifetime,
+            body.expires_at,
+        )
+        .await?;
+    Ok((StatusCode::CREATED, Json(approval)).into_response())
+}
+
+/// Widen only: the catalog raises each ceiling with `greatest`, so a PATCH grants more and
+/// never narrows a live approval. `image` and `resource_class` are immutable.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WidenBody {
+    max_ttl_seconds: i64,
+    max_concurrent: i32,
+    max_lifetime: i32,
+    expires_at: i64,
 }
 
 async fn widen_approval(
+    State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
-    Path(_id): Path<String>,
-) -> Result<Json<Value>> {
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Json<crate::catalog::Approval>> {
     refuse_agent(&principal)?;
-    Err(Error::Unavailable("approval_gate_is_a4b"))
+    let body: WidenBody = parse(&body)?;
+    Ok(Json(
+        state
+            .db
+            .widen_approval(
+                &principal.tenant_id,
+                &id,
+                body.max_ttl_seconds,
+                body.max_concurrent,
+                body.max_lifetime,
+                body.expires_at,
+            )
+            .await?,
+    ))
 }
 
 /// An allow-list: a principal kind added later is refused by default, like `mint_token`.
@@ -1138,13 +1344,24 @@ mod tests {
         assert!(!valid_path("/workspace/../etc/passwd"));
     }
 
-    /// A cleartext bearer token must not reach a routable address.
+    /// Cleartext bearer tokens stay on loopback until there is a TLS door.
     #[test]
     fn only_a_loopback_bind_is_accepted() {
         assert!(loopback_only("127.0.0.1:8787".parse().unwrap()).is_ok());
         assert!(loopback_only("[::1]:8787".parse().unwrap()).is_ok());
         assert!(loopback_only("0.0.0.0:8787".parse().unwrap()).is_err());
         assert!(loopback_only("192.0.2.1:8787".parse().unwrap()).is_err());
+    }
+
+    /// The rule has a call site, not only a unit check: `main` binds through `bind`.
+    #[tokio::test]
+    async fn bind_refuses_a_non_loopback_address() {
+        assert!(matches!(
+            bind("0.0.0.0:0".parse().unwrap()).await,
+            Err(Error::BadRequest("bind_must_be_loopback"))
+        ));
+        let listener = bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+        assert!(listener.local_addr().unwrap().ip().is_loopback());
     }
 
     #[test]

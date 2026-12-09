@@ -1,6 +1,6 @@
 mode=tests
 + date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version && pg_ctl --version
-Wed Dec  9 00:56:47 UTC 2026
+Wed Dec  9 15:49:55 UTC 2026
 26.6.2
 arm64
 rustc 1.100.0 (0ef1bc386 2026-11-09)
@@ -20,28 +20,29 @@ rc=0
 + shasum -a 256 Cargo.toml Cargo.lock src/*.rs tests/*.rs migrations/*.sql gate.sh red.py
 1df2d602212a3f94bd68abe79e8dfb55d37af7eb39216eeb1b3106f92cc082d3  Cargo.toml
 beed211e9c018e82a599748701f54d1779bf130efe50de4ae1fcf506b2dadf05  Cargo.lock
-1f072bbd14f224e080c33f49db579d77ed7c892b15abc44505f6bc66b8121bd5  src/adapter.rs
+3177be3ddf47eab62a3d646cb5086ed1cab5f7afa925f7fdd8508c6577df2a88  src/adapter.rs
 b92af0a0bc480fafecbc749151b9296732f40cd8cc0538b3b5e5514cefa58ef2  src/auth.rs
-14fe38fbb6d6ac58d38422c26c1dfa7f43a7a695b1efcfedbfb734aabec21c51  src/catalog.rs
-fe1a3b4ad03a1619aa07e87b67d2de77acc7f6081888e059fc3d2f6d190a12d9  src/cli.rs
-3affa88840d8a11e9a73d2fa4de258157a2b79395de69c42c4a682de972587c8  src/http.rs
-4efc5f46c954ae84ee33a2ce12f63d60ef1d865c81ae7be7cfe70dca12f294c7  src/lib.rs
-cc22a09f0fe8098cfb85554469d0e59f7a44437d5bbc25a0f06970307359d2a5  src/main.rs
-f26602fc3332517783eb58c9f992de5c2be698241f1ef25433888dff2760ef24  tests/api.rs
-bcb96462963f665e79c5d0bf3dc7cde487681d6eca48809221ca856edeeadd66  migrations/0001_catalog.sql
+e4ffe53bfecd4ac05f9cbcf11bf6d65dee441aa117d23ec0b2fad90a4e38a0b3  src/catalog.rs
+d911c50f3ab9feef6a93db815943e3cf1d10c10a841e999c3f4e71ae066a961c  src/cli.rs
+e65d58c8a8a0075b3a1e7c37935c10498ddc5daecfa6f2675d060489e09ac408  src/http.rs
+098630a92d2eb4d2e20ae1abf2ceb0d08c1cf4d106e8830310042dde18dd18ef  src/lib.rs
+f9ef2209a11b3f0cc2274c4210e94673da3b2e968a408bcc2b54df4521015757  src/main.rs
+36efb1eec3b2d56ca46638aabe776ac2c7cbef05fbe0f37b5dde84fa5ed23822  tests/api.rs
+c374d5434a24f0404020f058d078dbc921dd14e1327ba1233900420e2adcafb7  migrations/0001_catalog.sql
+899321425d639a49a6db446465a20dfe97fd1c4bd598c550121b0d3508514a6d  migrations/0002_approvals_leases.sql
 2e430a615a5b88fefac9a4ddc0987016f47b648417f85bdbc27956eb8ebbfcfe  gate.sh
-c76c243b7de5743386f2fc059559caf4e521b9b9b556d471c41c49816f972260  red.py
+77ed6307fa84e575ec57563abccd0887d67277f2bac27e8e5f015f2ccf8985e1  red.py
 rc=0
-throwaway Postgres 53365 created in a run-owned directory
+throwaway Postgres 61766 created in a run-owned directory
 filter=a_failed_snapshot_publishes_nothing (a filter that matches nothing exits 0: read the counts)
 + cargo test --locked --no-fail-fast -- --nocapture a_failed_snapshot_publishes_nothing
    Compiling castellan-api v0.1.0 (/Users/rpw/castellan-work/api)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.34s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.70s
      Running unittests src/lib.rs (target/debug/build/castellan-api/5416a27eaa2a6250/out/castellan_api-5416a27eaa2a6250)
 
 running 0 tests
 
-test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 21 filtered out; finished in 0.00s
 
      Running unittests src/main.rs (target/debug/build/castellan-api/f82521de57e31880/out/castellan_api-f82521de57e31880)
 
@@ -52,9 +53,9 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
      Running tests/api.rs (target/debug/build/castellan-api/c57cc29afb6ef0e4/out/api-c57cc29afb6ef0e4)
 
 running 1 test
-castellan-api: adapter failure: injected
+castellan-api: adapter failure: snapshot_failed_sandbox_stopped
 
-thread 'a_failed_snapshot_publishes_nothing_and_restores_the_status' (69707222) panicked at tests/api.rs:1084:5:
+thread 'a_failed_snapshot_publishes_nothing_and_restores_the_status' (71122070) panicked at tests/api.rs:1213:5:
 assertion `left == right` failed
   left: "snapshotting"
  right: "stopped"
@@ -66,7 +67,7 @@ failures:
 failures:
     a_failed_snapshot_publishes_nothing_and_restores_the_status
 
-test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 35 filtered out; finished in 0.09s
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 70 filtered out; finished in 0.07s
 
 error: test failed, to rerun pass `--test api`
    Doc-tests castellan_api

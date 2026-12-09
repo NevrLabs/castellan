@@ -1,0 +1,90 @@
+mode=tests
++ date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version && pg_ctl --version
+Wed Dec  9 15:47:49 UTC 2026
+26.6.2
+arm64
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+binary: rustc
+commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+commit-date: 2026-11-09
+host: aarch64-apple-darwin
+release: 1.100.0
+LLVM version: 23.1.5
+cargo 1.100.0 (3acc79c0c 2026-11-05)
+cargo-zigbuild 0.24.1
+0.17.1
+pg_ctl (PostgreSQL) 16.15 (Homebrew)
+rc=0
++ test -f Cargo.lock || cargo generate-lockfile
+rc=0
++ shasum -a 256 Cargo.toml Cargo.lock src/*.rs tests/*.rs migrations/*.sql gate.sh red.py
+1df2d602212a3f94bd68abe79e8dfb55d37af7eb39216eeb1b3106f92cc082d3  Cargo.toml
+beed211e9c018e82a599748701f54d1779bf130efe50de4ae1fcf506b2dadf05  Cargo.lock
+3177be3ddf47eab62a3d646cb5086ed1cab5f7afa925f7fdd8508c6577df2a88  src/adapter.rs
+b92af0a0bc480fafecbc749151b9296732f40cd8cc0538b3b5e5514cefa58ef2  src/auth.rs
+e4ffe53bfecd4ac05f9cbcf11bf6d65dee441aa117d23ec0b2fad90a4e38a0b3  src/catalog.rs
+d911c50f3ab9feef6a93db815943e3cf1d10c10a841e999c3f4e71ae066a961c  src/cli.rs
+dcf965c2a311e6ea683a15c3a6612d9f743d3a6876cffaa1c8a4baab8b73a89a  src/http.rs
+098630a92d2eb4d2e20ae1abf2ceb0d08c1cf4d106e8830310042dde18dd18ef  src/lib.rs
+f9ef2209a11b3f0cc2274c4210e94673da3b2e968a408bcc2b54df4521015757  src/main.rs
+36efb1eec3b2d56ca46638aabe776ac2c7cbef05fbe0f37b5dde84fa5ed23822  tests/api.rs
+c374d5434a24f0404020f058d078dbc921dd14e1327ba1233900420e2adcafb7  migrations/0001_catalog.sql
+899321425d639a49a6db446465a20dfe97fd1c4bd598c550121b0d3508514a6d  migrations/0002_approvals_leases.sql
+2e430a615a5b88fefac9a4ddc0987016f47b648417f85bdbc27956eb8ebbfcfe  gate.sh
+e23290925b55e6e9bcedeb1801659caa5375074081f06b98a2441c6272fbbd73  red.py
+rc=0
+throwaway Postgres 60984 created in a run-owned directory
+filter=serve_sweeps_expiries (a filter that matches nothing exits 0: read the counts)
++ cargo test --locked --no-fail-fast -- --nocapture serve_sweeps_expiries
+   Compiling castellan-api v0.1.0 (/Users/rpw/castellan-work/api)
+warning: unused variable: `now`
+   --> src/http.rs:105:9
+    |
+105 |     let now = crate::now_ms();
+    |         ^^^ help: if this is intentional, prefix it with an underscore: `_now`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `castellan-api` (lib) generated 1 warning (run `cargo fix --lib -p castellan-api` to apply 1 suggestion)
+warning: `castellan-api` (lib test) generated 1 warning (1 duplicate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.78s
+     Running unittests src/lib.rs (target/debug/build/castellan-api/5416a27eaa2a6250/out/castellan_api-5416a27eaa2a6250)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 21 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/castellan-api/f82521de57e31880/out/castellan_api-f82521de57e31880)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/api.rs (target/debug/build/castellan-api/c57cc29afb6ef0e4/out/api-c57cc29afb6ef0e4)
+
+running 1 test
+
+thread 'serve_sweeps_expiries_and_failed_rows_before_it_answers' (71110903) panicked at tests/api.rs:3621:6:
+serve did not sweep before answering: Elapsed(())
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test serve_sweeps_expiries_and_failed_rows_before_it_answers ... FAILED
+
+failures:
+
+failures:
+    serve_sweeps_expiries_and_failed_rows_before_it_answers
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 70 filtered out; finished in 10.08s
+
+error: test failed, to rerun pass `--test api`
+   Doc-tests castellan_api
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: 1 target failed:
+    `--test api`
+rc=101
+throwaway Postgres stopped; private run directory will be removed
+exit=101

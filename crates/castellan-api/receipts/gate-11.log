@@ -1,0 +1,191 @@
+mode=gate
++ date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version && pg_ctl --version
+Wed Dec  9 15:54:29 UTC 2026
+26.6.2
+arm64
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+binary: rustc
+commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+commit-date: 2026-11-09
+host: aarch64-apple-darwin
+release: 1.100.0
+LLVM version: 23.1.5
+cargo 1.100.0 (3acc79c0c 2026-11-05)
+cargo-zigbuild 0.24.1
+0.17.1
+pg_ctl (PostgreSQL) 16.15 (Homebrew)
+rc=0
++ shasum -a 256 Cargo.toml Cargo.lock src/*.rs tests/*.rs migrations/*.sql gate.sh red.py
+1df2d602212a3f94bd68abe79e8dfb55d37af7eb39216eeb1b3106f92cc082d3  Cargo.toml
+beed211e9c018e82a599748701f54d1779bf130efe50de4ae1fcf506b2dadf05  Cargo.lock
+3177be3ddf47eab62a3d646cb5086ed1cab5f7afa925f7fdd8508c6577df2a88  src/adapter.rs
+b92af0a0bc480fafecbc749151b9296732f40cd8cc0538b3b5e5514cefa58ef2  src/auth.rs
+e4ffe53bfecd4ac05f9cbcf11bf6d65dee441aa117d23ec0b2fad90a4e38a0b3  src/catalog.rs
+d911c50f3ab9feef6a93db815943e3cf1d10c10a841e999c3f4e71ae066a961c  src/cli.rs
+e849dec9b0369c704ad62405c70539faecfa664b47dc05c4635ad0558c217373  src/http.rs
+098630a92d2eb4d2e20ae1abf2ceb0d08c1cf4d106e8830310042dde18dd18ef  src/lib.rs
+f9ef2209a11b3f0cc2274c4210e94673da3b2e968a408bcc2b54df4521015757  src/main.rs
+36efb1eec3b2d56ca46638aabe776ac2c7cbef05fbe0f37b5dde84fa5ed23822  tests/api.rs
+c374d5434a24f0404020f058d078dbc921dd14e1327ba1233900420e2adcafb7  migrations/0001_catalog.sql
+899321425d639a49a6db446465a20dfe97fd1c4bd598c550121b0d3508514a6d  migrations/0002_approvals_leases.sql
+2e430a615a5b88fefac9a4ddc0987016f47b648417f85bdbc27956eb8ebbfcfe  gate.sh
+83ddce0c3ac6ad463b2f57c1f8c752a7eedde08a23f4c82563ee68a520869c54  red.py
+rc=0
++ cargo fmt --check
+rc=0
++ cargo clippy --locked --all-targets -- -D warnings
+    Checking castellan-api v0.1.0 (/Users/rpw/castellan-work/api)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.06s
+rc=0
+throwaway Postgres 63962 created in a run-owned directory
++ cargo test --locked --no-fail-fast -- --nocapture
+   Compiling castellan-api v0.1.0 (/Users/rpw/castellan-work/api)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.20s
+     Running unittests src/lib.rs (target/debug/build/castellan-api/5416a27eaa2a6250/out/castellan_api-5416a27eaa2a6250)
+
+running 21 tests
+test cli::tests::dashdash_passes_through_argv ... ok
+test auth::tests::same_is_byte_equality ... ok
+test adapter::tests::stop_and_start_are_idempotent ... ok
+test adapter::tests::a_running_guest_is_not_captured ... ok
+test adapter::tests::a_cap_inside_a_multi_byte_character_does_not_panic ... ok
+test adapter::tests::exec_is_capped_and_files_round_trip ... ok
+test cli::tests::flags_and_positionals_split ... ok
+test adapter::tests::destroy_removes_the_guest ... ok
+test adapter::tests::a_snapshot_outlives_its_isolate ... ok
+test cli::tests::paths_are_percent_encoded ... ok
+test adapter::tests::a_stopped_guest_refuses_exec_put_and_get ... ok
+test http::tests::only_a_loopback_bind_is_accepted ... ok
+test http::tests::now_is_milliseconds ... ok
+test http::tests::paths_are_validated ... ok
+test auth::tests::tokens_parse_and_reject_junk ... ok
+test http::tests::unknown_body_fields_are_refused ... ok
+test tests::hex_encodes ... ok
+test tests::destroyed_is_terminal ... ok
+test http::tests::fingerprints_are_canonical ... ok
+test http::tests::bind_refuses_a_non_loopback_address ... ok
+test http::tests::deadline_turns_a_slow_handler_into_504 ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running unittests src/main.rs (target/debug/build/castellan-api/f82521de57e31880/out/castellan_api-f82521de57e31880)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/api.rs (target/debug/build/castellan-api/c57cc29afb6ef0e4/out/api-c57cc29afb6ef0e4)
+
+running 71 tests
+castellan-api: adapter failure: injected
+castellan-api: adapter failure: fence_attestation_failed
+castellan-api: adapter failure: injected
+test a_failed_destroy_leaves_a_retryable_row ... ok
+castellan-api: adapter failure: snapshot_committed_restart_failed
+castellan-api: adapter failure: snapshot_failed_sandbox_stopped
+test a_create_without_a_usable_approval_is_refused ... ok
+test a_failed_restart_leaves_the_row_stopped ... ok
+test a_failed_capture_from_a_running_sandbox_leaves_it_stopped ... ok
+test a_cross_tenant_revoke_is_not_found ... ok
+castellan-api: adapter failure: snapshot_failed_sandbox_stopped
+test a_concurrent_create_race_consumes_exactly_one_approval ... ok
+test a_failed_snapshot_publishes_nothing_and_restores_the_status ... ok
+test a_cross_tenant_child_row_is_refused_by_the_key ... ok
+castellan-api: snapshot commit failed: database error: db error
+castellan-api: adapter failure: snapshot_not_published
+test a_commit_failure_leaves_the_sandbox_stopped_and_publishes_nothing ... ok
+castellan-api: adapter failure: injected
+castellan-api: adapter failure: injected
+test a_failed_start_undoes_the_claim_and_a_second_start_reaches_the_backend ... ok
+castellan-api: adapter failure: snapshot_failed_sandbox_running
+castellan-api: database error: db error
+castellan-api: adapter failure: fence_attestation_failed
+test a_first_exec_that_loses_the_claim_does_not_exec ... ok
+test a_failed_fence_destroys_the_guest_and_leaves_a_retryable_row ... ok
+test a_ready_sandbox_start_moves_the_row_without_starting_a_booted_guest ... ok
+test a_multi_byte_argv_with_a_small_cap_does_not_break_the_adapter ... ok
+HTTP 404
+HTTP 404
+test a_refused_cli_get_exits_non_zero_and_writes_nothing ... ok
+castellan-api: adapter failure: snapshot_failed_sandbox_running
+test a_failed_stop_leaves_the_booted_guest_and_the_row_alone ... ok
+castellan-api: database error: db error
+test a_guest_the_catalog_refuses_is_destroyed ... ok
+test a_reused_key_on_a_second_target_is_a_conflict ... ok
+test a_snapshot_of_a_destroyed_row_cleans_up_its_claim ... ok
+test a_snapshot_can_be_branched_after_its_sandbox_is_destroyed ... ok
+test a_snapshot_of_a_ready_sandbox_stops_the_booted_guest_first ... ok
+test a_hung_adapter_answers_a_deadline_and_the_server_keeps_serving ... ok
+test a_foreign_or_unknown_schema_version_is_refused_and_never_reset ... ok
+castellan-api: adapter failure: injected
+test a_replay_answers_the_stored_snapshot_and_a_failed_create_frees_its_key ... ok
+test a_snapshot_of_a_running_sandbox_returns_it_to_running ... ok
+test a_snapshot_stops_captures_and_starts_in_that_order ... ok
+test a_snapshot_of_a_stopped_row_does_not_stop_it_again ... ok
+test a_snapshot_that_loses_the_claim_captures_nothing ... ok
+test a_start_that_loses_the_claim_does_not_call_the_backend ... ok
+test a_stopped_sandbox_can_be_started_again ... ok
+test a_wrong_secret_for_a_known_token_id_is_refused_without_disclosing_state ... ok
+test agent_cannot_mint_or_widen_an_approval ... ok
+test an_adapter_deadline_is_a_504 ... ok
+test an_agent_cannot_revoke_a_human_token_but_a_human_can ... ok
+test an_agent_lists_only_its_own_token ... ok
+test an_agent_writes_no_approval_row ... ok
+test an_idempotency_key_is_required_and_validated ... ok
+test an_illegal_transition_is_refused_by_the_route ... ok
+test an_image_cannot_be_published_without_a_recorded_human_approval ... ok
+castellan-api: unfenced branch sb-c78e2e2efeef5f38 could not be destroyed
+castellan-api: adapter failure: fence_failed_guest_running
+test an_unfenced_branch_that_cannot_be_destroyed_is_reported ... ok
+castellan-api: unfenced guest sb-28a95c7c75cb566c could not be destroyed
+castellan-api: adapter failure: fence_failed_guest_running
+castellan-api: adapter failure: injected
+test an_unfenced_guest_that_cannot_be_destroyed_is_reported_as_still_running ... ok
+test bootstrap_twice_reuses_the_tenant ... ok
+test catalog_has_every_table_the_slice_names ... ok
+test lifecycle_edges_are_exactly_the_concept_state_diagram ... ok
+test bootstrap_writes_the_first_tenant_and_its_token_works ... ok
+castellan-api: expired lease ls-0b69393efcb3a545 could not destroy sb-b6391d64f7393aea: Failed("injected")
+test an_expired_lease_revokes_then_destroys ... ok
+HTTP 404
+test cli_creates_execs_and_shows_a_sandbox_over_real_http ... ok
+test cross_tenant_lookups_are_tenant_scoped ... ok
+test cross_tenant_snapshot_branch_file_and_lease_are_refused ... ok
+test duplicate_create_returns_the_same_sandbox_and_a_changed_payload_is_refused ... ok
+test a_create_past_the_deadline_finishes_in_its_spawned_task ... ok
+test health_reports_a_dead_catalog ... ok
+test mint_refuses_impersonation_and_an_agent_without_an_expiry ... ok
+test lists_are_bounded_and_page_by_cursor ... ok
+test missing_duplicate_malformed_unknown_expired_and_revoked_credentials_refuse ... ok
+test one_active_lease_per_sandbox ... ok
+test oversized_body_and_unknown_routes_are_errors ... ok
+test persistent_create_is_refused_until_a7 ... ok
+test restart_mid_create_reconciles_without_leaking_a_guest ... ok
+test serve_reconciles_before_it_answers ... ok
+test serve_sweeps_expiries_and_failed_rows_before_it_answers ... ok
+test startup_reconciles_interrupted_work ... ok
+test health_waits_for_the_startup_reconcile ... ok
+test status_transitions_are_cas_and_the_table_is_enforced ... ok
+test the_exec_cap_and_argument_length_are_observed ... ok
+test the_route_guards_are_exercised ... ok
+test the_same_key_from_another_principal_creates_its_own_resource ... ok
+test token_issue_use_and_revoke ... ok
+test ttl_is_bounded_by_the_approval_and_unknown_fields_are_refused ... ok
+test wrong_tenant_read_exec_and_delete_are_refused_as_not_found ... ok
+test a_snapshot_and_a_branch_past_the_deadline_finish_and_replay ... ok
+
+test result: ok. 71 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.63s
+
+   Doc-tests castellan_api
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+rc=0
+throwaway Postgres stopped; private run directory will be removed
++ cargo zigbuild --locked --release --target x86_64-unknown-linux-gnu
+   Compiling castellan-api v0.1.0 (/Users/rpw/castellan-work/api)
+    Finished `release` profile [optimized] target(s) in 6.33s
+rc=0
+exit=0
