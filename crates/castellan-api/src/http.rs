@@ -103,6 +103,17 @@ pub fn loopback_only(addr: std::net::SocketAddr) -> Result<()> {
 /// parameter of [`serve_with`], so a check can drive the interval instead of waiting for it.
 pub const SWEEP_INTERVAL: Duration = Duration::from_secs(30);
 
+/// How long a client may take to send the request headers. A socket that connects and then
+/// says nothing is the cheapest way to hold a connection slot, so the header read has its own
+/// deadline inside the connection (m7). `axum::serve` sets no timer and exposes no knob, so the
+/// connection is built with the hyper-util one.
+pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Connections the listener serves at once (m7). An accept beyond the cap is closed at once
+/// rather than queued: the process never holds more sockets than this, and the accept loop
+/// never waits for a slot.
+pub const MAX_CONNECTIONS: usize = 64;
+
 pub async fn serve(
     listener: tokio::net::TcpListener,
     db: Db,
@@ -159,7 +170,51 @@ pub async fn serve_with(
         return Err(std::io::Error::other("startup sweep failed"));
     }
     spawn_sweep_supervisor(db.clone(), adapter.clone(), period);
-    axum::serve(listener, router(db, adapter)).await
+    serve_http(
+        listener,
+        router(db, adapter),
+        HEADER_READ_TIMEOUT,
+        MAX_CONNECTIONS,
+    )
+    .await
+}
+
+/// The listener loop: one hyper-util connection per accepted socket, a header-read deadline
+/// inside each one, and a cap on how many run at once (m7). `axum::serve` builds a connection
+/// with no timer and exposes no header timeout, so it cannot express either rule.
+///
+/// The deadline and the cap are parameters, so a check can drive them instead of waiting.
+pub async fn serve_http(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    header_timeout: Duration,
+    max_connections: usize,
+) -> std::io::Result<()> {
+    let permits = Arc::new(tokio::sync::Semaphore::new(max_connections));
+    loop {
+        let (stream, _peer) = listener.accept().await?;
+        // Over the cap: drop this connection at once. The accept loop never waits for a slot,
+        // so a socket flood cannot stop the listener from accepting (and refusing) the rest.
+        let permit = match permits.clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => continue,
+        };
+        let app = app.clone();
+        tokio::spawn(async move {
+            let mut builder = hyper::server::conn::http1::Builder::new();
+            builder
+                .timer(hyper_util::rt::TokioTimer::new())
+                .header_read_timeout(header_timeout);
+            let service = hyper::service::service_fn(move |req| {
+                let mut app = app.clone();
+                async move { tower::Service::call(&mut app, req).await }
+            });
+            let _ = builder
+                .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
+                .await;
+            drop(permit);
+        });
+    }
 }
 
 /// Both sweeps, once, under the request deadline. The report is logged here: a guest that
@@ -1658,6 +1713,58 @@ mod tests {
         ));
         let listener = bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
         assert!(listener.local_addr().unwrap().ip().is_loopback());
+    }
+
+    /// m7: a client that connects and then withholds its headers is dropped at the
+    /// header-read deadline, so one socket cannot hold a connection slot for ever.
+    #[tokio::test]
+    async fn a_slow_header_client_is_dropped() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app: Router = Router::new().route("/health", rget(|| async { "ok" }));
+        let server = tokio::spawn(serve_http(
+            listener,
+            app,
+            Duration::from_millis(150),
+            MAX_CONNECTIONS,
+        ));
+        let mut sock = tokio::net::TcpStream::connect(addr).await.unwrap();
+        // A request line and one header, then nothing: the headers never end.
+        sock.write_all(b"GET /health HTTP/1.1\r\nhost: x\r\n")
+            .await
+            .unwrap();
+        let mut buf = [0u8; 16];
+        let read = tokio::time::timeout(Duration::from_secs(2), sock.read(&mut buf)).await;
+        assert!(
+            matches!(read, Ok(Ok(0)) | Ok(Err(_))),
+            "a client that never finished its headers was kept: {read:?}"
+        );
+        server.abort();
+    }
+
+    /// m7: an accept beyond the cap is closed at once, so the process never holds more
+    /// sockets than the cap — and the listener keeps accepting instead of queueing.
+    #[tokio::test]
+    async fn a_connection_beyond_the_cap_is_refused() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app: Router = Router::new().route("/health", rget(|| async { "ok" }));
+        let server = tokio::spawn(serve_http(listener, app, Duration::from_secs(30), 1));
+        // The first connection takes the only permit and holds it (it never finishes its
+        // headers, and this run's deadline is far away).
+        let mut held = tokio::net::TcpStream::connect(addr).await.unwrap();
+        held.write_all(b"G").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut refused = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut buf = [0u8; 16];
+        let read = tokio::time::timeout(Duration::from_secs(2), refused.read(&mut buf)).await;
+        assert!(
+            matches!(read, Ok(Ok(0)) | Ok(Err(_))),
+            "a connection beyond the cap was served: {read:?}"
+        );
+        server.abort();
     }
 
     #[test]

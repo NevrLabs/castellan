@@ -125,15 +125,12 @@ payload fingerprint, and "refuse a foreign schema, never reset".
   and children use composite foreign keys, so a token, snapshot, lease, branch, approval or
   job row cannot name another tenant's parent. The first tenant, human and token come from
   `castellan-api bootstrap`, not hand-written SQL.
-- **Open, not done here:** `axum::serve` 0.8.9 builds its connection with
-  `Builder::new(TokioExecutor::new())`, sets no timer, and exposes only
-  `with_graceful_shutdown` and `local_addr`, so the header-read timeout needs the hyper-util
-  builder. A connection cap does not: `Listener` is a public trait, so a wrapper can hold a
-  permit per accepted connection. Both, and TLS to the catalog (its connection is `NoTls`
-  today), are deferred to **A6**, which is the first non-loopback exposure
-  (`BUILD-MAP` open items). Until then the listener refuses a non-loopback bind
-  (`http::loopback_only`, checked) and the DSN comes from the environment only, so cleartext
-  bearer tokens stay on loopback.
+- **m7 is closed by A6 (decision 18).** `axum::serve` 0.8.9 builds its connection with
+  `Builder::new(TokioExecutor::new())` and sets no timer, so it cannot express a header-read
+  deadline; A6 builds the connection itself. TLS to the catalog (its connection is `NoTls`
+  today) is still not built and remains a precondition of any non-loopback bind. Until then the
+  listener refuses a non-loopback bind (`http::loopback_only`, checked) and the DSN comes from
+  the environment only, so cleartext bearer tokens stay on loopback.
 - Not covered by A4a: snapshot storage, any microVM code, and the interim-file-catalog
   migration proof (A2/A3 own the interim catalog; the migration is proved when that artifact
   exists). Approvals, leases, TTL and replay are A4b, below.
@@ -277,4 +274,59 @@ payload fingerprint, and "refuse a foreign schema, never reset".
   whose row a DELETE closed under it, or a create whose lease expired under a slow backend call
   now that the pass is periodic) is **not** revisited by either sweep — the live half needs
   an adapter inventory call (list guests, destroy those with no live row).
-- Nothing in this slice adds a second node, a live adapter or a TLS door.
+
+## A6 decisions (agent tool surface, offline half; m7)
+
+18. **The listener owns its connections (m7).** `serve` no longer calls `axum::serve`: each
+    accepted socket becomes a hyper-util connection with a **header-read deadline**
+    (`HEADER_READ_TIMEOUT`, 10 s) and the listener holds **at most `MAX_CONNECTIONS` (64)**
+    connections at once. A client that connects and withholds its headers is dropped at the
+    deadline, and an accept beyond the cap is closed at once rather than queued — the accept
+    loop never waits for a slot, so a socket flood cannot stop the listener from accepting (and
+    refusing) the rest. Both are proven by a check that drives the values instead of waiting:
+    a slow-header client is dropped, and a connection past a cap of one is refused. `hyper` and
+    `hyper-util` are direct exact pins because they are now used directly; they were already in
+    the graph as axum's own dependencies, so this adds no crate.
+    - **TLS is a hard precondition for any future non-loopback bind.** This server carries
+        cleartext bearer tokens. `http::loopback_only` refuses a non-loopback address today, and
+        the rule is: a bind that is not loopback may only be enabled by a change that also brings
+        TLS (server certificate plus a TLS connection to the catalog, which is `NoTls` today) and
+        a check that a plaintext connection to that address fails. Until then no flag, env var or
+        config makes the listener reachable from off-host; the check that refuses `0.0.0.0`
+        stays.
+
+19. **The tool surface is an MCP stdio server that speaks HTTP, never in-process
+    (`crates/castellan-tools`).** Each tool call is exactly **one** HTTP request to the stable
+    API with the caller's token, taken from `CASTELLAN_TOKEN` only — never argv, never logged,
+    never echoed in a tool result. The crate depends on `castellan-api` for **tests only**, so
+    the surface cannot reach past the API: whatever the API refuses is what the agent sees.
+    Every call has a deadline (`CALL_TIMEOUT`, 40 s — longer than the API's own 30 s request
+    deadline, so the API's 504 arrives as a 504 instead of being cancelled here), and there are
+    **no retries**: `create`, `snapshot` and `branch` allocate a durable resource, and a retry
+    that could double-create is worse than a failed call. Idempotency carries the guarantee
+    instead: every tool call sends an `Idempotency-Key` derived from its JSON-RPC id
+    (`mcp-<id>`, hex-encoded when the id is not already printable ASCII), so a client that
+    resends one request with the same id replays rather than creates.
+    - **API error codes are mapped verbatim.** A refused call returns the API's own body as the
+        tool result text (`{"error":"approval_required"}`, `sandbox_busy`, `approval_exhausted`,
+        `lease_expired`, `fence_failed_guest_running`, `clock_unavailable`, …) with `isError:
+        true`. The layer never renames a code, never turns a refusal into an empty success, and
+        never swallows one. A transport failure is `api_unreachable` — its own code, because
+        "the API is not there" is not an answer the API gave.
+    - **Output is bounded at the tool layer too.** `TOOL_OUTPUT_CAP` (16 KiB) clips any result
+        text; an exec result is clipped per stream and keeps `truncated: true`. The API's own
+        caps (`EXEC_CAP`, 32 KiB; `BODY_CAP`, 32 KiB for `get`) remain the outer bound — the
+        tool layer must not buffer past its own.
+    - **No approval tool exists.** `sandbox_create` and `sandbox_branch` carry an approval id
+        the human issued; the surface exposes no mint, widen or revoke, so an agent token cannot
+        reach one through it (`tools/call` for `approval_mint` is refused as an unknown tool and
+        makes no request). Token **status** is exposed (`token_list`), which is the only token
+        route that is already reachable by an agent.
+    - The MCP framing is newline-delimited JSON-RPC over stdio: `initialize`, `ping`,
+        `tools/list`, `tools/call`, `notifications/initialized`. A malformed line is a `-32700`
+        response and the server keeps serving; an unknown method is `-32601`; an unknown tool is
+        `-32602`. SIGTERM ends the loop and exits 0.
+    - **Not in this half:** the live proof (a real agent editing and testing a real repository
+        in a real sandbox on an enrolled host). It is parked with the other live slices
+        (BUILD-MAP hosts table) and is not claimed here.
+

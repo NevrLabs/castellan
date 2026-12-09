@@ -8,11 +8,16 @@ description = "Castellan control plane (A4a/A4b): Postgres catalog, HTTP API, to
 # Exact pins. The lock file is committed; `gate.sh` runs with --locked.
 [dependencies]
 axum = "=0.8.9"
+# m7: the API server builds its own connections so it can set a header-read deadline and
+# hold a connection cap. Both are already in the graph as axum's own dependencies; the exact
+# pins only make the direct use explicit.
+hyper = { version = "=1.13.1", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.157"
 sha2 = "=0.10.9"
 tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
 tokio-postgres = "=0.7.19"
+tower = { version = "=0.5.3", features = ["util"] }
 
 [dev-dependencies]
-tower = { version = "=0.5.3", features = ["util"] }
