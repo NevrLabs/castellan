@@ -5,8 +5,9 @@
 //! caller to leave the field out. Every host path must sit inside the isolate's chroot and is
 //! emitted chroot-relative, which is what a jailed Firecracker sees.
 //!
-//! Path containment is textual: there is no filesystem here. The jailer creates the chroot root,
-//! so nothing inside it can be a symlink that escapes unless the operator put one there.
+//! Path containment here is textual: there is no filesystem. The chroot is created and populated
+//! by the node before the jailer runs (README, "Launch order"), and [`crate::jailer::ChrootPlan`]
+//! is the check that it holds exactly the expected files as regular files.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -15,8 +16,9 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::Refusal;
+use crate::jailer::isolate_root;
 
-/// Boot arguments measured on the P2 path (`docs/spikes/2026-11-19-p2-proxmox/p2_fc.py:45`).
+/// Boot arguments measured on the P2 path: `p2_fc.py:45`, `fc_config()`'s `boot_args`.
 pub const BOOT_ARGS: &str = "console=ttyS0 reboot=k panic=1";
 
 pub const MAX_VCPUS: u8 = 32;
@@ -85,13 +87,6 @@ pub struct Vsock {
     pub uds: PathBuf,
 }
 
-#[derive(Debug, Clone)]
-pub struct Drive {
-    pub id: String,
-    pub path: PathBuf,
-    pub read_only: bool,
-}
-
 /// A network interface. A1 never has one; the generator refuses it so the guard is real.
 #[derive(Debug, Clone)]
 pub struct NetworkIface {
@@ -101,6 +96,12 @@ pub struct NetworkIface {
 
 #[derive(Debug, Clone)]
 pub struct LaunchSpec {
+    /// The jail id; also the chroot directory name.
+    pub id: String,
+    /// The Firecracker binary, absolute and canonical; the jailer resolves it, not `PATH`.
+    pub exec_file: PathBuf,
+    /// Where the jailer will place `<exec>/<id>/root`.
+    pub chroot_base: PathBuf,
     pub kernel: Artefact,
     pub rootfs: Artefact,
     pub vcpus: u8,
@@ -108,10 +109,7 @@ pub struct LaunchSpec {
     /// Exactly one. A second vsock would be a second control channel into the guest, so the
     /// generator refuses a spec that carries one rather than picking the first.
     pub vsocks: Vec<Vsock>,
-    pub extra_drives: Vec<Drive>,
     pub network: Option<NetworkIface>,
-    /// The jailer's chroot root for this isolate, e.g. `/srv/jailer/firecracker/iso-1/root`.
-    pub isolate_root: PathBuf,
 }
 
 /// Digests measured on the host by the caller. The generator stays pure: it compares what the
@@ -137,28 +135,23 @@ impl Observed {
 /// The exact `--config-file` body for `spec`, as pretty JSON with a trailing newline.
 pub fn config_json(spec: &LaunchSpec, observed: &Observed) -> Result<String, Refusal> {
     check_spec(spec)?;
+    let root = spec.isolate_root()?;
+    check_collisions(spec, &root)?;
     check_digests(spec, observed)?;
-    let root = &spec.isolate_root;
 
-    let mut drives = vec![json!({
+    let drives = vec![json!({
         "drive_id": ROOT_DRIVE_ID,
         "is_read_only": false,
         "is_root_device": true,
-        "path_on_host": in_chroot(root, &spec.rootfs.path)?,
+        "path_on_host": in_chroot(&root, &spec.rootfs.path)?,
     })];
-    for d in &spec.extra_drives {
-        drives.push(json!({
-            "drive_id": d.id,
-            "is_read_only": d.read_only,
-            "is_root_device": false,
-            "path_on_host": in_chroot(root, &d.path)?,
-        }));
-    }
+    // v1 has one disk (concept §5.1): a second drive would be a second host path to keep owned,
+    // measured and refused, and nothing asks for one.
 
     let config = json!({
         "boot-source": {
             "boot_args": BOOT_ARGS,
-            "kernel_image_path": in_chroot(root, &spec.kernel.path)?,
+            "kernel_image_path": in_chroot(&root, &spec.kernel.path)?,
         },
         "drives": drives,
         "machine-config": {
@@ -167,7 +160,7 @@ pub fn config_json(spec: &LaunchSpec, observed: &Observed) -> Result<String, Ref
         },
         "vsock": {
             "guest_cid": spec.vsocks[0].guest_cid,
-            "uds_path": in_chroot(root, &spec.vsocks[0].uds)?,
+            "uds_path": in_chroot(&root, &spec.vsocks[0].uds)?,
         },
     });
     let mut out = serde_json::to_string_pretty(&config)
@@ -213,18 +206,34 @@ fn check_spec(spec: &LaunchSpec) -> Result<(), Refusal> {
             format!("{} is below {MIN_GUEST_CID}", spec.vsocks[0].guest_cid),
         ));
     }
-    for d in &spec.extra_drives {
-        if !d.read_only {
-            return Err(Refusal::new(
-                "writable extra drive",
-                format!("{} must be read-only: v1 has one writable root", d.id),
-            ));
-        }
-        if d.id == ROOT_DRIVE_ID {
-            return Err(Refusal::new(
-                "duplicate root drive id",
-                ROOT_DRIVE_ID.to_string(),
-            ));
+    // `VMADDR_CID_ANY` is a wildcard in the kernel's vsock, not an identity for one guest.
+    if spec.vsocks[0].guest_cid == u32::MAX {
+        return Err(Refusal::new(
+            "reserved guest CID",
+            format!("{} is VMADDR_CID_ANY", u32::MAX),
+        ));
+    }
+    Ok(())
+}
+
+/// No two host paths may collide: the config, the kernel, the rootfs and the vsock socket are four
+/// different files, and a shared path is one of them silently overwriting another.
+fn check_collisions(spec: &LaunchSpec, root: &Path) -> Result<(), Refusal> {
+    let config = root.join(crate::jailer::CONFIG_NAME);
+    let paths = [
+        ("config", &config),
+        ("kernel", &spec.kernel.path),
+        ("rootfs", &spec.rootfs.path),
+        ("vsock", &spec.vsocks[0].uds),
+    ];
+    for (i, (name, path)) in paths.iter().enumerate() {
+        for (other, other_path) in &paths[i + 1..] {
+            if path.as_path() == other_path.as_path() {
+                return Err(Refusal::new(
+                    "path collision",
+                    format!("{name} and {other} are both {}", path.display()),
+                ));
+            }
         }
     }
     Ok(())
@@ -293,7 +302,12 @@ pub fn in_chroot(root: &Path, path: &Path) -> Result<String, Refusal> {
     let mut rel = Vec::new();
     for c in &path_parts[root_parts.len()..] {
         match c {
-            Component::Normal(s) => rel.push(s.to_string_lossy().into_owned()),
+            // A non-UTF-8 component cannot be named in JSON, and converting it lossily would
+            // name a different file than the one the digest was measured on.
+            Component::Normal(s) => match s.to_str() {
+                Some(s) => rel.push(s.to_string()),
+                None => return Err(outside("a component is not UTF-8")),
+            },
             // `components()` keeps `..` and drops `.`, so this arm sees `..`. It is refused
             // rather than resolved: no path may climb out of the chroot.
             _ => return Err(outside("`..` is never resolved")),
@@ -311,12 +325,19 @@ pub struct LaunchConfig {
 }
 
 impl LaunchSpec {
+    /// The chroot root, from the jailer's own layout: one source, so the launch and the jailer
+    /// cannot disagree about where the isolate lives.
+    pub fn isolate_root(&self) -> Result<PathBuf, Refusal> {
+        isolate_root(&self.chroot_base, &self.exec_file, &self.id)
+    }
+
     /// The config path inside the chroot, and the body for it.
     pub fn launch_config(&self, observed: &Observed) -> Result<LaunchConfig, Refusal> {
         let json = config_json(self, observed)?;
-        let config_path = self.isolate_root.join("config.json");
+        let root = self.isolate_root()?;
+        let config_path = root.join(crate::jailer::CONFIG_NAME);
         // Proves the path is inside the chroot before anyone writes to it.
-        in_chroot(&self.isolate_root, &config_path)?;
+        in_chroot(&root, &config_path)?;
         Ok(LaunchConfig { config_path, json })
     }
 }

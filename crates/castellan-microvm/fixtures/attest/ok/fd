@@ -1,4 +1,8 @@
-/dev/null
-anon_inode:[eventfd]
-socket:[123456]
-/root/root.raw
+# evidence isolate=iso-1 pid=4242 start=123456 netns=4026532200 at=1765300100 probe=fd
+5 20600 1:3 /dev/null
+6 20600 1:9 /dev/urandom
+7 20600 10:232 /dev/kvm
+8 140777 0 socket:[123456]
+9 140777 0 socket:[123457]
+10 100600 1:3 /root.raw
+11 100600 1:3 /config.json

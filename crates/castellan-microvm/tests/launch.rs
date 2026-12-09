@@ -1,10 +1,12 @@
 //! The launch config: one golden file, and one test per refusal.
 
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 use castellan_microvm::Refusal;
 use castellan_microvm::launch::{
-    Artefact, Drive, LaunchSpec, NetworkIface, Observed, Sha256, Vsock, config_json, in_chroot,
+    Artefact, LaunchSpec, NetworkIface, Observed, Sha256, Vsock, config_json, in_chroot,
     parse_config,
 };
 
@@ -14,7 +16,7 @@ const ROOT_SHA: &str = "3b142d0a524a6f85c1c3ffad5fe03af2f05e9d12c058126a3336b9db
 const ROOT: &str = "/srv/jailer/firecracker/iso-1/root";
 
 fn kernel() -> PathBuf {
-    PathBuf::from(format!("{ROOT}/kernel/vmlinux"))
+    PathBuf::from(format!("{ROOT}/vmlinux"))
 }
 
 fn rootfs() -> PathBuf {
@@ -23,6 +25,9 @@ fn rootfs() -> PathBuf {
 
 fn spec() -> LaunchSpec {
     LaunchSpec {
+        id: "iso-1".into(),
+        exec_file: PathBuf::from("/usr/local/bin/firecracker"),
+        chroot_base: PathBuf::from("/srv/jailer"),
         kernel: Artefact {
             path: kernel(),
             sha256: Sha256::parse(KERNEL_SHA).unwrap(),
@@ -37,9 +42,7 @@ fn spec() -> LaunchSpec {
             guest_cid: 3,
             uds: PathBuf::from(format!("{ROOT}/vsock.sock")),
         }],
-        extra_drives: Vec::new(),
         network: None,
-        isolate_root: PathBuf::from(ROOT),
     }
 }
 
@@ -81,6 +84,11 @@ fn the_config_carries_no_network_interface_key() {
         value.get("vsock").is_some(),
         "the channel is the only way in"
     );
+    assert_eq!(
+        value["drives"].as_array().map(Vec::len),
+        Some(1),
+        "one disk: the root filesystem (concept §5.1)"
+    );
 }
 
 #[test]
@@ -104,37 +112,6 @@ fn a_second_vsock_is_refused() {
         uds: PathBuf::from(format!("{ROOT}/second.sock")),
     });
     assert_eq!(refused(config_json(&s, &observed())), "vsock count");
-}
-
-#[test]
-fn a_writable_extra_drive_is_refused() {
-    let mut s = spec();
-    s.extra_drives.push(Drive {
-        id: "data".into(),
-        path: PathBuf::from(format!("{ROOT}/data.raw")),
-        read_only: false,
-    });
-    assert_eq!(
-        refused(config_json(&s, &observed())),
-        "writable extra drive"
-    );
-}
-
-#[test]
-fn a_read_only_extra_drive_is_allowed_and_appears_in_the_config() {
-    let mut s = spec();
-    let data = PathBuf::from(format!("{ROOT}/data.raw"));
-    s.extra_drives.push(Drive {
-        id: "data".into(),
-        path: data.clone(),
-        read_only: true,
-    });
-    let obs = observed().with(data, Sha256::parse(ROOT_SHA).unwrap());
-    let value = parse_config(&config_json(&s, &obs).unwrap()).unwrap();
-    let drives = value["drives"].as_array().unwrap();
-    assert_eq!(drives.len(), 2);
-    assert_eq!(drives[1]["is_read_only"], serde_json::json!(true));
-    assert_eq!(drives[1]["path_on_host"], serde_json::json!("/data.raw"));
 }
 
 #[test]
@@ -167,6 +144,26 @@ fn a_reserved_guest_cid_is_refused() {
 }
 
 #[test]
+fn the_any_cid_is_refused() {
+    // `VMADDR_CID_ANY` is a wildcard, not an identity for one guest.
+    let mut s = spec();
+    s.vsocks[0].guest_cid = u32::MAX;
+    assert_eq!(refused(config_json(&s, &observed())), "reserved guest CID");
+}
+
+#[test]
+fn a_path_collision_is_refused() {
+    // The vsock socket may not land on the config file...
+    let mut s = spec();
+    s.vsocks[0].uds = PathBuf::from(format!("{ROOT}/config.json"));
+    assert_eq!(refused(config_json(&s, &observed())), "path collision");
+    // ...and two artefacts on one path is one file, not two.
+    let mut s = spec();
+    s.rootfs.path = kernel();
+    assert_eq!(refused(config_json(&s, &observed())), "path collision");
+}
+
+#[test]
 fn zero_vcpus_and_zero_memory_are_refused() {
     let mut s = spec();
     s.vcpus = 0;
@@ -190,9 +187,7 @@ fn a_dot_dot_component_is_never_resolved() {
         "path outside the chroot"
     );
     assert_eq!(
-        in_chroot(root, Path::new("/kernel/vmlinux"))
-            .unwrap_err()
-            .rule,
+        in_chroot(root, Path::new("/vmlinux")).unwrap_err().rule,
         "path outside the chroot"
     );
 }
@@ -205,6 +200,18 @@ fn a_sibling_isolates_path_is_refused() {
         in_chroot(Path::new(ROOT), Path::new(sibling))
             .unwrap_err()
             .rule,
+        "path outside the chroot"
+    );
+}
+
+#[test]
+fn a_non_utf8_path_is_refused() {
+    // Converting lossily would name a different file than the one the digest was measured on.
+    let mut bytes = ROOT.as_bytes().to_vec();
+    bytes.extend_from_slice(b"/\xff.raw");
+    let path = PathBuf::from(OsString::from_vec(bytes));
+    assert_eq!(
+        in_chroot(Path::new(ROOT), &path).unwrap_err().rule,
         "path outside the chroot"
     );
 }

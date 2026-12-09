@@ -77,6 +77,10 @@ with open(os.path.expanduser("~/.cache/hermes-verification.lock")) as lock:
                 "cargo-zigbuild --version 2>/dev/null; zig version 2>/dev/null; true")
         if not rc and MODE in ("gate", "red"):
             rc = sh("shasum -a 256 Cargo.toml Cargo.lock src/*.rs src/bin/*.rs tests/*.rs gate.sh red-guards.py")
+        # rsync preserves the sender's mtime, which can be older than this host's build outputs
+        # when the two clocks disagree; without this, a gate can pass on a stale binary.
+        if not rc:
+            rc = sh("find . -path ./target -prune -o -name '*.rs' -print0 | xargs -0 touch")
         for step in STEPS:
             if rc:
                 break

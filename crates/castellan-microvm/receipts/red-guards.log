@@ -1,6 +1,6 @@
 mode=red
 + date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version 2>/dev/null; zig version 2>/dev/null; true
-Wed Dec  9 11:23:37 UTC 2026
+Wed Dec  9 13:28:46 UTC 2026
 26.6.2
 arm64
 rustc 1.100.0 (0ef1bc386 2026-11-09)
@@ -18,37 +18,90 @@ rc=0
 7cffba2260011ef87bbb42ea4c3b5ad5467b195f4abf2885f41177a4cc524d56  Cargo.toml
 c5f98038ef7d437f78a52e7caf0054ff60c8a82bcde773a46b6e75e6ab9cb1fd  Cargo.lock
 84acd3e8e0fcf8e03d2aba48b9ec9203221ef55447a1d36335361ce0a6a2f530  src/admit.rs
-ae3ff1ec698147a0f5bbd5e66671c0b54c86133a0c7ca8f909b6e7dd0d137c09  src/attest.rs
-33b551f6a49f8d52c58ddeb167818ce5c96ef3e906c46daca16085247304af29  src/jailer.rs
-951b9af4f5eac6abfa7c9b4fe2a8bbed1409666bb33b0c42eff62a1be6ffefab  src/launch.rs
+83678295586e62b3fe969889f3ebce260416e828040d1f24832cd32cee74a92a  src/attest.rs
+ffabf2355102d2d5fbf1c3cd7453c1f02d3473d30fcbc03cca7d62c4cac37b44  src/jailer.rs
+acfff05cf09aab131156b870750e0a5bec96c23ab616b1b16d2f0d468ed91952  src/launch.rs
 6def75cdc04a5848fb20487b3d71ccab5647c752d2eb52d43f006817ce92aec0  src/lib.rs
 948aab9725b32d17f483732bad92d0732d368f2766e4426da4fcd8f74ce2f26f  tests/admission.rs
-994f9876d57673400f7114644d54c1a4f450bb6f722223aff6ff8fdf1ff92d28  tests/attestation.rs
-03c90d19702cde2a016bf3d0138f2d5337354af428ce3c3f92646aa834e566d8  tests/jailer.rs
-e89e605ae501e45fea3cb7906306ec8419641ebd6ca48d30537be20fda7880d8  tests/launch.rs
-b3eab5cefc6e0e6f7f9fde82ac08e9d0295058314bac065db2a59c24c8f5768d  gate.sh
-cd5b6dcaa0b016b59f049e3f5f45dc8d52b3dca7603597172d108683c73ea807  red-guards.py
-5965df214db309aaaaac9e1d1f2b51540aee7b112ba92ef5e9f897badbcdac07  fixtures/config.json
-8eb788f342e599b3c92cb153e7c6cca4d23b827231d274492c260a6d7b7220f7  fixtures/jailer.invocation.json
+5109efe3b51ee470813746324f20f8e9a8a16c399766987134909777214e32b9  tests/attestation.rs
+48694a8ac8f9244c2ac13abcb2bdb8050bee0ea0216966d2526ba0250e8b586a  tests/jailer.rs
+81a4bb54d5ae50623a592d2bbfadf32461a0a0da1b82686d2d79dfbdcc45197a  tests/launch.rs
+654842681a959ed7fa77d619cab20e467c88006cba7195dec22d374ae50f04f1  gate.sh
+ef843051460137c9a108aa9e47c3d4c806176d3bea808bb5f4071f4b517b8ff3  red-guards.py
+c30fb4c14521543b20212e3a33ee9d75c3e5a69327e11848ab0a976bd8c8aca8  fixtures/config.json
+96d937d1b3f479152615fde77bafc91c6e80e186fa6adb583c2aa50a5983c37d  fixtures/jailer.invocation.json
 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  fixtures/attest/absent/cgroup
 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  fixtures/attest/absent/fd
-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  fixtures/attest/absent/ip.link
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  fixtures/attest/absent/links
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  fixtures/attest/absent/netns
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  fixtures/attest/absent/peers
 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  fixtures/attest/absent/status
-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  fixtures/attest/absent/vsock
-4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865  fixtures/attest/guest-cid/vsock
-08c123a503840a615bbaa2d1d326dfe3dfc5294f00fa92bdf29b8d773ae10312  fixtures/attest/malformed-ip/ip.link
-d7849c53b5c2ecbe9977ec9dafe2b8982a1bcd408f4c01d2405d75ed56b62c01  fixtures/attest/no-seccomp/status
-e07bdbb85e2c453d3b36df5bb3555311fb6fb171b54fbd31c9aeb6ba70c503e9  fixtures/attest/ok/cgroup
-f0882503ecc34be49dce8f0edef1c573bd0470f87c4f3c3ffd21b6b94dae1d9d  fixtures/attest/ok/fd
-e665c1f6f174858061f01fb81692d5235e82e2a29dadf837cd40dfaf3a6c6305  fixtures/attest/ok/ip.link
-2858404e4272c44f2535aaf5e62a68d3cad5f9543937ed190a0b7bde84c43743  fixtures/attest/ok/status
-53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3  fixtures/attest/ok/vsock
-e57fd7b21104f091de366ace1464596378a498b0a5e63f1b21147a8998c20107  fixtures/attest/root-cgroup/cgroup
-90cbafb93507ec6c52337471f53a0e4cff33962e2790311af9aa0fbcec3992cd  fixtures/attest/root-uid/status
-94eb82c505571c14ff8348e41885d632ad64aadab5c8859ddcf857cbc23666be  fixtures/attest/seccomp-off/status
-b3afef0e7bc7a4e8a30048b5388d63af1c62c2932c7bd15c9db71695e6b9ebc3  fixtures/attest/second-vsock/vsock
-5d655cea82354968a32018e441d9a0e141e754e8f19e4254e881ed08e5b588a5  fixtures/attest/tap/ip.link
-f9513e43722ed30de438f75c253ddb61e23a6148a3632e166060cf1657f06951  fixtures/attest/veth/ip.link
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  fixtures/attest/absent/unix
+6d80b9bf0797ea2db213fbd04b088ae376832d2abe320b06af0e1e031fa65ca1  fixtures/attest/bridge/links
+f5156bf51789124c1d2a5353b51b633056adc5c7bc5daa9185851f67dad5f60d  fixtures/attest/cap-eff/status
+d0b6382215a7aa6649c6b50975b6a72f3adb305a5e5011cd9d0c42c8aea82b9f  fixtures/attest/cgroup-garbage/cgroup
+9663bc6bf91059d1a8da8277edfe0fe73ab6fe045142f1f65748fc2b32d5c2a0  fixtures/attest/cgroup-root/cgroup
+21af928b72bdc9ea322716af4a06930a5c49e667b6bc49815e1891c54f5cb453  fixtures/attest/cgroup-session/cgroup
+9c526f96359022b8f790755fb04741ce52ae2effcd9da0a23105643869637eb9  fixtures/attest/cgroup-v1/cgroup
+e6ab91ebdcf71b1b74db056040cb817a90631168fed22a2a08f2d324311d1f5f  fixtures/attest/deleted-device/fd
+b077cc90d1e6e379bf14751ceb3f56e1b5e2602ff20c34647c7832702ce89863  fixtures/attest/dup-uid/status
+313b9b538274e9027196969085d5a068966983e545401b6dac9e6275eca734ce  fixtures/attest/euid-zero/status
+7ebd1ec708d9474b7733183782431fada55f196a8c4a4ac5517521f9eb2654e9  fixtures/attest/extra-uds/fd
+7aaee5e269e37d31fc78ed1930e97996fb1b5fd9234b4aef372d1f29d1eff6cc  fixtures/attest/extra-uds/unix
+90d85395082363c562d1c0ee7eaa3b0b781a108022b4ed72ed6386ae87898229  fixtures/attest/fd-deleted-tun/fd
+4634830bf51c68d77fae86b0569ab36b06b7bebaf86a38d4af302d32db1b69c3  fixtures/attest/fd-tun/fd
+1f5153e3f7375ba468a2dbf5479e9b946597438dda49f88f75380b2162a4da12  fixtures/attest/future/fd
+16e204110a47f4d299b1b493564f9f5ea2e4ec227f39b850d354f930bf4fcb88  fixtures/attest/geneve/links
+be1bc81882b2638ec53bb173cdd80d287ca8ba0cfff1c6cb50f8c3fc125aaa1c  fixtures/attest/gid-zero/status
+a60378fe4aa6c8a9447634d193759f7e5579a8b999e6862ed293904051cf0aef  fixtures/attest/header-netns/fd
+ab0a262da329a7fadfdc087f645d4345ba6f07aa6d210d98e4aded329d7f8a4f  fixtures/attest/inet-socket/fd
+814b4bd2f8c98ac47ed60b1e0d6cfc631618f8d071706bcd41f35f8c7fd591db  fixtures/attest/ipvlan/links
+5e943bc95828ba9c6fddf3d870021166cbdd7e2a80d18af0d0141b7e559e930c  fixtures/attest/lo-tap/links
+6dfc61f095d7eaec1a6ac67c6a887101fc1551bd9fa1995a77eca83a5b6e7b51  fixtures/attest/macvlan/links
+527e437c8c2ad49f723c577475b6321fff0e026aed22f907f1d3a5122a19f64e  fixtures/attest/macvtap/links
+05270784981c9a957cdc0090c9c59de8dfd67ce07f1d05725f3e15bbc8505528  fixtures/attest/netns-other/netns
+366adc2fc7407748007297fcd3bb6fa7930163cc760a8bb7a20654bae5f159f3  fixtures/attest/netns-shared/netns
+c5445bc8c0a626090e899b6824bb09074d57289134783c0b94ba4510bc6b4671  fixtures/attest/no-header/fd
+421849a51da71b8dfee5b65b3a1ab28447545614a8417e1fd0cd22072938817b  fixtures/attest/no-kind/links
+37811bf5dda425694c94813dcf36edfbb7a3adf7c72807e5838c273bf56761cf  fixtures/attest/no-kvm/fd
+31b8239cf4399ccf45139a5a58d748d6445648d1fae630eb07e72730adb32f12  fixtures/attest/no-new-privs/status
+c3c0314bd9d4d30e126b09fbca323ac2b82acfbed11e7dccdf3d74bacbb6bc81  fixtures/attest/no-peer/peers
+31897f95002f880255356f914847b4aedb140dcadb980db7fbcd3099bcb11ec1  fixtures/attest/no-vsock-fd/fd
+8586784f31d1a1f8b6932c36f2200626a5f00c4b493cf2d86b9e8723cace52a1  fixtures/attest/ok/cgroup
+385b9c178f417cc7d522da0da6f12a90ed309bf2a60e0132ffaec994f88c76c2  fixtures/attest/ok/fd
+cebea960bffb259a33f83706f8560cc0163c4534230b97358554f42c5f7841aa  fixtures/attest/ok/links
+d6660f314e13568c4594c8c46627163f17004d86c3310d93f3b5224e25d6ad3f  fixtures/attest/ok/netns
+814a0ee88e36d7a0386f12d02889429dd3b6b9fb3d6b60bf5162ffc45f108f16  fixtures/attest/ok/peers
+7e4d1cabdea7711a1b25cade24fb6ff8d331937a410c87af97568751c416f114  fixtures/attest/ok/status
+4c6af542f4f2ef7dea47a88ae6c9f04b93171e61e39767eac815e633715d46e6  fixtures/attest/ok/unix
+e549cba1614f0c2353968d5bf9ac9ac56f2d9277e4cea2b19b69c2c4e23c8caa  fixtures/attest/one-thread/status
+2da3fcec9c5e7186e4a1b56ca73ef6221ae63a46c0f04b72277e6af852dd1951  fixtures/attest/other-isolate/fd
+c9f6ecaa5e82c8d38311fbe929eaabb6fa232967238bddd0adacf66a5df3e11d  fixtures/attest/peer-other-path/peers
+1e8ba2667d1450cbc5b63b6efd4e783ebd321d26a9499a4bd71d3b638452891f  fixtures/attest/port-unallowed/fd
+43c6f7f09ece11e9d8c91e17b11f2ca9e983ae0f292efa479d0d0ef57f46ed02  fixtures/attest/port-unallowed/unix
+b66d19887d7110c0f9be246587ba9dc1c5d21fe4a357a7cdeecbc631694feedf  fixtures/attest/pre-config/fd
+a4e60601b10819b1ea7e09dfe8978510164a61cb3ff47245db281bccc295d3b8  fixtures/attest/recycled-pid/fd
+7d3c534a476ef34baf4e8f8712e16b450cf27ce7635644b5a20cf316c6850cd1  fixtures/attest/root-uid/status
+da2b83561854ffa74096b65ecd4631ea0449df1a07fc9e5d96de6bfa6c88e973  fixtures/attest/seccomp-off/status
+7ce726bc619bf5ce50de359ccaa2fcc6d4d974c0b666a6fa80e02065a45b19cc  fixtures/attest/second-listener/unix
+50153dfa659a57c8b4516f4b248fce7b29445be44015bdc85325fca6ee2f612a  fixtures/attest/second-peer/peers
+1e934915ed8a51338fee14dbaa38a2eb961751c541d876a573808df3673d1841  fixtures/attest/slave-only/links
+073a56e098ff9bd5ba4e3573ed887191771de61cb0554af662ad664a8c458a10  fixtures/attest/slave/links
+d339878cecc28e14707f3c3ac6076cfb92967abce4c3b1e7b850e872b9cf65cc  fixtures/attest/stale/fd
+5cadf8be86424df1e7cdba916e2d408437aedcfc358a4e976f36483074cb2524  fixtures/attest/swapped-probe/fd
+3c905601fd4fec0f2c00270df67390e8d180cefb46936385d55d156760d7555e  fixtures/attest/tap-char/fd
+ba93607eca69455933b3aabe7c806eba4059fdf24989adfe566f6b535911cd67  fixtures/attest/tap-spoof/links
+d7d6570d1a71369c1f5586bc34314d55237c8494f2d7a796e5e6d1f78c528d37  fixtures/attest/tap/links
+322cdc97b3a4fec2cc54a2f24f30e536ce0fd8e3a2d19012cabf50f1c47b6abf  fixtures/attest/tun-kind/links
+c34ced5d5911fe2c9afdd17b9b373112633522d8bf9ec9a1e4dd4ae63f6ed673  fixtures/attest/unknown-kind/links
+9f7ec4bd8216448027aaae091ee35e45d4883c7403b8402bdbe82d3bc1996ae1  fixtures/attest/veth/links
+a682608091cbae8e93a3c35033f385c63a922d5c4fffdfa8118c936dd2c44a37  fixtures/attest/vhost-net/fd
+0f044cea913eb3bf9d0bff82e2de9976e59c6dfbdc7ee85244eab23b150bd928  fixtures/attest/vhost-vsock/fd
+4d7f8286528b1b6742e4c18a50f2e191d845468bfd4d1dff5c49bdb195c5bce2  fixtures/attest/vxlan/links
+7e8e5811e868065a9cabd4dc78bb6c940d3037634073dd39862266bbf8e1475f  fixtures/attest/wireguard/links
+9256cc14dd071d8f06ab3aaccb56639441e6af1108b1f37c27862ef5c2dd040a  fixtures/attest/wrong-pid/fd
+rc=0
++ find . -path ./target -prune -o -name '*.rs' -print0 | xargs -0 touch
 rc=0
 + test -f Cargo.lock || cargo generate-lockfile
 rc=0
@@ -57,84 +110,441 @@ building the test binaries
 
 == A1 launch: a spec with a network interface is refused
 RED launch::a_spec_with_a_network_interface_is_refused rc=101 (as required)
-thread 'a_spec_with_a_network_interface_is_refused' (70545872) panicked at tests/launch.rs:61:21:
+thread 'a_spec_with_a_network_interface_is_refused' (70854403) panicked at tests/launch.rs:64:21:
 expected a refusal, got {
 
 == A1 launch: a rootfs digest that does not match the pin is refused
 RED launch::a_rootfs_digest_that_does_not_match_the_pin_is_refused rc=101 (as required)
-thread 'a_rootfs_digest_that_does_not_match_the_pin_is_refused' (70546132) panicked at tests/launch.rs:61:21:
+thread 'a_rootfs_digest_that_does_not_match_the_pin_is_refused' (70854654) panicked at tests/launch.rs:64:21:
 expected a refusal, got {
 
-== A1 launch: an unmeasured artefact is refused, not assumed
+== A1 launch: an unmeasured artefact is refused, not assumed to be the pin
 RED launch::a_kernel_digest_that_was_never_measured_is_refused rc=101 (as required)
-thread 'a_kernel_digest_that_was_never_measured_is_refused' (70546397) panicked at tests/launch.rs:151:5:
-assertion `left == right` failed
+thread 'a_kernel_digest_that_was_never_measured_is_refused' (70854903) panicked at tests/launch.rs:64:21:
+expected a refusal, got {
 
 == A1 launch: a `..` component is never resolved
 RED launch::a_dot_dot_component_is_never_resolved rc=101 (as required)
-thread 'a_dot_dot_component_is_never_resolved' (70546657) panicked at tests/launch.rs:184:14:
+thread 'a_dot_dot_component_is_never_resolved' (70855162) panicked at tests/launch.rs:181:14:
 called `Result::unwrap_err()` on an `Ok` value: "//etc/shadow"
 
 == A1 launch: another isolate's chroot is not this isolate's chroot
 RED launch::a_sibling_isolates_path_is_refused rc=101 (as required)
-thread 'a_sibling_isolates_path_is_refused' (70546939) panicked at tests/launch.rs:206:14:
+thread 'a_sibling_isolates_path_is_refused' (70855411) panicked at tests/launch.rs:201:14:
 called `Result::unwrap_err()` on an `Ok` value: "/root.raw"
 
-== A1 jailer: a root uid or gid is refused
+== A1 launch: a non-UTF-8 path is refused, not converted lossily
+RED launch::a_non_utf8_path_is_refused rc=101 (as required)
+thread 'a_non_utf8_path_is_refused' (70855660) panicked at tests/launch.rs:214:43:
+called `Result::unwrap_err()` on an `Ok` value: "/x"
+
+== A1 launch: the VMADDR_CID_ANY wildcard is refused
+RED launch::the_any_cid_is_refused rc=101 (as required)
+thread 'the_any_cid_is_refused' (70855912) panicked at tests/launch.rs:64:21:
+expected a refusal, got {
+
+== A1 launch: a CID below the reserved range is refused
+RED launch::a_reserved_guest_cid_is_refused rc=101 (as required)
+thread 'a_reserved_guest_cid_is_refused' (70856163) panicked at tests/launch.rs:64:21:
+expected a refusal, got {
+
+== A1 launch: exactly one vsock
+RED launch::a_second_vsock_is_refused rc=101 (as required)
+thread 'a_second_vsock_is_refused' (70856418) panicked at tests/launch.rs:64:21:
+expected a refusal, got {
+
+== A1 launch: a path must be strictly inside the chroot
+RED launch::a_path_outside_the_chroot_is_refused rc=101 (as required)
+thread 'a_path_outside_the_chroot_is_refused' (70856669) panicked at src/launch.rs:295:23:
+range end index 6 out of range for slice of length 3
+
+== A1 launch: two host paths may not collide
+RED launch::a_path_collision_is_refused rc=101 (as required)
+thread 'a_path_collision_is_refused' (70856925) panicked at tests/launch.rs:64:21:
+expected a refusal, got {
+
+== A1 launch: a digest that is not 64 hex characters is refused
+RED launch::a_digest_that_is_not_64_hex_characters_is_refused rc=101 (as required)
+thread 'a_digest_that_is_not_64_hex_characters_is_refused' (70857174) panicked at src/launch.rs:47:29:
+index out of bounds: the len is 1 but the index is 1
+
+== A1 launch: the vCPU count is bounded
+RED launch::zero_vcpus_and_zero_memory_are_refused rc=101 (as required)
+thread 'zero_vcpus_and_zero_memory_are_refused' (70857505) panicked at tests/launch.rs:64:21:
+expected a refusal, got {
+
+== A1 launch: the memory size is bounded
+RED launch::zero_vcpus_and_zero_memory_are_refused rc=101 (as required)
+thread 'zero_vcpus_and_zero_memory_are_refused' (70857763) panicked at tests/launch.rs:64:21:
+expected a refusal, got {
+
+== A1 jailer: a root or system uid/gid is refused
 RED jailer::a_root_uid_or_gid_is_refused rc=101 (as required)
-thread 'a_root_uid_or_gid_is_refused' (70547185) panicked at tests/jailer.rs:38:20:
-expected a refusal, got ["jailer", "--id", "iso-1", "--exec-file", "/usr/local/bin/firecracker", "--uid", "0", "--gid", "10001", "--cgroup-version", "2", "--cgroup", "cpu.max=200000 100000", "--cgroup", "memory.max=1073741824", "--chroot-base-dir", "/srv/jailer", "--new-pid-ns", "--", "--no-api", "--config-file", "/srv/jailer/firecracker/iso-1/root/config.json"]
+thread 'a_root_uid_or_gid_is_refused' (70858010) panicked at tests/jailer.rs:170:5:
+assertion `left == right` failed
+RED jailer::a_system_uid_is_refused rc=101 (as required)
+thread 'a_system_uid_is_refused' (70858029) panicked at tests/jailer.rs:182:9:
+assertion `left == right` failed: 1
 
-== A1 jailer: an existing chroot is refused
-RED jailer::an_existing_chroot_is_refused rc=101 (as required)
-thread 'an_existing_chroot_is_refused' (70547436) panicked at tests/jailer.rs:38:20:
-expected a refusal, got ["jailer", "--id", "iso-1", "--exec-file", "/usr/local/bin/firecracker", "--uid", "10001", "--gid", "10001", "--cgroup-version", "2", "--cgroup", "cpu.max=200000 100000", "--cgroup", "memory.max=1073741824", "--chroot-base-dir", "/srv/jailer", "--new-pid-ns", "--", "--no-api", "--config-file", "/srv/jailer/firecracker/iso-1/root/config.json"]
+== A1 jailer: the node's own uid/gid is refused
+RED jailer::the_hosts_own_uid_is_refused rc=101 (as required)
+thread 'the_hosts_own_uid_is_refused' (70858280) panicked at tests/jailer.rs:110:20:
+expected a refusal, got ["/usr/local/bin/jailer", "--id", "iso-1", "--exec-file", "/usr/local/bin/firecracker", "--uid", "1000001", "--gid", "1000001", "--chroot-base-dir", "/srv/jailer", "--cgroup-version", "2", "--cgroup", "cpu.max=200000 100000", "--cgroup", "io.max=8:0 rbps=104857600 wbps=52428800", "--cgroup", "memory.max=1342177280", "--cgroup", "memory.swap.max=0", "--cgroup", "pids.max=512", "--new-pid-ns", "--netns", "/var/run/netns/castellan-iso-1", "--", "--no-api", "--config-file", "/config.json"]
 
-== A1 jailer: an unbounded cgroup value is refused
+== A1 jailer: an id above the isolate range is refused
+RED jailer::an_id_outside_the_isolate_range_is_refused rc=101 (as required)
+thread 'an_id_outside_the_isolate_range_is_refused' (70858528) panicked at tests/jailer.rs:203:5:
+assertion `left == right` failed
+
+== A1 jailer: a missing network namespace is refused (ADR 0009)
+RED jailer::a_missing_network_namespace_is_refused rc=101 (as required)
+thread 'a_missing_network_namespace_is_refused' (70858778) panicked at tests/jailer.rs:110:20:
+expected a refusal, got ["/usr/local/bin/jailer", "--id", "iso-1", "--exec-file", "/usr/local/bin/firecracker", "--uid", "1000001", "--gid", "1000001", "--chroot-base-dir", "/srv/jailer", "--cgroup-version", "2", "--cgroup", "cpu.max=200000 100000", "--cgroup", "io.max=8:0 rbps=104857600 wbps=52428800", "--cgroup", "memory.max=1342177280", "--cgroup", "memory.swap.max=0", "--cgroup", "pids.max=512", "--new-pid-ns", "--netns", "/var/run/netns/x", "--", "--no-api", "--config-file", "/config.json"]
+
+== A1 jailer: a relative path is refused
+RED jailer::a_relative_path_is_refused rc=101 (as required)
+thread 'a_relative_path_is_refused' (70859042) panicked at tests/jailer.rs:110:20:
+expected a refusal, got ["jailer", "--id", "iso-1", "--exec-file", "/usr/local/bin/firecracker", "--uid", "1000001", "--gid", "1000001", "--chroot-base-dir", "/srv/jailer", "--cgroup-version", "2", "--cgroup", "cpu.max=200000 100000", "--cgroup", "io.max=8:0 rbps=104857600 wbps=52428800", "--cgroup", "memory.max=1342177280", "--cgroup", "memory.swap.max=0", "--cgroup", "pids.max=512", "--new-pid-ns", "--netns", "/var/run/netns/castellan-iso-1", "--", "--no-api", "--config-file", "/config.json"]
+
+== A1 jailer: every required cgroup limit is required
+RED jailer::a_missing_required_cgroup_is_refused rc=101 (as required)
+thread 'a_missing_required_cgroup_is_refused' (70859293) panicked at tests/jailer.rs:110:20:
+expected a refusal, got ["/usr/local/bin/jailer", "--id", "iso-1", "--exec-file", "/usr/local/bin/firecracker", "--uid", "1000001", "--gid", "1000001", "--chroot-base-dir", "/srv/jailer", "--cgroup-version", "2", "--cgroup", "io.max=8:0 rbps=104857600 wbps=52428800", "--cgroup", "memory.max=1342177280", "--cgroup", "memory.swap.max=0", "--cgroup", "pids.max=512", "--new-pid-ns", "--netns", "/var/run/netns/castellan-iso-1", "--", "--no-api", "--config-file", "/config.json"]
+
+== A1 jailer: a cgroup key outside the allowlist is refused
+RED jailer::an_unknown_cgroup_key_is_refused rc=101 (as required)
+thread 'an_unknown_cgroup_key_is_refused' (70859542) panicked at tests/jailer.rs:110:20:
+expected a refusal, got ["/usr/local/bin/jailer", "--id", "iso-1", "--exec-file", "/usr/local/bin/firecracker", "--uid", "1000001", "--gid", "1000001", "--chroot-base-dir", "/srv/jailer", "--cgroup-version", "2", "--cgroup", "cgroup.procs=1", "--cgroup", "cpu.max=200000 100000", "--cgroup", "io.max=8:0 rbps=104857600 wbps=52428800", "--cgroup", "memory.max=1342177280", "--cgroup", "memory.swap.max=0", "--cgroup", "pids.max=512", "--new-pid-ns", "--netns", "/var/run/netns/castellan-iso-1", "--", "--no-api", "--config-file", "/config.json"]
+
+== A1 jailer: a duplicate cgroup key is refused
+RED jailer::a_duplicate_cgroup_key_is_refused rc=101 (as required)
+thread 'a_duplicate_cgroup_key_is_refused' (70859795) panicked at tests/jailer.rs:110:20:
+expected a refusal, got ["/usr/local/bin/jailer", "--id", "iso-1", "--exec-file", "/usr/local/bin/firecracker", "--uid", "1000001", "--gid", "1000001", "--chroot-base-dir", "/srv/jailer", "--cgroup-version", "2", "--cgroup", "cpu.max=200000 100000", "--cgroup", "io.max=8:0 rbps=104857600 wbps=52428800", "--cgroup", "memory.max=1342177280", "--cgroup", "memory.swap.max=0", "--cgroup", "pids.max=512", "--cgroup", "pids.max=64", "--new-pid-ns", "--netns", "/var/run/netns/castellan-iso-1", "--", "--no-api", "--config-file", "/config.json"]
+
+== A1 jailer: memory.swap.max must be 0
+RED jailer::a_non_zero_swap_limit_is_refused rc=101 (as required)
+thread 'a_non_zero_swap_limit_is_refused' (70860046) panicked at tests/jailer.rs:110:20:
+expected a refusal, got ["/usr/local/bin/jailer", "--id", "iso-1", "--exec-file", "/usr/local/bin/firecracker", "--uid", "1000001", "--gid", "1000001", "--chroot-base-dir", "/srv/jailer", "--cgroup-version", "2", "--cgroup", "cpu.max=200000 100000", "--cgroup", "io.max=8:0 rbps=104857600 wbps=52428800", "--cgroup", "memory.max=1342177280", "--cgroup", "memory.swap.max=max", "--cgroup", "pids.max=512", "--new-pid-ns", "--netns", "/var/run/netns/castellan-iso-1", "--", "--no-api", "--config-file", "/config.json"]
+
+== A1 jailer: a cgroup value must be plain digits
 RED jailer::an_unbounded_cgroup_is_refused rc=101 (as required)
-thread 'an_unbounded_cgroup_is_refused' (70547703) panicked at tests/jailer.rs:38:20:
-expected a refusal, got ["jailer", "--id", "iso-1", "--exec-file", "/usr/local/bin/firecracker", "--uid", "10001", "--gid", "10001", "--cgroup-version", "2", "--cgroup", "cpu.max=200000 100000", "--cgroup", "memory.max=max", "--chroot-base-dir", "/srv/jailer", "--new-pid-ns", "--", "--no-api", "--config-file", "/srv/jailer/firecracker/iso-1/root/config.json"]
+thread 'an_unbounded_cgroup_is_refused' (70860295) panicked at tests/jailer.rs:110:20:
+expected a refusal, got ["/usr/local/bin/jailer", "--id", "iso-1", "--exec-file", "/usr/local/bin/firecracker", "--uid", "1000001", "--gid", "1000001", "--chroot-base-dir", "/srv/jailer", "--cgroup-version", "2", "--cgroup", "cpu.max=200000 100000", "--cgroup", "io.max=8:0 rbps=104857600 wbps=52428800", "--cgroup", "memory.max=1342177280", "--cgroup", "memory.swap.max=0", "--cgroup", "pids.max=+1", "--new-pid-ns", "--netns", "/var/run/netns/castellan-iso-1", "--", "--no-api", "--config-file", "/config.json"]
+
+== A1 jailer: pids.max is bounded
+RED jailer::a_pids_limit_out_of_range_is_refused rc=101 (as required)
+thread 'a_pids_limit_out_of_range_is_refused' (70860544) panicked at tests/jailer.rs:110:20:
+expected a refusal, got ["/usr/local/bin/jailer", "--id", "iso-1", "--exec-file", "/usr/local/bin/firecracker", "--uid", "1000001", "--gid", "1000001", "--chroot-base-dir", "/srv/jailer", "--cgroup-version", "2", "--cgroup", "cpu.max=200000 100000", "--cgroup", "io.max=8:0 rbps=104857600 wbps=52428800", "--cgroup", "memory.max=1342177280", "--cgroup", "memory.swap.max=0", "--cgroup", "pids.max=0", "--new-pid-ns", "--netns", "/var/run/netns/castellan-iso-1", "--", "--no-api", "--config-file", "/config.json"]
+
+== A1 jailer: memory.max covers the machine plus overhead
+RED jailer::a_memory_limit_below_the_machine_size_is_refused rc=101 (as required)
+thread 'a_memory_limit_below_the_machine_size_is_refused' (70860824) panicked at tests/jailer.rs:110:20:
+expected a refusal, got ["/usr/local/bin/jailer", "--id", "iso-1", "--exec-file", "/usr/local/bin/firecracker", "--uid", "1000001", "--gid", "1000001", "--chroot-base-dir", "/srv/jailer", "--cgroup-version", "2", "--cgroup", "cpu.max=200000 100000", "--cgroup", "io.max=8:0 rbps=104857600 wbps=52428800", "--cgroup", "memory.max=1073741824", "--cgroup", "memory.swap.max=0", "--cgroup", "pids.max=512", "--new-pid-ns", "--netns", "/var/run/netns/castellan-iso-1", "--", "--no-api", "--config-file", "/config.json"]
+
+== A1 jailer: cpu.max is bounded by the vCPU count
+RED jailer::a_cpu_quota_above_the_vcpu_count_is_refused rc=101 (as required)
+thread 'a_cpu_quota_above_the_vcpu_count_is_refused' (70861133) panicked at tests/jailer.rs:110:20:
+expected a refusal, got ["/usr/local/bin/jailer", "--id", "iso-1", "--exec-file", "/usr/local/bin/firecracker", "--uid", "1000001", "--gid", "1000001", "--chroot-base-dir", "/srv/jailer", "--cgroup-version", "2", "--cgroup", "cpu.max=300000 100000", "--cgroup", "io.max=8:0 rbps=104857600 wbps=52428800", "--cgroup", "memory.max=1342177280", "--cgroup", "memory.swap.max=0", "--cgroup", "pids.max=512", "--new-pid-ns", "--netns", "/var/run/netns/castellan-iso-1", "--", "--no-api", "--config-file", "/config.json"]
+
+== A1 jailer: an io.max device must carry a limit
+RED jailer::a_malformed_io_limit_is_refused rc=101 (as required)
+thread 'a_malformed_io_limit_is_refused' (70861378) panicked at tests/jailer.rs:110:20:
+expected a refusal, got ["/usr/local/bin/jailer", "--id", "iso-1", "--exec-file", "/usr/local/bin/firecracker", "--uid", "1000001", "--gid", "1000001", "--chroot-base-dir", "/srv/jailer", "--cgroup-version", "2", "--cgroup", "cpu.max=200000 100000", "--cgroup", "io.max=8:0", "--cgroup", "memory.max=1342177280", "--cgroup", "memory.swap.max=0", "--cgroup", "pids.max=512", "--new-pid-ns", "--netns", "/var/run/netns/castellan-iso-1", "--", "--no-api", "--config-file", "/config.json"]
+
+== A1 jailer: three distinct chroot files
+RED jailer::two_artefacts_with_one_file_name_are_refused rc=101 (as required)
+thread 'two_artefacts_with_one_file_name_are_refused' (70861628) panicked at tests/jailer.rs:110:20:
+expected a refusal, got ["/usr/local/bin/jailer", "--id", "iso-1", "--exec-file", "/usr/local/bin/firecracker", "--uid", "1000001", "--gid", "1000001", "--chroot-base-dir", "/srv/jailer", "--cgroup-version", "2", "--cgroup", "cpu.max=200000 100000", "--cgroup", "io.max=8:0 rbps=104857600 wbps=52428800", "--cgroup", "memory.max=1342177280", "--cgroup", "memory.swap.max=0", "--cgroup", "pids.max=512", "--new-pid-ns", "--netns", "/var/run/netns/castellan-iso-1", "--", "--no-api", "--config-file", "/config.json"]
+
+== A1 jailer: the chroot holds exactly the expected files
+RED jailer::a_missing_chroot_file_is_refused rc=101 (as required)
+thread 'a_missing_chroot_file_is_refused' (70861895) panicked at src/jailer.rs:296:17:
+index out of bounds: the len is 0 but the index is 0
+RED jailer::a_duplicate_chroot_file_is_refused rc=101 (as required)
+thread 'a_duplicate_chroot_file_is_refused' (70861914) panicked at tests/jailer.rs:110:20:
+expected a refusal, got ["/usr/local/bin/jailer", "--id", "iso-1", "--exec-file", "/usr/local/bin/firecracker", "--uid", "1000001", "--gid", "1000001", "--chroot-base-dir", "/srv/jailer", "--cgroup-version", "2", "--cgroup", "cpu.max=200000 100000", "--cgroup", "io.max=8:0 rbps=104857600 wbps=52428800", "--cgroup", "memory.max=1342177280", "--cgroup", "memory.swap.max=0", "--cgroup", "pids.max=512", "--new-pid-ns", "--netns", "/var/run/netns/castellan-iso-1", "--", "--no-api", "--config-file", "/config.json"]
+
+== A1 jailer: an extra file in the chroot is refused
+RED jailer::an_extra_file_in_the_chroot_is_refused rc=101 (as required)
+thread 'an_extra_file_in_the_chroot_is_refused' (70862163) panicked at tests/jailer.rs:110:20:
+expected a refusal, got ["/usr/local/bin/jailer", "--id", "iso-1", "--exec-file", "/usr/local/bin/firecracker", "--uid", "1000001", "--gid", "1000001", "--chroot-base-dir", "/srv/jailer", "--cgroup-version", "2", "--cgroup", "cpu.max=200000 100000", "--cgroup", "io.max=8:0 rbps=104857600 wbps=52428800", "--cgroup", "memory.max=1342177280", "--cgroup", "memory.swap.max=0", "--cgroup", "pids.max=512", "--new-pid-ns", "--netns", "/var/run/netns/castellan-iso-1", "--", "--no-api", "--config-file", "/config.json"]
+
+== A1 jailer: every chroot file is owned by the isolate uid
+RED jailer::a_chroot_file_not_owned_by_the_isolate_uid_is_refused rc=101 (as required)
+thread 'a_chroot_file_not_owned_by_the_isolate_uid_is_refused' (70862421) panicked at tests/jailer.rs:110:20:
+expected a refusal, got ["/usr/local/bin/jailer", "--id", "iso-1", "--exec-file", "/usr/local/bin/firecracker", "--uid", "1000001", "--gid", "1000001", "--chroot-base-dir", "/srv/jailer", "--cgroup-version", "2", "--cgroup", "cpu.max=200000 100000", "--cgroup", "io.max=8:0 rbps=104857600 wbps=52428800", "--cgroup", "memory.max=1342177280", "--cgroup", "memory.swap.max=0", "--cgroup", "pids.max=512", "--new-pid-ns", "--netns", "/var/run/netns/castellan-iso-1", "--", "--no-api", "--config-file", "/config.json"]
+
+== A1 jailer: no symlink in the chroot
+RED jailer::a_symlink_in_the_chroot_is_refused rc=101 (as required)
+thread 'a_symlink_in_the_chroot_is_refused' (70862728) panicked at tests/jailer.rs:403:5:
+assertion `left == right` failed
+
+== A1 jailer: --no-api is required exactly once
+RED jailer::guest_args_without_no_api_are_refused rc=101 (as required)
+thread 'guest_args_without_no_api_are_refused' (70863023) panicked at tests/jailer.rs:419:14:
+called `Result::unwrap_err()` on an `Ok` value: ()
+RED jailer::guest_args_with_two_no_api_are_refused rc=101 (as required)
+thread 'guest_args_with_two_no_api_are_refused' (70863042) panicked at tests/jailer.rs:433:10:
+called `Result::unwrap_err()` on an `Ok` value: ()
+
+== A1 jailer: an argument outside the A1 launcher is refused
+RED jailer::api_and_seccomp_flags_are_refused rc=101 (as required)
+thread 'api_and_seccomp_flags_are_refused' (70863371) panicked at tests/jailer.rs:450:18:
+called `Result::unwrap_err()` on an `Ok` value: ()
+
+== A1 jailer: the config path is the one the jailed process sees
+RED jailer::the_forwarded_config_path_is_the_one_the_jailed_process_sees rc=101 (as required)
+thread 'the_forwarded_config_path_is_the_one_the_jailed_process_sees' (70863687) panicked at tests/jailer.rs:143:46:
+called `Result::unwrap()` on an `Err` value: Refusal { rule: "config outside the chroot", detail: "\"/srv/jailer/firecracker/iso-1/root/config.json\" is not the path the jailed process sees (/config.json)" }
+
+== A1 jailer: a host config path is refused
+RED jailer::a_host_config_path_is_refused rc=101 (as required)
+thread 'a_host_config_path_is_refused' (70863954) panicked at tests/jailer.rs:464:14:
+called `Result::unwrap_err()` on an `Ok` value: ()
+
+== A1 jailer: the jail id is [A-Za-z0-9-]{1,64}
+RED jailer::an_invalid_jail_id_is_refused rc=101 (as required)
+thread 'an_invalid_jail_id_is_refused' (70864228) panicked at tests/jailer.rs:110:20:
+expected a refusal, got ["/usr/local/bin/jailer", "--id", "iso/1", "--exec-file", "/usr/local/bin/firecracker", "--uid", "1000001", "--gid", "1000001", "--chroot-base-dir", "/srv/jailer", "--cgroup-version", "2", "--cgroup", "cpu.max=200000 100000", "--cgroup", "io.max=8:0 rbps=104857600 wbps=52428800", "--cgroup", "memory.max=1342177280", "--cgroup", "memory.swap.max=0", "--cgroup", "pids.max=512", "--new-pid-ns", "--netns", "/var/run/netns/castellan-iso-1", "--", "--no-api", "--config-file", "/config.json"]
+
+== A1 jailer: seccomp cannot be turned off
+RED jailer::seccomp_cannot_be_turned_off rc=101 (as required)
+thread 'seccomp_cannot_be_turned_off' (70864486) panicked at tests/jailer.rs:110:20:
+expected a refusal, got ["/usr/local/bin/jailer", "--id", "iso-1", "--exec-file", "/usr/local/bin/firecracker", "--uid", "1000001", "--gid", "1000001", "--chroot-base-dir", "/srv/jailer", "--cgroup-version", "2", "--cgroup", "cpu.max=200000 100000", "--cgroup", "io.max=8:0 rbps=104857600 wbps=52428800", "--cgroup", "memory.max=1342177280", "--cgroup", "memory.swap.max=0", "--cgroup", "pids.max=512", "--new-pid-ns", "--netns", "/var/run/netns/castellan-iso-1", "--", "--no-api", "--config-file", "/config.json"]
+
+== A1 jailer: the argv joins the isolate's netns
+RED jailer::the_argv_carries_the_netns_and_no_daemonize rc=101 (as required)
+thread 'the_argv_carries_the_netns_and_no_daemonize' (70864742) panicked at tests/jailer.rs:510:62:
+called `Option::unwrap()` on a `None` value
 
 == A1 attestation: any fault refuses the fence (fail closed)
-RED attestation::an_isolate_given_a_tap_is_refused rc=101 (as required)
-thread 'an_isolate_given_a_tap_is_refused' (70547960) panicked at tests/attestation.rs:61:28:
-tap must be refused, not fenced
+RED attestation::a_tap_named_fc0_is_refused rc=101 (as required)
+thread 'a_tap_named_fc0_is_refused' (70864975) panicked at tests/attestation.rs:97:28:
+tap-spoof must be refused, not fenced
 RED attestation::absent_evidence_is_never_fenced rc=101 (as required)
-thread 'absent_evidence_is_never_fenced' (70547984) panicked at tests/attestation.rs:61:28:
+thread 'absent_evidence_is_never_fenced' (70864994) panicked at tests/attestation.rs:97:28:
 absent must be refused, not fenced
 
-== A1 attestation: a tap or veth in the host namespace is refused
-RED attestation::an_isolate_given_a_tap_is_refused rc=101 (as required)
-thread 'an_isolate_given_a_tap_is_refused' (70548232) panicked at tests/attestation.rs:61:28:
+== A1 attestation: the only link an isolate may have is the loopback
+RED attestation::a_tap_named_fc0_is_refused rc=101 (as required)
+thread 'a_tap_named_fc0_is_refused' (70865237) panicked at tests/attestation.rs:97:28:
+tap-spoof must be refused, not fenced
+RED attestation::a_bridge_port_is_refused rc=101 (as required)
+thread 'a_bridge_port_is_refused' (70865256) panicked at tests/attestation.rs:97:28:
+slave must be refused, not fenced
+RED attestation::every_other_link_kind_is_refused rc=101 (as required)
+thread 'every_other_link_kind_is_refused' (70865275) panicked at tests/attestation.rs:97:28:
 tap must be refused, not fenced
 
-== A1 attestation: a vsock peer besides the node is refused
-RED attestation::an_isolate_given_a_second_vsock_peer_is_refused rc=101 (as required)
-thread 'an_isolate_given_a_second_vsock_peer_is_refused' (70548477) panicked at tests/attestation.rs:61:28:
-second-vsock must be refused, not fenced
+== A1 attestation: the loopback is decided by kind, not by the name
+RED attestation::a_link_named_lo_that_is_not_the_loopback_is_refused rc=101 (as required)
+thread 'a_link_named_lo_that_is_not_the_loopback_is_refused' (70865514) panicked at tests/attestation.rs:97:28:
+lo-tap must be refused, not fenced
 
-== A1 attestation: an fd table that was not captured is a fault
-RED attestation::absent_evidence_is_never_fenced rc=101 (as required)
-thread 'absent_evidence_is_never_fenced' (70548717) panicked at tests/attestation.rs:126:5:
-assertion `left == right` failed: one fault per missing probe: [Missing("the host link list"), Missing("the vsock peer list"), Missing("the uid"), Missing("the seccomp filter"), Missing("the cgroup")]
+== A1 attestation: a link's kind is its slave kind when it has no kind
+RED attestation::a_bridge_port_without_a_kind_is_refused rc=101 (as required)
+thread 'a_bridge_port_without_a_kind_is_refused' (70865755) panicked at tests/attestation.rs:190:5:
+slave-only must be refused for HostLink { name: "eth2", kind: "bridge" }, got [Malformed("an ip -d -j link entry with no kind"), Malformed("an ip -d -j link entry with no kind")]
 
-== A1 attestation: a missing seccomp line is a fault
-RED attestation::a_missing_seccomp_line_is_refused rc=101 (as required)
-thread 'a_missing_seccomp_line_is_refused' (70548996) panicked at tests/attestation.rs:61:28:
-no-seccomp must be refused, not fenced
+== A1 attestation: an entry with no kind is malformed
+RED attestation::an_entry_with_no_kind_is_malformed rc=101 (as required)
+thread 'an_entry_with_no_kind_is_malformed' (70866004) panicked at tests/attestation.rs:97:28:
+no-kind must be refused, not fenced
+
+== A1 attestation: a tun device is refused by device number
+RED attestation::an_open_tun_device_is_refused rc=101 (as required)
+thread 'an_open_tun_device_is_refused' (70866257) panicked at tests/attestation.rs:201:5:
+fd-tun must be refused for TunFd("/dev/net/tun"), got [UnknownFd { what: "character device 10:200", target: "/dev/net/tun" }]
+
+== A1 attestation: a deleted device node is refused
+RED attestation::a_deleted_device_node_is_refused rc=101 (as required)
+thread 'a_deleted_device_node_is_refused' (70866502) panicked at tests/attestation.rs:233:5:
+deleted-device must be refused for DeletedFd("/dev/vhost-net (deleted)"), got [UnknownFd { what: "character device 10:238", target: "/dev/vhost-net (deleted)" }]
+RED attestation::a_deleted_tun_node_is_refused rc=101 (as required)
+thread 'a_deleted_tun_node_is_refused' (70866530) panicked at tests/attestation.rs:208:5:
+fd-deleted-tun must be refused for DeletedFd("/dev/net/tun (deleted)"), got [TunFd("/dev/net/tun (deleted)")]
+
+== A1 attestation: a peer line is `peer <path> <pid>`
+RED attestation::a_truncated_peer_list_is_a_fault_not_a_short_list rc=101 (as required)
+thread 'a_truncated_peer_list_is_a_fault_not_a_short_list' (70866770) panicked at tests/attestation.rs:510:5:
+assertion failed: matches!(decide(&captured.evidence(), &expected()), Verdict::Refused(f) if
+
+== A1 attestation: a character device outside the allowlist is refused
+RED attestation::every_other_character_device_is_refused rc=101 (as required)
+thread 'every_other_character_device_is_refused' (70867008) panicked at tests/attestation.rs:97:28:
+vhost-net must be refused, not fenced
+
+== A1 attestation: a socket that is not AF_UNIX is refused
+RED attestation::a_non_unix_socket_is_refused rc=101 (as required)
+thread 'a_non_unix_socket_is_refused' (70867242) panicked at tests/attestation.rs:97:28:
+inet-socket must be refused, not fenced
+
+== A1 attestation: a socket outside the vsock path is refused
+RED attestation::a_socket_outside_the_vsock_path_is_refused rc=101 (as required)
+thread 'a_socket_outside_the_vsock_path_is_refused' (70867485) panicked at tests/attestation.rs:97:28:
+extra-uds must be refused, not fenced
+
+== A1 attestation: only configured vsock ports are allowed
+RED attestation::a_port_that_was_not_configured_is_refused rc=101 (as required)
+thread 'a_port_that_was_not_configured_is_refused' (70867721) panicked at tests/attestation.rs:97:28:
+port-unallowed must be refused, not fenced
+
+== A1 attestation: a second listener on one path is refused
+RED attestation::a_second_listener_is_refused rc=101 (as required)
+thread 'a_second_listener_is_refused' (70867958) panicked at tests/attestation.rs:97:28:
+second-listener must be refused, not fenced
+
+== A1 attestation: the process holds the vsock listener
+RED attestation::a_process_without_the_vsock_listener_is_refused rc=101 (as required)
+thread 'a_process_without_the_vsock_listener_is_refused' (70868209) panicked at tests/attestation.rs:97:28:
+no-vsock-fd must be refused, not fenced
+
+== A1 attestation: the process holds /dev/kvm
+RED attestation::a_process_without_dev_kvm_is_refused rc=101 (as required)
+thread 'a_process_without_dev_kvm_is_refused' (70868460) panicked at tests/attestation.rs:97:28:
+no-kvm must be refused, not fenced
+
+== A1 attestation: a peer that is not the node is refused
+RED attestation::a_peer_that_is_not_the_node_is_refused rc=101 (as required)
+thread 'a_peer_that_is_not_the_node_is_refused' (70868701) panicked at tests/attestation.rs:97:28:
+second-peer must be refused, not fenced
+
+== A1 attestation: a peer on another socket is refused
+RED attestation::a_peer_on_another_socket_is_refused rc=101 (as required)
+thread 'a_peer_on_another_socket_is_refused' (70868952) panicked at tests/attestation.rs:97:28:
+peer-other-path must be refused, not fenced
+
+== A1 attestation: a peer list that was not captured is a fault
+RED attestation::a_peer_list_with_no_entries_is_refused rc=101 (as required)
+thread 'a_peer_list_with_no_entries_is_refused' (70869197) panicked at tests/attestation.rs:97:28:
+no-peer must be refused, not fenced
+
+== A1 attestation: every Uid and Gid field equals the jailer's id
+RED attestation::an_effective_uid_of_zero_is_refused rc=101 (as required)
+thread 'an_effective_uid_of_zero_is_refused' (70869458) panicked at tests/attestation.rs:97:28:
+euid-zero must be refused, not fenced
+RED attestation::a_root_gid_is_refused rc=101 (as required)
+thread 'a_root_gid_is_refused' (70869477) panicked at tests/attestation.rs:97:28:
+gid-zero must be refused, not fenced
+
+== A1 attestation: a zero field in Uid or Gid is named as privileged
+RED attestation::a_root_uid_is_refused rc=101 (as required)
+thread 'a_root_uid_is_refused' (70869712) panicked at tests/attestation.rs:97:28:
+root-uid must be refused, not fenced
+
+== A1 attestation: a retained capability is refused
+RED attestation::a_retained_capability_is_refused rc=101 (as required)
+thread 'a_retained_capability_is_refused' (70869949) panicked at tests/attestation.rs:97:28:
+cap-eff must be refused, not fenced
+
+== A1 attestation: NoNewPrivs is required
+RED attestation::no_new_privs_is_required rc=101 (as required)
+thread 'no_new_privs_is_required' (70870184) panicked at tests/attestation.rs:97:28:
+no-new-privs must be refused, not fenced
+
+== A1 attestation: every thread loads a seccomp filter
+RED attestation::a_thread_without_a_seccomp_filter_is_refused rc=101 (as required)
+thread 'a_thread_without_a_seccomp_filter_is_refused' (70870508) panicked at tests/attestation.rs:97:28:
+seccomp-off must be refused, not fenced
+
+== A1 attestation: every thread of the process is read
+RED attestation::a_status_with_one_thread_is_refused rc=101 (as required)
+thread 'a_status_with_one_thread_is_refused' (70870756) panicked at tests/attestation.rs:97:28:
+one-thread must be refused, not fenced
+
+== A1 attestation: a duplicate status key is malformed
+RED attestation::a_duplicate_status_key_is_malformed rc=101 (as required)
+thread 'a_duplicate_status_key_is_malformed' (70871013) panicked at tests/attestation.rs:97:28:
+dup-uid must be refused, not fenced
+
+== A1 attestation: a cgroup line that is not `0::<path>` is malformed
+RED attestation::a_cgroup_line_that_does_not_parse_is_malformed rc=101 (as required)
+thread 'a_cgroup_line_that_does_not_parse_is_malformed' (70871248) panicked at tests/attestation.rs:370:9:
+cgroup-garbage must be refused for Malformed("a cgroup line"), got [NoCgroup("garbage")]
+
+== A1 attestation: the cgroup is the jailer's own
+RED attestation::a_foreign_cgroup_is_refused rc=101 (as required)
+thread 'a_foreign_cgroup_is_refused' (70871482) panicked at tests/attestation.rs:97:28:
+cgroup-session must be refused, not fenced
+RED attestation::the_root_cgroup_is_refused rc=101 (as required)
+thread 'the_root_cgroup_is_refused' (70871501) panicked at tests/attestation.rs:97:28:
+cgroup-root must be refused, not fenced
+
+== A1 attestation: the host's network namespace is refused
+RED attestation::a_shared_network_namespace_is_refused rc=101 (as required)
+thread 'a_shared_network_namespace_is_refused' (70871745) panicked at tests/attestation.rs:390:5:
+netns-shared must be refused for NetnsShared(4026531840), got [NetnsMismatch(4026531840)]
+
+== A1 attestation: the namespace is the one the isolate was given
+RED attestation::evidence_from_another_network_namespace_is_refused rc=101 (as required)
+thread 'evidence_from_another_network_namespace_is_refused' (70871991) panicked at tests/attestation.rs:97:28:
+netns-other must be refused, not fenced
+
+== A1 attestation: evidence older than the bound is refused
+RED attestation::evidence_older_than_the_bound_is_refused rc=101 (as required)
+thread 'evidence_older_than_the_bound_is_refused' (70872245) panicked at tests/attestation.rs:97:28:
+stale must be refused, not fenced
+
+== A1 attestation: evidence captured before the VM was configured is refused
+RED attestation::evidence_captured_before_the_vm_was_configured_is_refused rc=101 (as required)
+thread 'evidence_captured_before_the_vm_was_configured_is_refused' (70872482) panicked at tests/attestation.rs:420:5:
+pre-config must be refused for Unbound { probe: "fd", why: "it predates the VM-configured marker" }, got [Unbound { probe: "fd", why: "it is older than the bound" }]
+
+== A1 attestation: evidence from the future is refused
+RED attestation::evidence_with_a_future_capture_time_is_refused rc=101 (as required)
+thread 'evidence_with_a_future_capture_time_is_refused' (70872746) panicked at tests/attestation.rs:97:28:
+future must be refused, not fenced
+
+== A1 attestation: evidence for another pid is refused
+RED attestation::evidence_for_another_pid_is_refused rc=101 (as required)
+thread 'evidence_for_another_pid_is_refused' (70872979) panicked at tests/attestation.rs:97:28:
+wrong-pid must be refused, not fenced
+
+== A1 attestation: a recycled pid is refused
+RED attestation::evidence_from_a_recycled_pid_is_refused rc=101 (as required)
+thread 'evidence_from_a_recycled_pid_is_refused' (70873226) panicked at tests/attestation.rs:97:28:
+recycled-pid must be refused, not fenced
+
+== A1 attestation: evidence for another isolate is refused
+RED attestation::evidence_for_another_isolate_is_refused rc=101 (as required)
+thread 'evidence_for_another_isolate_is_refused' (70873471) panicked at tests/attestation.rs:97:28:
+other-isolate must be refused, not fenced
+
+== A1 attestation: a probe's header names its own probe
+RED attestation::a_probe_captured_for_another_probe_is_refused rc=101 (as required)
+thread 'a_probe_captured_for_another_probe_is_refused' (70873715) panicked at tests/attestation.rs:97:28:
+swapped-probe must be refused, not fenced
+
+== A1 attestation: the expected ids themselves are checked
+RED attestation::the_expected_ids_themselves_are_checked rc=101 (as required)
+thread 'the_expected_ids_themselves_are_checked' (70873948) panicked at tests/attestation.rs:532:9:
+PrivilegedUid(0) must be refused by the expectation itself
+
+== A1 attestation: the node's own uid in the expectation is refused
+RED attestation::the_expected_ids_themselves_are_checked rc=101 (as required)
+thread 'the_expected_ids_themselves_are_checked' (70874184) panicked at tests/attestation.rs:532:9:
+HostUid(1000001) must be refused by the expectation itself
 
 == A1 admission: the global cap is hard
 RED admission::a_burst_of_callers_is_bounded_to_the_cap rc=101 (as required)
-thread 'a_burst_of_callers_is_bounded_to_the_cap' (70549260) panicked at tests/admission.rs:101:5:
+thread 'a_burst_of_callers_is_bounded_to_the_cap' (70874445) panicked at tests/admission.rs:101:5:
 assertion `left == right` failed
+RED admission::the_global_cap_is_hard rc=101 (as required)
+thread 'the_global_cap_is_hard' (70874472) panicked at tests/admission.rs:26:35:
+called `Result::unwrap_err()` on an `Ok` value: Permit { admission: Admission { cap: 2, held: 3, busy: Mutex { data: {"iso-1", "iso-2", "iso-3"}, poisoned: false, .. } }, isolate: "iso-3" }
+
+== A1 admission: a cap of zero is refused
+RED admission::a_cap_of_zero_is_refused rc=101 (as required)
+thread 'a_cap_of_zero_is_refused' (70874747) panicked at tests/admission.rs:38:34:
+called `Result::unwrap_err()` on an `Ok` value: Admission { cap: 0, held: 0, busy: Mutex { data: {}, poisoned: false, .. } }
 
 == A1 admission: one call per isolate at a time
 RED admission::a_second_call_on_the_same_isolate_is_refused rc=101 (as required)
-thread 'a_second_call_on_the_same_isolate_is_refused' (70549581) panicked at tests/admission.rs:14:34:
+thread 'a_second_call_on_the_same_isolate_is_refused' (70875014) panicked at tests/admission.rs:14:34:
 called `Result::unwrap_err()` on an `Ok` value: Permit { admission: Admission { cap: 8, held: 2, busy: Mutex { data: {}, poisoned: false, .. } }, isolate: "iso-1" }
 
 rebuilding from the restored sources
 
-red-guards: 15 mutations, 0 failures
+red-guards: 81 mutations, 0 failures
 rc=0
 exit=0

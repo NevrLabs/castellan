@@ -5,53 +5,90 @@ NIC-less fence attestation and the adapter's admission limiter. **No** live boot
 read, **no** jailer exec, **no** `Adapter` impl — the `castellan-api` trait is corrected in A4a and
 the thin glue lands after it.
 
-Contract: [concept r0.6.6](../../docs/concept.md) §8 row A1, §9; [ADR 0007](../../docs/adr/0007-isolate-substrate.md).
-Assignments: [BUILD-MAP](../../docs/plan/BUILD-MAP.md) A1 and open items O8/P7a.
+Contract: [concept r0.6.6](../../docs/concept.md) §8 row A1, §9; [ADR 0007](../../docs/adr/0007-isolate-substrate.md);
+[ADR 0009](../../docs/adr/0009-isolate-network-namespace.md) for the network namespace.
+Assignments: [BUILD-MAP](../../docs/plan/BUILD-MAP.md) A1 and the A1 live-half items L1-L7.
 
 ## What each piece proves
 
 | Piece | What it does | What proves it |
 |---|---|---|
-| `launch::config_json` | The exact `--config-file` JSON from a typed spec: kernel + rootfs with digests, vCPUs, memory, one vsock, **no** network interface. Paths are emitted chroot-relative. | `tests/launch.rs` golden against `fixtures/config.json`; one refusal test per rule (network interface, second vsock, writable extra drive, path outside the chroot, missing digest, mismatched digest, reserved CID, vCPU/memory bounds) |
-| `jailer::invocation` | argv/env for `jailer`: unprivileged uid/gid, `--cgroup-version 2` with real `cpu.max`/`memory.max`, `--chroot-base-dir`, `--new-pid-ns`, no `--netns`, no `--daemonize`, an empty environment, and `--no-api --config-file <in-chroot path>` forwarded after `--`. | `tests/jailer.rs` golden against `fixtures/jailer.invocation.json`; refusal tests for root uid/gid, an existing chroot, an unbounded cgroup, a netns, `Seccomp::Disabled`, a missing PID namespace, a bad id and a config outside the chroot |
-| `attest::decide` | The lease's fence result over captured evidence: `/proc/<pid>/fd` link targets, `ip -j link`, the vsock peer list, `/proc/<pid>/status`, `/proc/<pid>/cgroup`. `Fenced` only when every probe answered and none saw anything. | `tests/attestation.rs` with `fixtures/attest/`: one clean case and the required negative controls — a tap, a veth, a second vsock peer, a guest-local CID, a root uid, a missing seccomp line, a seccomp mode that is not 2, malformed `ip -j link`, a process in the root cgroup, and **absent evidence in every probe** (five faults, never `Fenced`) |
-| `admit::Admission` | Per-isolate slot plus a hard global cap; saturation is **refused**, never queued. | `tests/admission.rs`: same-isolate refusal, global cap, and a burst of 8 callers against a cap of 2 in which exactly 2 are admitted and 6 refused |
+| `launch::config_json` | The exact `--config-file` JSON from a typed spec: kernel + rootfs with digests, vCPUs, memory, one vsock, **no** network interface, **one** drive. Paths are emitted chroot-relative. | `tests/launch.rs` golden against `fixtures/config.json`; one refusal test per rule (network interface, second vsock, a path outside the chroot, a `..`, a sibling isolate, a non-UTF-8 component, missing or mismatched digest, reserved or `VMADDR_CID_ANY` CID, vCPU and memory bounds) |
+| `jailer::invocation` | argv/env for `jailer`: uid and gid from the isolate range, `--cgroup-version 2` with an allowlisted, bounded cgroup set, `--chroot-base-dir`, `--new-pid-ns`, `--netns` (required), no `--daemonize`, an empty environment, and `--no-api --config-file <in-chroot path>` forwarded after `--`. The config argument is derived from the same `LaunchSpec` the launch crate wrote, so the two cannot diverge. | `tests/jailer.rs`: a hand-written golden `fixtures/jailer.invocation.json`, plus one refusal per rule (root/system/host/out-of-range id, missing netns, relative path, missing/unknown/duplicate cgroup key, non-zero swap, an unbounded value, `memory.max` below the machine, `cpu.max` above the vCPUs, `pids.max` out of range, malformed `io.max`, a chroot file that is missing/duplicated/extra/not owned by the isolate uid/a symlink, `--no-api` absent or duplicated, `--no-seccomp`/`--seccomp-filter`/`--api-sock`/`--daemonize`, a host config path, a bad jail id, `Seccomp::Disabled`) |
+| `attest::decide` | The lease's fence result over seven captured probes, each bound to the isolate: `fd` (`stat -L` mode and device number per descriptor), `links` (`ip -d -j link` in the isolate netns), `unix` (`/proc/<pid>/net/unix`), `peers` (the peers the node accepted, `SO_PEERCRED`), `status` (every thread's `/proc/<pid>/task/<tid>/status`), `cgroup`, `netns`. `Fenced` only when every probe is bound, answered and clean. | `tests/attestation.rs` against `fixtures/attest/`: one clean capture and 55 negative controls, including a tap **named** `fc0`, a link named `lo` that is not the loopback, every kind (tap, veth, macvtap, macvlan, ipvlan, bridge, vxlan, geneve, wireguard, tun, unknown), an entry with no `linkinfo`, a bridge port with only a slave kind, a tun device and a **deleted** tun node, vhost-net, vhost-vsock, `/dev/tap7`, a non-AF_UNIX socket, a second Unix-socket peer, an extra UDS, a second listener, an unconfigured port, root/effective-root/gid-0 ids, a retained capability, `NoNewPrivs: 0`, one thread with `Seccomp: 0`, one-thread evidence, a duplicate `Uid:`, a cgroup line that is garbage or cgroup-v1 or a session scope, a shared and a foreign network namespace, and evidence that is stale, future, pre-configuration, another pid's, another isolate's, a recycled pid's or another probe's — plus **all seven probes absent** (seven faults, never `Fenced`) |
+| `admit::Admission` | Per-isolate slot plus a hard global cap; saturation is **refused**, never queued. | `tests/admission.rs`: same-isolate refusal, the global cap, a cap of zero, and a burst of 8 callers against a cap of 2 in which exactly 2 are admitted and 6 refused |
 
-Every guard is load-bearing: `red-guards.py` removes one at a time and shows the named test fail
-(15 mutations, receipt in `receipts/red-guards.log`).
+Load-bearing claims, precisely: every guard listed above has a test that fails without it **and** a
+mutation in `red-guards.py` (81 mutations, receipt in `receipts/red-guards.log`; 94 tests in the
+gate receipt). Three tests are positive or golden cases with no mutation of their own: the two
+goldens (`the_golden_config_is_exactly_what_firecracker_reads`,
+`the_golden_invocation_is_exactly_what_the_jailer_is_exec_d_with`) and `a_clean_isolate_is_fenced`;
+`a_body_without_a_header_is_refused` has no mutation because the body parser refuses the same text.
+The golden files are **not** generated by the code under test: `fixtures/config.json` and
+`fixtures/jailer.invocation.json` are hand-written from the Firecracker v1.18 contract.
 
-## What is *not* proven here
+## Launch order (the only one a config-file boot allows)
 
-- **Nothing has run on Linux.** This crate has never been executed on a Linux host; the offline
-  gate runs on the MacBook. A1's "one full Linux test run" is still open (BUILD-MAP O4).
-- **No real jailer.** The argv is built and refused-on, never executed. The jailer is unmeasured
-  in our spikes (concept §4.1, P2 RESULTS FC-L2), so "unprivileged uid + seccomp + cgroup + new
-  PID ns" is still a *proposal* until A1's live half runs it.
-- **No real Firecracker.** The config has never been fed to `firecracker --config-file`.
-- **No host evidence.** The attestation inputs are fixtures; nothing has read a real
-  `/proc/<pid>/fd`, `ip -j link`, vsock peer list or cgroup.
-- **The `Adapter` trait is not implemented.** No lease, no fence verdict recorded on a resource:
-  that is the thin glue, after A4a.
+With `--no-api --config-file` the config, the kernel and the root filesystem must exist **inside**
+`<base>/<exec-file name>/<id>/root` before the jailer execs Firecracker, so the chroot necessarily
+exists when the jailer runs. The v1.18 jailer does not refuse an existing chroot ("Nothing is done if
+the path already exists"), so "the chroot must not exist" cannot be the guard. The node:
+
+1. `mkdir <base>/<exec>/<id>` — `EEXIST` is the refusal. This is race-free and is the real guard.
+2. `mkdir root`, mode 0700, owned by the isolate uid (the jailer `chown`s it).
+3. Populate `root/` with `vmlinux`, `root.raw` and (last) `config.json`, each `O_EXCL`/`O_NOFOLLOW`,
+   owned by the isolate uid; check `nlink`; measure the digests **in place** (these become `Observed`).
+4. Hand the observed entries to `ChrootPlan`: the builder refuses anything but exactly those three
+   regular files, each owned by the isolate uid, with no symlink.
+5. Run the jailer with `--netns <path>` of the pre-created empty namespace (ADR 0009).
 
 ## Deliberate ceilings
 
-- **`ip -j link`: any tap or veth in the host namespace refuses the fence**, not only the
-  isolate's. A1 creates neither, and an unattributable link is not evidence of absence. Upgrade
-  path: match by `ifname`/`master` against the isolate's known link set once the node owns a
-  baseline (a host running Docker fails closed today).
-- **Path containment is textual.** `..`, sibling isolates and non-prefixed paths are refused, but
-  a symlink planted inside the chroot by the operator is not followed by this check — the jailer
-  creates the root, so building anything else in it is a bug in the caller.
-- **One cgroup per isolate, numeric only.** `cpu.max` may be `quota period`; both halves must be
-  digits. Memory, pids or io keys beyond these are passed through and must be numeric.
-- **Admission is a counter, not a queue.** A refused caller retries or fails on its own deadline;
-  nothing waits behind a full adapter.
+- **The netns is only as empty as its creator made it.** The builder requires a netns path and the
+  attestation requires the process to be in a namespace that is not the host's and holds exactly
+  `lo`. Creating that namespace is host-level (A1 live item L5, ADR 0009).
+- **Path containment is textual.** `..`, sibling isolates and non-UTF-8 components are refused, but
+  this crate cannot follow a symlink; `ChrootPlan` records what the node saw, and a symlink there is
+  a refusal.
+- **The cgroup set is an allowlist.** `cpu.max`, `memory.max`, `memory.swap.max`, `pids.max` are
+  required; `io.max` is allowed with its own parser. Every other key (including `cgroup.procs`) is
+  refused. Every value is bounded; `memory.swap.max` must be `0`.
+- **The jailer's own binary and `exec_file` are not digest-checked here.** The builder requires both
+  absolute and `..`-free; pinning their digests (and using the musl release build of Firecracker v1.18)
+  is the node's job, and is an A1 live item.
+- **Isolate uids are checked, not allocated.** The builder refuses 0, system ids, the node's own ids
+  and ids outside 1,000,000..=2,000,000. Allocating a **unique** one per live isolate belongs beside
+  `Admission` (A8).
+- **Admission is a counter, not a queue**, and it has no per-tenant share. A refused caller retries
+  or fails on its own deadline; the per-tenant share is an A8 item. `Permit<'a>` borrows the
+  `Admission` it came from, so the A4a glue must hold the `Admission` in an `Arc` and keep the
+  permit inside the call rather than moving it into `spawn_blocking`.
+
+## Fixtures are synthetic
+
+`fixtures/attest/*` is hand-written text, not a captured host. `ip -d -j link` output is the array
+v1.18's `iproute2` prints, `/proc/net/unix` has the real column layout, and the fd table carries the
+`/dev/kvm` and vsock descriptors a jailed Firecracker holds — but no live isolate has produced these
+bytes. The first real capture replaces `ok/` and keeps its capture command beside it (A1 live item
+L3). How a host reader sees `/proc/<pid>/fd` for a pivot-rooted jail is likewise unestablished: the
+`fd` probe assumes the in-chroot path, as the config does.
+
+## What is *not* proven here
+
+- **Nothing has run on Linux.** A1's "one full Linux test run" is still open (BUILD-MAP L1).
+- **No real jailer.** The argv is built and refused-on, never executed (L2).
+- **No real Firecracker.** The config has never been fed to `firecracker --config-file` (L2).
+- **No host evidence.** Nothing has read a real `/proc/<pid>/fd`, `ip -d -j link`, unix-socket table
+  or cgroup (L3, L4, L6).
+- **The `Adapter` trait is not implemented.** No lease, no fence verdict recorded on a resource.
 
 ## Running the gate
 
-Everything heavier than editing runs on the MacBook under the shared verification lock:
+Everything heavier than editing runs on the builder under the shared verification lock:
 
 ```bash
+rsync -a --delete --exclude target --exclude receipts \
+    crates/castellan-guest/ macbook:castellan-work/castellan-guest/
 rsync -a --delete --exclude target --exclude receipts \
     crates/castellan-microvm/ macbook:castellan-work/microvm/
 ssh macbook 'bash -s -- gate' < crates/castellan-microvm/gate.sh \
@@ -61,5 +98,4 @@ ssh macbook 'bash -s -- red'  < crates/castellan-microvm/gate.sh \
 ```
 
 `gate` = `fmt --check`, `clippy -D warnings`, the tests, and a musl cross build; `red` = the
-mutation receipt. Both print the sha256 of every input at the top, so a receipt is bound to a
-tree.
+mutation receipt. Both print the sha256 of every input at the top, so a receipt is bound to a tree.

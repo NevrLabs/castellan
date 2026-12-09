@@ -55,7 +55,7 @@ Rules that are enforced, not documented:
 | Frame body | 1 MiB | both directions |
 | stdout / stderr cap | `min(request, node max_output)` | guest honours its request; **node enforces its own** before the streaming callback |
 | exec deadline | request value, clamped to 1 h, plus a fixed grace | guest: process group killed at the deadline; node: reads stop at the deadline |
-| per-operation budget | exec: `deadline + grace`; get/put/hooks: fixed | node: one absolute deadline; every read and write polls for at most the time left and then makes exactly one `MSG_DONTWAIT` call, so a peer that trickles a byte just inside each call cannot stretch the operation, and the bound does not depend on the socket's file flags |
+| per-operation budget | exec: `deadline + grace`; get/put/hooks: fixed | node: one absolute deadline; every read and write polls for at most the time left and then makes exactly one `MSG_DONTWAIT` call, so a peer that trickles a byte just inside each call cannot stretch the operation; the client also sets `O_NONBLOCK` while it works, so the bound does not rest on flags the caller happens to have left alone |
 | output frames per operation | 65536 | node: an empty or tiny chunk cannot spin the loop for ever |
 | put size | declared length ≤ 16 GiB, enforced byte for byte; node also clamps to `Limits.max_file` | guest and node |
 | get size | `min(caller's max, node max_file)` | node: `Limits.max_file` is a real bound |
@@ -72,9 +72,11 @@ Every node operation is bounded in wall-clock time by one absolute deadline. A s
 one syscall at best — a peer that drains one byte at a time can keep a single write alive past its
 timeout — so the client polls for at most the time left before every read and every write, then
 makes one `recv`/`send` with `MSG_DONTWAIT`. A peer that trickles a byte just inside each call
-therefore gains nothing. The client never changes the transport's file flags: `O_NONBLOCK` belongs
-to the open file description, so a caller (or a `try_clone` of the same socket) that clears it would
-otherwise restore blocking I/O behind the client's back. When the deadline expires the client
+therefore gains nothing. The client **sets** `O_NONBLOCK` on the transport's open file description
+while it works, because it does not own that description and must not depend on the caller: a
+caller (or a `try_clone` of the same socket) that clears the flag would otherwise restore blocking
+I/O behind the client's back, so [`into_inner`] hands the socket back with the flags it arrived
+with and every call also carries `MSG_DONTWAIT`. When the deadline expires the client
 returns `Timeout` and refuses all later calls. The first fault that is not a peer refusal
 **poisons** the client: framing cannot be resynchronised, so the connection is dropped rather than
 reused — and its half is shut down, because the agent serves one connection at a time and would

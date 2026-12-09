@@ -355,7 +355,7 @@ fn the_client_restores_the_flags_the_socket_arrived_with() {
     assert_eq!(
         open_flags(fd) & libc::O_NONBLOCK,
         libc::O_NONBLOCK,
-        "the bound must not depend on a flag the client never sets"
+        "the client sets O_NONBLOCK itself while it works"
     );
     let back = c.into_inner();
     assert_eq!(
@@ -385,6 +385,56 @@ fn a_flag_cleared_behind_the_client_does_not_lose_the_write_bound() {
         Ok(true) => {}
         Ok(false) => panic!("the put did not end in Timeout"),
         Err(_) => panic!("a send outlived the operation deadline"),
+    }
+    h.join().unwrap();
+    drop(b);
+}
+
+/// O8 (N12) on Linux: the flag is cleared in `as_raw_fd`, i.e. after `ready()` and immediately
+/// before the send, so only `MSG_DONTWAIT` can bound the write. macOS ignores `MSG_DONTWAIT` for an
+/// AF_UNIX send (`probe-msg-dontwait.py`, `receipts/msg-dontwait-macos.log`), so this runs on Linux
+/// only; A1's live run (BUILD-MAP L1) is where it is proven.
+#[cfg(target_os = "linux")]
+struct FlagClearing(UnixStream);
+
+#[cfg(target_os = "linux")]
+impl Read for FlagClearing {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Write for FlagClearing {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl castellan_guest::client::Transport for FlagClearing {
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        let fd = self.0.as_raw_fd();
+        let f = open_flags(fd);
+        unsafe { libc::fcntl(fd, libc::F_SETFL, f & !libc::O_NONBLOCK) };
+        fd
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_send_after_the_flag_is_cleared_still_holds_the_deadline() {
+    let (a, b) = UnixStream::pair().unwrap();
+    let mut c = Client::with_limits(FlagClearing(a), fast());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = thread::spawn(move || {
+        let out = c.put("/nonexistent/o8-late.bin", 0o600, &vec![9u8; 4 << 20]);
+        let _ = tx.send(matches!(out, Err(ProtoError::Timeout)));
+    });
+    match rx.recv_timeout(Duration::from_secs(5)) {
+        Ok(true) => {}
+        Ok(false) => panic!("the put did not end in Timeout"),
+        Err(_) => panic!("a send with the flag cleared outlived the operation deadline"),
     }
     h.join().unwrap();
     drop(b);

@@ -6,8 +6,10 @@ not depend on the caller's `O_NONBLOCK` flag. That holds on Linux. On macOS it d
 offline gate runs on macOS, so the client keeps the re-assert fallback the same review allows.
 
 Run: python3 probe-msg-dontwait.py     (raw output in receipts/msg-dontwait-macos.log)
-Expected on macOS: the sender blocks inside `send`, so the watchdog fires.
-Expected on Linux: BlockingIOError within the first few sends.
+Measured on macOS: the sender blocks inside `send`, so the watchdog fires.
+Expected on Linux, **unmeasured**: BlockingIOError within the first few sends. Until A1's live run
+(BUILD-MAP L1) records it, the Linux half rests on the kernel's documented `MSG_DONTWAIT`
+behaviour and on `a_send_after_the_flag_is_cleared_still_holds_the_deadline`.
 """
 
 import signal

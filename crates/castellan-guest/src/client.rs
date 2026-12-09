@@ -46,10 +46,11 @@ impl Default for Limits {
 const MAX_CHUNKS: usize = 1 << 16;
 
 /// The transport must expose its descriptor so the client can wait on it with a deadline and do
-/// its own `recv`/`send`. It must be a socket: the client does not change the transport's file
-/// flags (`O_NONBLOCK` belongs to the open file description and every `try_clone` shares it, so a
-/// caller or a clone that clears it would silently restore blocking I/O). `MSG_DONTWAIT` on each
-/// call is what keeps the bound, not a mode bit the client does not own.
+/// its own `recv`/`send`. It must be a socket. `O_NONBLOCK` belongs to the open file description
+/// and every `try_clone` shares it, so the client **sets** it while it works (see
+/// [`Client::ready`]) — it does not rely on the caller having set it — and [`Client::into_inner`]
+/// restores the flags the socket arrived with. Every call also carries `MSG_DONTWAIT`, which is
+/// what keeps the bound when a clone clears the flag behind the client.
 pub trait Transport: Read + Write {
     fn as_raw_fd(&self) -> RawFd;
 }

@@ -1,7 +1,7 @@
 {
   "boot-source": {
     "boot_args": "console=ttyS0 reboot=k panic=1",
-    "kernel_image_path": "/kernel/vmlinux"
+    "kernel_image_path": "/vmlinux"
   },
   "drives": [
     {
