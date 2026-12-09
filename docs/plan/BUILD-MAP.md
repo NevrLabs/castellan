@@ -60,6 +60,23 @@ Scripts: [tc01_preflight.sh](preflight/tc01_preflight.sh), [etcd_latency.py](pre
 
 **Result: memory PASS, etcd latency UP, so STOP.** WAL fsync is 3 to 4.6 times its lifetime mean in all three windows, and above the 10 ms p99 that etcd's own tuning guidance names (a mean above 10 ms puts p99 above it as well). The supervisor gave no numeric threshold, so this is a judgement: I used the lifetime mean as the baseline and 10 ms as the guideline, and failed closed. **No VM was created and nothing was changed on tc01 or anywhere else.** What is not known: the cause (a just-stopped fxcompute-01 flushing, fxk3s-01's own thin-LV I/O, CPU contention at PSI 17-20), whether it settles, and the other two etcd members' fsync (only fxk3s-01 was read). The decision needed from the supervisor is a numeric etcd threshold, or a re-run after the host settles; this is not mine to relax.
 
+## Supervisor decision D3 (2026-12-09): tc01 live VM only if a stricter re-run passes
+
+Supersedes D2's open stop condition; still a **supervisor** decision, not an owner statement. The pre-flight stop on etcd latency was correct and is not relaxed unilaterally. Proceed with the dedicated nested VM on pve-tc01 **only if all of these pass on a re-run**:
+
+1. A settle window of **at least 30 minutes** before the first measurement.
+2. etcd WAL fsync: three 60 s windows on **each of the three members**. Pass only if **every window's mean is <= 10 ms on every member**.
+3. CPU: fxk3s-01 run-queue stays **under 4.0** across the windows; if higher, report and stop.
+4. Caps unchanged: VM <= 4 GiB RAM and 2 vCPU, at least 6 GiB headroom after it, no cluster, SDN or host-firewall changes, no akasha, no tc02, no EBS; fence rules stay inside the VM.
+
+If etcd still fails after the settle window, **no VM is created**; the supervisor then places the microVM host elsewhere or parks the live half. If it passes, the numbers are recorded below as D3 evidence.
+
+Scripts: [d3_member.sh](preflight/d3_member.sh) (per member, windowed WAL fsync and run-queue) and [d3_run.sh](preflight/d3_run.sh) (all three members in parallel plus tc01 memory, PSI and `qm list`).
+
+### D3 evidence
+
+Settle start: 2026-12-09 17:01 WIB. A 5 s smoke sample at 17:01 (too short to count) read fxk3s-01 17.2 ms (n=23), fxk3s-02 3.5 ms (n=22), fxk3s-03 195 ms (n=8, on akasha); fxk3s-01 run-queue mean 2.2 (max 4); tc01 `MemAvailable` 10.4 GiB, CPU PSI avg300 20.3. The real measurement is scheduled for 17:32 WIB (`d3_run.sh 60 3`); its numbers and verdict are appended below. No VM exists until then.
+
 ## Out of scope for these lanes
 
 Stellarc app deployment (concept §7.2), the Tart adapter, the gVisor adapter, a second node, Proxmox cluster/SDN/firewall changes, and anything in `docs/spikes/`, `docs/ui/`, `docs/design/` or the untracked `crates/castellan-store` and `crates/castellan-disk` work, which belongs to the thread that owns it.
