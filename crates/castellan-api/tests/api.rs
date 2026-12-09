@@ -219,6 +219,85 @@ async fn stored_status(client: &tokio_postgres::Client, id: &str) -> String {
         .get(0)
 }
 
+/// `POST /v1/sandboxes/{id}/start`.
+async fn start_sandbox(app: &Router, token: &str, sandbox: &str) -> (StatusCode, Value) {
+    send(
+        app,
+        request(
+            "POST",
+            &format!("/v1/sandboxes/{sandbox}/start"),
+            Some(token),
+            None,
+            None,
+        ),
+    )
+    .await
+}
+
+async fn exec_ok(app: &Router, token: &str, sandbox: &str) -> (StatusCode, Value) {
+    send(
+        app,
+        request(
+            "POST",
+            &format!("/v1/sandboxes/{sandbox}/exec"),
+            Some(token),
+            Some(json!({ "argv": ["true"] })),
+            None,
+        ),
+    )
+    .await
+}
+
+/// One `select count(*) ...` against the throwaway catalog.
+async fn count(client: &tokio_postgres::Client, sql: &str) -> i64 {
+    client.query_one(sql, &[]).await.unwrap().get(0)
+}
+
+/// Wait until the handler's claim is queued behind the test's row lock. `pg_blocking_pids`
+/// is the fact, not the last query text: a blocked claim proves the handler already read the
+/// row, so committing the test's uncommitted change lands between its read and its claim.
+/// The mutation that removes a compare-and-set never queues, and this fails.
+async fn wait_for_claim_blocked(client: &tokio_postgres::Client) {
+    let me: i32 = client
+        .query_one("select pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let blocked: i64 = client
+            .query_one(
+                "select count(*) from pg_stat_activity a
+                 where a.datname = current_database() and $1 = any(pg_blocking_pids(a.pid))",
+                &[&me],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if blocked > 0 {
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let rows: Vec<String> = client
+                .query(
+                    "select a.pid::text || ' ' || coalesce(a.state,'?') || ' ' ||
+                            coalesce(a.wait_event_type,'-') || ':' || coalesce(a.wait_event,'-') ||
+                            ' running ' || left(coalesce(a.query,''), 60)
+                     from pg_stat_activity a
+                     where a.datname = current_database() and a.pid <> pg_backend_pid()",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .iter()
+                .map(|r| r.get::<_, String>(0))
+                .collect();
+            panic!("the handler's claim never queued behind the row lock; {rows:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // Credentials
 // ---------------------------------------------------------------------------------------
@@ -1091,7 +1170,7 @@ async fn a_replay_answers_the_stored_snapshot_and_a_failed_create_frees_its_key(
     // A failed create leaves the key free, so the retry attempts again instead of handing
     // back a `failed` row.
     let url2 = fresh_db().await;
-    let (broken, _) = app_with(&url2, Arc::new(FakeAdapter::failing(&["create"]))).await;
+    let (broken, _) = app_with(&url2, Arc::new(FakeAdapter::new().failing(&["create"]))).await;
     let fx2 = seed(&url2).await;
     let (status, _) = create(&broken, &fx2.human, "k-fail").await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -1112,7 +1191,7 @@ async fn a_replay_answers_the_stored_snapshot_and_a_failed_create_frees_its_key(
 #[tokio::test]
 async fn a_failed_snapshot_publishes_nothing_and_restores_the_status() {
     let url = fresh_db().await;
-    let (app, _) = app_with(&url, Arc::new(FakeAdapter::failing(&["snapshot"]))).await;
+    let (app, _) = app_with(&url, Arc::new(FakeAdapter::new().failing(&["snapshot"]))).await;
     let fx = seed(&url).await;
 
     let (status, created) = create(&app, &fx.human, "k-1").await;
@@ -1175,7 +1254,7 @@ async fn a_snapshot_of_a_running_sandbox_returns_it_to_running() {
 #[tokio::test]
 async fn a_failed_destroy_leaves_a_retryable_row() {
     let url = fresh_db().await;
-    let (app, _) = app_with(&url, Arc::new(FakeAdapter::failing(&["destroy"]))).await;
+    let (app, _) = app_with(&url, Arc::new(FakeAdapter::new().failing(&["destroy"]))).await;
     let fx = seed(&url).await;
 
     let (_, created) = create(&app, &fx.human, "k-1").await;
@@ -1233,7 +1312,9 @@ async fn startup_reconciles_interrupted_work() {
              insert into idempotency
                (tenant_id, principal_id, key, operation, fingerprint, resource_id, created_at)
              values ('t1', 'p-human', 'k-pending', 'POST /v1/sandboxes/sb-snap/snapshots',
-                     'f', 'sn-pending', 2)",
+                     'f', 'sn-pending', 2),
+                    ('t1', 'p-human', 'k-create', 'POST /v1/sandboxes',
+                     'f', 'sb-stale', 1)",
         )
         .await
         .unwrap();
@@ -1271,6 +1352,52 @@ async fn startup_reconciles_interrupted_work() {
         keys, 0,
         "the key that named the lost capture is still spent"
     );
+    // P6: the key of the create that died is freed too, or every retry with it replays the
+    // `failed` row instead of attempting again.
+    assert_eq!(
+        count(
+            &client,
+            "select count(*) from idempotency where key = 'k-create'"
+        )
+        .await,
+        0,
+        "the key of a create reconciled to `failed` is still spent"
+    );
+}
+
+/// P5: the reconcile is wired into `serve`, not only exposed as a function. A control plane
+/// that starts with an interrupted capture settles it before any request can see it; removing
+/// the call in `serve` leaves the row `snapshotting` and this check turns red.
+#[tokio::test]
+async fn serve_reconciles_before_it_answers() {
+    let url = fresh_db().await;
+    let _ = app(&url).await;
+    let _ = seed(&url).await;
+    let client = raw(&url).await;
+    client
+        .batch_execute(
+            "insert into sandbox (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at)
+             values ('sb-serve', 't1', 'img-1', 'ephemeral', 'snapshotting', 'p-human', 1, 1)",
+        )
+        .await
+        .unwrap();
+
+    let db = Db::open(&url).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = tokio::spawn(castellan_api::http::serve(
+        listener,
+        db,
+        Arc::new(FakeAdapter::new()),
+    ));
+    // Raced against a deadline, not slept on: the effect is the observation.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while stored_status(&client, "sb-serve").await != "stopped" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("serve did not reconcile an interrupted capture before serving");
+    server.abort();
 }
 
 /// M5: the fake honours snapshot contents, so a branch works after its parent is destroyed
@@ -2169,13 +2296,82 @@ async fn a_refused_cli_get_exits_non_zero_and_writes_nothing() {
 // Fix round 2: fence, snapshot ordering, the start route, and the route-level guards
 // ---------------------------------------------------------------------------------------
 
+/// N1/P2: a guest the fence refused and the destroy cannot remove is still running. The
+/// caller is told so by name, not with a plain `adapter_failure`, and the row stays `failed`
+/// so DELETE retries the backend instead of short-circuiting on `destroyed`.
+#[tokio::test]
+async fn an_unfenced_guest_that_cannot_be_destroyed_is_reported_as_still_running() {
+    let url = fresh_db().await;
+    // The modes chain: `unfenced` alone could never reach a failed destroy.
+    let fake = Arc::new(
+        FakeAdapter::new()
+            .unfenced(&["create"])
+            .failing(&["destroy"]),
+    );
+    let (app, _) = app_with(&url, fake.clone()).await;
+    let fx = seed(&url).await;
+
+    let (status, body) = create(&app, &fx.human, "k-fence").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(
+        body["error"], "fence_failed_guest_running",
+        "the caller was not told that the guest may still be running"
+    );
+
+    let client = raw(&url).await;
+    let row = client
+        .query_one("select id, status from sandbox", &[])
+        .await
+        .unwrap();
+    let sandbox: String = row.get(0);
+    assert_eq!(row.get::<_, String>(1), "failed");
+    assert!(
+        fake.exists(&sandbox),
+        "a guest whose destroy failed disappeared from the backend"
+    );
+    assert!(fake.is_running(&sandbox));
+    assert_eq!(
+        count(
+            &client,
+            "select count(*) from idempotency where key = 'k-fence'"
+        )
+        .await,
+        0,
+        "the failed attempt spent its key"
+    );
+
+    // Retryable: the DELETE reaches the adapter again, which fails again; the row is never
+    // waved through as `destroyed` over a live guest.
+    let destroys = |fake: &FakeAdapter| {
+        fake.calls()
+            .iter()
+            .filter(|c| c.starts_with("destroy:"))
+            .count()
+    };
+    assert_eq!(destroys(fake.as_ref()), 1);
+    let (status, body) = send(
+        &app,
+        request(
+            "DELETE",
+            &format!("/v1/sandboxes/{sandbox}"),
+            Some(&fx.human),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(destroys(fake.as_ref()), 2, "the retry short-circuited");
+    assert_eq!(stored_status(&client, &sandbox).await, "failed");
+}
+
 /// N1: `fence_ok: false` means the guest booted and could not be attested. §9 says a failed
 /// fence stops the isolate, so the handler destroys it before the row is called failed — and
 /// the row is still `failed`, which a DELETE can retry.
 #[tokio::test]
 async fn a_failed_fence_destroys_the_guest_and_leaves_a_retryable_row() {
     let url = fresh_db().await;
-    let fake = Arc::new(FakeAdapter::unfenced(&["create"]));
+    let fake = Arc::new(FakeAdapter::new().unfenced(&["create"]));
     let (app, _) = app_with(&url, fake.clone()).await;
     let fx = seed(&url).await;
 
@@ -2193,6 +2389,7 @@ async fn a_failed_fence_destroys_the_guest_and_leaves_a_retryable_row() {
         !fake.exists(&sandbox),
         "a guest whose fence failed is still running"
     );
+    assert!(!fake.is_running(&sandbox));
     let keys: i64 = client
         .query_one(
             "select count(*) from idempotency where key = 'k-fence'",
@@ -2220,7 +2417,7 @@ async fn a_failed_fence_destroys_the_guest_and_leaves_a_retryable_row() {
 
     // The branch path is the same rule: §9's branch quarantine failed, so the guest dies.
     let url2 = fresh_db().await;
-    let fake2 = Arc::new(FakeAdapter::unfenced(&["branch"]));
+    let fake2 = Arc::new(FakeAdapter::new().unfenced(&["branch"]));
     let (app2, _) = app_with(&url2, fake2.clone()).await;
     let fx2 = seed(&url2).await;
     let (_, created) = create(&app2, &fx2.human, "k-1").await;
@@ -2302,12 +2499,45 @@ async fn a_snapshot_stops_captures_and_starts_in_that_order() {
     assert_eq!(status_of(&app, &fx.human, &sandbox).await, "running");
 }
 
+/// P1: a created sandbox is a booted guest, so `ready` is captured only after a `stop` too —
+/// and it ends `stopped`, because only a `running` row is restarted.
+#[tokio::test]
+async fn a_snapshot_of_a_ready_sandbox_stops_the_booted_guest_first() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, _) = app_with(&url, fake.clone()).await;
+    let fx = seed(&url).await;
+
+    let (_, created) = create(&app, &fx.human, "k-1").await;
+    let sandbox = id(&created);
+    assert_eq!(status_of(&app, &fx.human, &sandbox).await, "ready");
+    assert!(fake.is_running(&sandbox), "a created guest is booted");
+
+    let (status, snap) = snapshot_of(&app, &fx.human, &sandbox, "s", "k-snap").await;
+    assert_eq!(status, StatusCode::CREATED, "{snap}");
+    assert_eq!(
+        fake.calls()
+            .iter()
+            .filter(|c| c.ends_with(&sandbox))
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec![
+            format!("create:{sandbox}"),
+            format!("stop:{sandbox}"),
+            format!("snapshot:{sandbox}"),
+        ],
+        "a booted `ready` guest was captured without a stop, or restarted"
+    );
+    assert!(!fake.is_running(&sandbox));
+    assert_eq!(status_of(&app, &fx.human, &sandbox).await, "stopped");
+}
+
 /// N2: a failed restart must not leave the row claiming `running`. The generation is
 /// committed, the guest is stopped, and the row says `stopped` — a retry replays it.
 #[tokio::test]
 async fn a_failed_restart_leaves_the_row_stopped() {
     let url = fresh_db().await;
-    let fake = Arc::new(FakeAdapter::failing(&["start"]));
+    let fake = Arc::new(FakeAdapter::new().failing(&["start"]));
     let (app, _) = app_with(&url, fake.clone()).await;
     let fx = seed(&url).await;
 
@@ -2419,6 +2649,113 @@ async fn a_stopped_sandbox_can_be_started_again() {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
 }
 
+/// P3(b): a stop that fails leaves the guest booted, so the row must not stay
+/// `snapshotting` (where every route refuses) and the attempt must spend neither the pending
+/// row nor the key. From `running` and from `ready`, because both are booted guests.
+#[tokio::test]
+async fn a_failed_stop_leaves_the_booted_guest_and_the_row_alone() {
+    for from_running in [true, false] {
+        let url = fresh_db().await;
+        let fake = Arc::new(FakeAdapter::new().failing(&["stop"]));
+        let (app, _) = app_with(&url, fake.clone()).await;
+        let fx = seed(&url).await;
+        let (_, created) = create(&app, &fx.human, "k-1").await;
+        let sandbox = id(&created);
+        if from_running {
+            assert_eq!(exec_ok(&app, &fx.human, &sandbox).await.0, StatusCode::OK);
+        }
+        assert!(fake.is_running(&sandbox));
+
+        let (status, body) = snapshot_of(&app, &fx.human, &sandbox, "s", "k-snap").await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        // `snapshotting -> ready` is not a lifecycle edge; a booted guest is `running`.
+        assert_eq!(
+            status_of(&app, &fx.human, &sandbox).await,
+            "running",
+            "a failed stop left the row in an unreachable state"
+        );
+        assert!(fake.is_running(&sandbox), "the guest is still booted");
+
+        let client = raw(&url).await;
+        assert_eq!(
+            count(&client, "select count(*) from snapshot").await,
+            0,
+            "a failed stop published or kept a snapshot row"
+        );
+        assert_eq!(
+            count(
+                &client,
+                "select count(*) from idempotency where key = 'k-snap'"
+            )
+            .await,
+            0,
+            "a failed stop spent its key"
+        );
+    }
+}
+
+/// P3(c): a failed capture from `running` follows §3's failure edge — the guest is left
+/// stopped, the row says `stopped`, nothing is published and the key is free.
+#[tokio::test]
+async fn a_failed_capture_from_a_running_sandbox_leaves_it_stopped() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new().failing(&["snapshot"]));
+    let (app, _) = app_with(&url, fake.clone()).await;
+    let fx = seed(&url).await;
+    let (_, created) = create(&app, &fx.human, "k-1").await;
+    let sandbox = id(&created);
+    assert_eq!(exec_ok(&app, &fx.human, &sandbox).await.0, StatusCode::OK);
+    assert_eq!(status_of(&app, &fx.human, &sandbox).await, "running");
+
+    let (status, body) = snapshot_of(&app, &fx.human, &sandbox, "s", "k-snap").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(status_of(&app, &fx.human, &sandbox).await, "stopped");
+    assert!(!fake.is_running(&sandbox));
+
+    let client = raw(&url).await;
+    assert_eq!(count(&client, "select count(*) from snapshot").await, 0);
+    assert_eq!(
+        count(
+            &client,
+            "select count(*) from idempotency where key = 'k-snap'"
+        )
+        .await,
+        0,
+        "the failed capture spent its key"
+    );
+}
+
+/// P1/P4: `ready` names a booted guest, so the start route moves only the catalog — and it
+/// is tenant-scoped (404, never 403) and open to an agent, like exec and destroy.
+#[tokio::test]
+async fn a_ready_sandbox_start_moves_the_row_without_starting_a_booted_guest() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, _) = app_with(&url, fake.clone()).await;
+    let fx = seed(&url).await;
+    let (_, created) = create(&app, &fx.human, "k-1").await;
+    let sandbox = id(&created);
+    assert!(fake.is_running(&sandbox));
+
+    let (status, body) = start_sandbox(&app, &fx.other, &sandbox).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}: cross-tenant start");
+
+    let (status, body) = start_sandbox(&app, &fx.agent, &sandbox).await;
+    assert_eq!(status, StatusCode::OK, "{body}: an agent may start");
+    assert_eq!(status_of(&app, &fx.human, &sandbox).await, "running");
+    assert!(
+        fake.calls().iter().all(|c| !c.starts_with("start:")),
+        "the start route started a guest that was already booted: {:?}",
+        fake.calls()
+    );
+    assert!(fake.is_running(&sandbox));
+
+    // Idempotent from `running`: still no second start.
+    let (status, _) = start_sandbox(&app, &fx.human, &sandbox).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(fake.calls().iter().all(|c| !c.starts_with("start:")));
+}
+
 /// N5/N6: a create that outlives the request deadline finishes in its spawned task, and a
 /// failing one frees its key there: a dropped request future never spends it on a failed row.
 #[tokio::test]
@@ -2467,7 +2804,11 @@ async fn a_create_past_the_deadline_finishes_in_its_spawned_task() {
     let fx2 = seed(&url2).await;
     let broken = router_with(
         db2,
-        Arc::new(FakeAdapter::failing(&["create"]).slow(Duration::from_millis(300))),
+        Arc::new(
+            FakeAdapter::new()
+                .failing(&["create"])
+                .slow(Duration::from_millis(300)),
+        ),
         Duration::from_millis(50),
     );
     let (status, _) = create(&broken, &fx2.human, "k-slow-fail").await;
@@ -2494,7 +2835,7 @@ async fn a_create_past_the_deadline_finishes_in_its_spawned_task() {
 #[tokio::test]
 async fn an_adapter_deadline_is_a_504() {
     let url = fresh_db().await;
-    let fake = Arc::new(FakeAdapter::timing_out(&["exec"]));
+    let fake = Arc::new(FakeAdapter::new().timing_out(&["exec"]));
     let (app, _) = app_with(&url, fake).await;
     let fx = seed(&url).await;
     let (_, created) = create(&app, &fx.human, "k-1").await;
@@ -2540,6 +2881,145 @@ async fn status_transitions_are_cas_and_the_table_is_enforced() {
         db.set_status("t1", &sandbox, Status::Creating).await,
         Err(Error::Conflict("invalid_transition"))
     ));
+}
+
+/// P4/P5: the capture's claim is the handler's compare-and-set, not the status it read. A
+/// test-only trigger moves the row between the request's read and the task's claim — the gap
+/// a route cannot otherwise reach — so the claim is lost (`sandbox_busy`) and nothing is
+/// captured or spent. Delete the claim and the capture succeeds, so this check goes red.
+#[tokio::test]
+async fn a_snapshot_that_loses_the_claim_captures_nothing() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, _) = app_with(&url, fake.clone()).await;
+    let fx = seed(&url).await;
+    let (_, created) = create(&app, &fx.human, "k-1").await;
+    let sandbox = id(&created);
+
+    // The reserve inserts the pending row after the handler read `ready`; the trigger moves
+    // the sandbox to `running` in the same transaction, so the claim from `ready` is lost.
+    let client = raw(&url).await;
+    client
+        .batch_execute(
+            "create function move_on_snapshot() returns trigger language plpgsql as $$
+             begin
+               update sandbox set status = 'running' where id = new.sandbox_id;
+               return new;
+             end $$;
+             create trigger move_on_snapshot before insert on snapshot
+               for each row execute function move_on_snapshot();",
+        )
+        .await
+        .unwrap();
+
+    let (status, body) = snapshot_of(&app, &fx.human, &sandbox, "s", "k-snap").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "sandbox_busy");
+    assert!(
+        fake.calls()
+            .iter()
+            .all(|c| !c.starts_with("stop:") && !c.starts_with("snapshot:")),
+        "a lost claim still touched the backend: {:?}",
+        fake.calls()
+    );
+    assert_eq!(
+        count(&client, "select count(*) from snapshot").await,
+        0,
+        "a lost claim left a pending snapshot behind"
+    );
+    assert_eq!(
+        count(
+            &client,
+            "select count(*) from idempotency where key = 'k-snap'"
+        )
+        .await,
+        0,
+        "a lost claim kept its key"
+    );
+    assert_eq!(stored_status(&client, &sandbox).await, "running");
+}
+
+/// P4/P5: the first exec's compare-and-set is what keeps an exec from racing a snapshot claim.
+/// With the row changed after the read, the exec must be refused instead of running on a
+/// sandbox another request has claimed.
+#[tokio::test]
+async fn a_first_exec_that_loses_the_claim_does_not_exec() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, _) = app_with(&url, fake.clone()).await;
+    let fx = seed(&url).await;
+    let (_, created) = create(&app, &fx.human, "k-1").await;
+    let sandbox = id(&created);
+
+    let client = raw(&url).await;
+    client.batch_execute("begin").await.unwrap();
+    client
+        .execute(
+            "update sandbox set status = 'stopped' where id = $1",
+            &[&sandbox],
+        )
+        .await
+        .unwrap();
+
+    let task = {
+        let (app, token, sandbox) = (app.clone(), fx.human.clone(), sandbox.clone());
+        tokio::spawn(async move { exec_ok(&app, &token, &sandbox).await })
+    };
+    wait_for_claim_blocked(&client).await;
+    client.batch_execute("commit").await.unwrap();
+
+    let (status, body) = task.await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "sandbox_not_ready");
+    assert!(
+        fake.calls().iter().all(|c| !c.starts_with("exec:")),
+        "a lost first-exec claim still exec'd: {:?}",
+        fake.calls()
+    );
+    assert_eq!(stored_status(&client, &sandbox).await, "stopped");
+}
+
+/// P4: the start route claims `stopped -> running` before it calls the backend. A row that
+/// moved after the read loses the claim (`sandbox_busy`) and the guest is never started —
+/// the 409 is the route's, not a status check that a race can slip past.
+#[tokio::test]
+async fn a_start_that_loses_the_claim_does_not_call_the_backend() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, _) = app_with(&url, fake.clone()).await;
+    let fx = seed(&url).await;
+    let (_, created) = create(&app, &fx.human, "k-1").await;
+    let sandbox = id(&created);
+    let (status, snap) = snapshot_of(&app, &fx.human, &sandbox, "s", "k-snap").await;
+    assert_eq!(status, StatusCode::CREATED, "{snap}");
+    assert_eq!(status_of(&app, &fx.human, &sandbox).await, "stopped");
+
+    let client = raw(&url).await;
+    client.batch_execute("begin").await.unwrap();
+    client
+        .execute(
+            "update sandbox set status = 'ready' where id = $1",
+            &[&sandbox],
+        )
+        .await
+        .unwrap();
+
+    let task = {
+        let (app, token, sandbox) = (app.clone(), fx.human.clone(), sandbox.clone());
+        tokio::spawn(async move { start_sandbox(&app, &token, &sandbox).await })
+    };
+    wait_for_claim_blocked(&client).await;
+    client.batch_execute("commit").await.unwrap();
+
+    let (status, body) = task.await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "sandbox_busy");
+    assert!(
+        fake.calls().iter().all(|c| !c.starts_with("start:")),
+        "a lost start claim still started the guest: {:?}",
+        fake.calls()
+    );
+    assert_eq!(stored_status(&client, &sandbox).await, "ready");
 }
 
 /// N10: the route-level guards, each with something that fails if it is deleted.

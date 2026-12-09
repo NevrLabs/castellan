@@ -81,8 +81,8 @@ CASES = {
             "            .db\n"
             "            .set_status(&tenant, &sandbox_id, Status::Stopped)\n"
             "            .await;\n"
-            "        let _ = state.db.discard_snapshot(&tenant, &snapshot_id).await;\n"
-            "        let _ = state.db.release_key(&tenant, &principal.id, &key).await;\n",
+            "        fail_snapshot(&state, &principal, &key, &tenant, &snapshot_id).await;\n",
+            "        // red: the row stays `snapshotting` and nothing is freed\n"
             "        let _ = (&tenant, &sandbox_id, &snapshot_id, &key);\n",
         )
     ],
@@ -169,9 +169,9 @@ CASES = {
     "snapshot-order": [
         (
             "src/http.rs",
-            "    if was_running {\n"
+            "    if matches!(status, Status::Ready | Status::Running) {\n"
             "        // v1 captures a stopped isolate only; the stop is the caller's job, not the\n",
-            "    if false && was_running {\n"
+            "    if false && matches!(status, Status::Ready | Status::Running) {\n"
             "        // red: capture without stopping first\n"
             "        // v1 captures a stopped isolate only; the stop is the caller's job, not the\n",
         )
@@ -214,6 +214,126 @@ CASES = {
             "        .await\n"
             "        .map_err(db)?;\n",
             "        // red: a restart leaves `snapshotting` rows behind\n",
+        )
+    ],
+    # P1: only a `running` row is stopped before a capture, so a booted `ready` guest is
+    # captured live (the fake refuses it).
+    "snapshot-ready-stop": [
+        (
+            "src/http.rs",
+            "    if matches!(status, Status::Ready | Status::Running) {\n",
+            "    if status == Status::Running {\n",
+        )
+    ],
+    # P1: the start route starts a guest that a `ready` row already names as booted.
+    "start-ready": [
+        (
+            "src/http.rs",
+            "        Status::Ready => {\n"
+            "            if !state\n",
+            "        Status::Ready => {\n"
+            "            // red: start a guest that is already booted\n"
+            "            let (t, i) = (principal.tenant_id.clone(), id.clone());\n"
+            "            run_adapter(state.adapter.clone(), move |a| a.start(&t, &i)).await?;\n"
+            "            if !state\n",
+        )
+    ],
+    # P3(b): a failed stop leaves the row `snapshotting` with the guest booted.
+    "failed-stop-restore": [
+        (
+            "src/http.rs",
+            "            // The stop failed, so the guest is still booted. A booted guest is `running`\n"
+            "            // (the trait says so) and `snapshotting -> ready` is not a lifecycle edge, so\n"
+            "            // that is the honest row. Nothing is published or spent.\n"
+            "            let _ = state\n"
+            "                .db\n"
+            "                .set_status(&tenant, &sandbox_id, Status::Running)\n"
+            "                .await;\n"
+            "            fail_snapshot(&state, &principal, &key, &tenant, &snapshot_id).await;\n",
+            "            // red: the row stays `snapshotting` and nothing is freed\n"
+            "            let _ = (&tenant, &sandbox_id, &snapshot_id, &key);\n",
+        )
+    ],
+    # P5: the snapshot's compare-and-set is never taken, so a row that moved is captured.
+    "snapshot-claim": [
+        (
+            "src/http.rs",
+            "    if !state\n"
+            "        .db\n"
+            "        .set_status_from(&tenant, &sandbox_id, status, Status::Snapshotting)\n"
+            "        .await?\n"
+            "    {\n",
+            "    if false && !state\n"
+            "        .db\n"
+            "        .set_status_from(&tenant, &sandbox_id, status, Status::Snapshotting)\n"
+            "        .await?\n"
+            "    {\n",
+        )
+    ],
+    # P5: the first exec's compare-and-set is never taken, so a claimed row is exec'd.
+    "exec-claim": [
+        (
+            "src/http.rs",
+            "    if sandbox.status == Status::Ready\n"
+            "        && !state\n"
+            "            .db\n"
+            "            .set_status_from(&principal.tenant_id, &id, Status::Ready, Status::Running)\n",
+            "    if false\n"
+            "        && !state\n"
+            "            .db\n"
+            "            .set_status_from(&principal.tenant_id, &id, Status::Ready, Status::Running)\n",
+        )
+    ],
+    # P4: the start route's claim is never taken, so a moved row is started anyway.
+    "start-claim": [
+        (
+            "src/http.rs",
+            "            if !state\n"
+            "                .db\n"
+            "                .set_status_from(&principal.tenant_id, &id, Status::Stopped, Status::Running)\n"
+            "                .await?\n"
+            "            {\n",
+            "            if false && !state\n"
+            "                .db\n"
+            "                .set_status_from(&principal.tenant_id, &id, Status::Stopped, Status::Running)\n"
+            "                .await?\n"
+            "            {\n",
+        )
+    ],
+    # P5: `serve` no longer reconciles before it answers.
+    "serve-reconcile": [
+        (
+            "src/http.rs",
+            "    if let Err(e) = db.reconcile_startup().await {\n"
+            "        eprintln!(\"castellan-api: reconcile: {e}\");\n"
+            "        return Err(std::io::Error::other(\"catalog reconcile failed\"));\n"
+            "    }\n",
+            "    // red: serve no longer reconciles\n",
+        )
+    ],
+    # P6: the startup reconcile keeps the key of a `creating` row it marks `failed`.
+    "reconcile-create-key": [
+        (
+            "src/catalog.rs",
+            "        // Before the update: these are the keys that named the `creating` rows.\n"
+            "        tx.execute(\n"
+            "            \"delete from idempotency\n"
+            "             where resource_id in (select id from sandbox where status = 'creating')\",\n"
+            "            &[],\n"
+            "        )\n"
+            "        .await\n"
+            "        .map_err(db)?;\n",
+            "        // red: the create key stays spent\n",
+        )
+    ],
+    # P2: the distinct code is what tells the caller the guest may still be running.
+    "adapter-status-code": [
+        (
+            "src/lib.rs",
+            "            | Error::Deadline(c)\n"
+            "            | Error::AdapterStatus(c) => c,\n",
+            "            | Error::Deadline(c) => c,\n"
+            "            Error::AdapterStatus(_) => \"adapter_failure\",\n",
         )
     ],
 }

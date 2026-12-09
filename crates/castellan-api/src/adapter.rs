@@ -20,14 +20,22 @@
 //!   so the bound is part of the implementation, not of the caller.
 //! - The adapter serialises calls on one isolate. The API may issue `snapshot` and `exec`
 //!   for the same sandbox from two requests; the backend decides the order.
-//! - `create`/`branch`: an `Err` leaves **nothing running**. A `Created` with
-//!   `fence_ok: false` means the isolate booted and failed the attestation, so it is
-//!   running and unowned — the caller destroys it (§9: failed fence stops the isolate).
+//! - `create`/`branch`: an `Err` leaves **nothing running**. A `Created` is a **booted**
+//!   guest: it is running but has not executed anything. `fence_ok: false` means that same
+//!   guest failed the attestation, so it is running and unowned — the caller destroys it
+//!   (§9: failed fence stops the isolate).
+//! - The adapter has no `ready` state. A catalog row is `ready` before the first exec and
+//!   `running` after it, but **both name a booted guest**: §3's `Creating -> Ready` is
+//!   "restored, fence verified", and `Ready -> Running` is the first exec, not a boot. So a
+//!   caller that needs a stopped guest — a capture, or a start — reasons about the guest,
+//!   not the row: `stop` is required for a `ready` row as well as a `running` one, and
+//!   `start` must not be issued for either.
 //! - `stop`/`start`: an `Err` leaves the isolate as it was.
-//! - `snapshot` is a **stopped-only** capture. The caller stops the isolate first and
-//!   starts it again afterwards (§5.4: v1 produces the `stopped` level only; the level is
-//!   therefore not in [`Capture`] — a node that later records `fs-quiesced` or `crash`
-//!   reports it with the generation, not through this trait).
+//! - `snapshot` is a **stopped-only** capture. The caller stops the isolate first — for a
+//!   `ready` row too — and starts it again afterwards only if the row was `running` (§5.4:
+//!   v1 produces the `stopped` level only; the level is therefore not in [`Capture`] — a
+//!   node that later records `fs-quiesced` or `crash` reports it with the generation, not
+//!   through this trait).
 //!
 //! The adapter has its own error type: the backend's failures are not the API's vocabulary.
 
@@ -53,9 +61,10 @@ pub struct CreateSpec {
     pub kind: String,
 }
 
-/// What a create or a branch produced. `fence_ok` is the node's host-side attestation that
-/// the isolate is fenced (no NIC, no second vsock peer); a row may only reach `ready` when
-/// it is true.
+/// What a create or a branch produced: a **booted** guest. `fence_ok` is the node's
+/// host-side attestation that the isolate is fenced (no NIC, no second vsock peer); a row
+/// may only reach `ready` when it is true. A `ready` row and a `running` row both name this
+/// one booted guest — the first exec does not boot anything.
 #[derive(Debug, Clone, Copy)]
 pub struct Created {
     pub fence_ok: bool,
@@ -109,8 +118,9 @@ pub struct ExecOutput {
 }
 
 pub trait Adapter: Send + Sync {
-    /// Boots a fresh isolate. `Ok(Created { fence_ok: false })` leaves the guest running for
-    /// the caller to destroy; `Err` leaves nothing running.
+    /// Boots a fresh isolate and returns with it **running**: `ready` (before the first exec)
+    /// and `running` both name a booted guest. `Ok(Created { fence_ok: false })` leaves the
+    /// guest running for the caller to destroy; `Err` leaves nothing running.
     fn create(&self, spec: &CreateSpec) -> AResult<Created>;
     fn exec(&self, spec: &ExecSpec) -> AResult<ExecOutput>;
     fn put(&self, tenant: &str, sandbox_id: &str, path: &str, data: &[u8]) -> AResult<()>;
@@ -126,7 +136,6 @@ pub trait Adapter: Send + Sync {
     fn destroy(&self, tenant: &str, sandbox_id: &str) -> AResult<()>;
 }
 
-#[derive(Default)]
 struct Guest {
     files: BTreeMap<String, Vec<u8>>,
     running: bool,
@@ -163,28 +172,24 @@ impl FakeAdapter {
 
     /// Every operation named here fails, so one check can drive one failure path:
     /// `create`, `exec`, `put`, `get`, `stop`, `start`, `snapshot`, `branch`, `destroy`.
-    pub fn failing(ops: &[&'static str]) -> Self {
-        Self {
-            fail: ops.iter().copied().collect(),
-            ..Self::default()
-        }
+    /// Modes chain, so one fake can fail two calls:
+    /// `FakeAdapter::new().unfenced(&["create"]).failing(&["destroy"])`.
+    pub fn failing(mut self, ops: &[&'static str]) -> Self {
+        self.fail.extend(ops.iter().copied());
+        self
     }
 
     /// `create`/`branch` boot the guest and return `fence_ok: false`, so the caller has a
     /// live, unowned guest it must destroy (§9 fail closed).
-    pub fn unfenced(ops: &[&'static str]) -> Self {
-        Self {
-            fence: ops.iter().copied().collect(),
-            ..Self::default()
-        }
+    pub fn unfenced(mut self, ops: &[&'static str]) -> Self {
+        self.fence.extend(ops.iter().copied());
+        self
     }
 
     /// The adapter's own deadline error, which the API must map to 504 and not to 501.
-    pub fn timing_out(ops: &[&'static str]) -> Self {
-        Self {
-            timeout: ops.iter().copied().collect(),
-            ..Self::default()
-        }
+    pub fn timing_out(mut self, ops: &[&'static str]) -> Self {
+        self.timeout.extend(ops.iter().copied());
+        self
     }
 
     /// Slow every call: proves the deadline can interrupt a blocking adapter call, and
@@ -248,9 +253,16 @@ impl FakeAdapter {
 impl Adapter for FakeAdapter {
     fn create(&self, spec: &CreateSpec) -> AResult<Created> {
         self.call("create", &spec.sandbox_id)?;
-        self.lock()
-            .guests
-            .insert(spec.sandbox_id.clone(), Guest::default());
+        // A booted guest, not a cold row: §3's `Creating -> Ready` is "restored, fence
+        // verified". The catalog calls it `ready` until the first exec, but it is running,
+        // so a capture without a stop must be refused.
+        self.lock().guests.insert(
+            spec.sandbox_id.clone(),
+            Guest {
+                files: BTreeMap::new(),
+                running: true,
+            },
+        );
         Ok(Created {
             fence_ok: !self.fence.contains("create"),
         })
@@ -336,7 +348,9 @@ impl Adapter for FakeAdapter {
             spec.sandbox_id.clone(),
             Guest {
                 files,
-                running: false,
+                // A branch boots too: `branch` returns a `Created` (§3), and its row is
+                // `ready` only in the catalog.
+                running: true,
             },
         );
         Ok(Created {
@@ -417,6 +431,8 @@ mod tests {
         let a = FakeAdapter::new();
         a.create(&spec("s1")).unwrap();
         a.put("t1", "s1", "/w/a", b"payload").unwrap();
+        // A created guest is booted: the capture needs the stop first (§5.4).
+        a.stop("t1", "s1").unwrap();
         let cap = a
             .snapshot(&SnapshotSpec {
                 tenant: "t1".into(),
@@ -435,23 +451,30 @@ mod tests {
             })
             .unwrap();
         assert!(made.fence_ok);
+        // A branch boots too: its row is `ready` only in the catalog.
+        assert!(a.is_running("s2"));
         assert_eq!(a.get("t1", "s2", "/w/a", 16).unwrap(), b"payload".to_vec());
     }
 
-    /// The fake is the contract's only executable statement: a capture of a running root is
-    /// refused, so a handler that skips `stop` cannot get a generation.
+    /// The fake is the contract's only executable statement: `create` boots, so a capture of
+    /// a `ready` row — one that has not exec'd — is refused exactly like a `running` one.
     #[test]
     fn a_running_guest_is_not_captured() {
         let a = FakeAdapter::new();
         a.create(&spec("s1")).unwrap();
-        a.exec(&exec(crate::EXEC_CAP)).unwrap();
-        assert!(a.is_running("s1"));
+        assert!(a.is_running("s1"), "create must return a booted guest");
         let spec = SnapshotSpec {
             tenant: "t1".into(),
             sandbox_id: "s1".into(),
             snapshot_id: "snap-1".into(),
             name: "n".into(),
         };
+        assert!(matches!(
+            a.snapshot(&spec),
+            Err(AdapterError::Failed("guest_running"))
+        ));
+        a.exec(&exec(crate::EXEC_CAP)).unwrap();
+        assert!(a.is_running("s1"));
         assert!(matches!(
             a.snapshot(&spec),
             Err(AdapterError::Failed("guest_running"))

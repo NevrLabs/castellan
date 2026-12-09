@@ -11,9 +11,9 @@
 //! deadline: a hung backend answers 504 instead of pinning an async worker. Create, branch
 //! and snapshot run in a spawned task, so a dropped request future (deadline, disconnecting
 //! client) cannot leave the backend and the catalog disagreeing — the task also frees its
-//! idempotency key. Destroy is the exception: it runs inside the request, backend first, and
-//! a retry converges on `NotFound`, so a dropped future costs one retry and never a live
-//! guest behind a `destroyed` row.
+//! idempotency key and settles a pending row it did not publish. Destroy is the exception:
+//! it runs inside the request, backend first, and a retry converges on `NotFound`, so a
+//! dropped future costs one retry and never a live guest behind a `destroyed` row.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -105,7 +105,7 @@ pub async fn serve(
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let status = match &self {
-            Error::Db(_) | Error::Schema(_) | Error::Adapter(_) => {
+            Error::Db(_) | Error::Schema(_) | Error::Adapter(_) | Error::AdapterStatus(_) => {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
             Error::Unauthorized(_) => StatusCode::UNAUTHORIZED,
@@ -117,7 +117,10 @@ impl IntoResponse for Error {
             Error::Unavailable(_) => StatusCode::NOT_IMPLEMENTED,
             Error::Deadline(_) => StatusCode::GATEWAY_TIMEOUT,
         };
-        if matches!(&self, Error::Db(_) | Error::Schema(_) | Error::Adapter(_)) {
+        if matches!(
+            &self,
+            Error::Db(_) | Error::Schema(_) | Error::Adapter(_) | Error::AdapterStatus(_)
+        ) {
             // Local stderr only. Never a credential: nothing here carries one.
             eprintln!("castellan-api: {self}");
         }
@@ -377,9 +380,13 @@ async fn create_now(
         let code = if destroyed {
             "fence_attestation_failed"
         } else {
-            "fence_attestation_failed_destroy_failed"
+            // The guest booted, the fence failed and the destroy failed: it is still running
+            // and unattested. A plain `adapter_failure` would hide the one fact the caller
+            // has to act on, so the code says it. The row stays `failed`, which DELETE
+            // retries.
+            "fence_failed_guest_running"
         };
-        return Err(Error::Adapter(code.into()));
+        return Err(Error::AdapterStatus(code));
     }
     if let Err(e) = state
         .db
@@ -483,8 +490,11 @@ async fn exec(
     })))
 }
 
-/// §3 `Stopped -> Running` (and `Ready -> Running`): the way back out of `stopped`, which a
-/// snapshot leaves behind. Backend first, so a failed start leaves the row where it was.
+/// §3 `Ready -> Running` (first exec or service start) and `Stopped -> Running` (start);
+/// `running` is idempotent. `ready` and `running` both name a **booted** guest, so a
+/// `ready` start moves only the catalog. The claim is taken before any backend call, so two
+/// starts — or a start and a snapshot — cannot both act on one row: the loser gets
+/// `sandbox_busy`.
 async fn start_sandbox(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
@@ -498,13 +508,39 @@ async fn start_sandbox(
     match sandbox.status {
         // Already up: idempotent, and never a second start on a running guest.
         Status::Running => {}
-        Status::Ready | Status::Stopped => {
-            let (tenant, owned) = (principal.tenant_id.clone(), id.clone());
-            run_adapter(state.adapter.clone(), move |a| a.start(&tenant, &owned)).await?;
-            state
+        // A `ready` guest is booted (§3: `Creating -> Ready` is "restored, fence verified"),
+        // so starting it would be the mirror of the snapshot defect: only the catalog moves.
+        Status::Ready => {
+            if !state
                 .db
-                .set_status_from(&principal.tenant_id, &id, sandbox.status, Status::Running)
-                .await?;
+                .set_status_from(&principal.tenant_id, &id, Status::Ready, Status::Running)
+                .await?
+            {
+                return Err(Error::Conflict("sandbox_busy"));
+            }
+        }
+        Status::Stopped => {
+            // Claim first: a snapshot that claimed the row is a 409, not a guest started
+            // inside its capture window.
+            if !state
+                .db
+                .set_status_from(&principal.tenant_id, &id, Status::Stopped, Status::Running)
+                .await?
+            {
+                return Err(Error::Conflict("sandbox_busy"));
+            }
+            let (tenant, owned) = (principal.tenant_id.clone(), id.clone());
+            if let Err(e) =
+                run_adapter(state.adapter.clone(), move |a| a.start(&tenant, &owned)).await
+            {
+                // `start` leaves the guest as it was, so the row goes back to `stopped` —
+                // but only if nothing else claimed it in the meantime.
+                let _ = state
+                    .db
+                    .set_status_from(&principal.tenant_id, &id, Status::Running, Status::Stopped)
+                    .await;
+                return Err(e);
+            }
         }
         _ => return Err(Error::Conflict("sandbox_not_startable")),
     }
@@ -637,57 +673,21 @@ async fn snapshot(
             Ok((StatusCode::OK, Json(snap)).into_response())
         }
         Reserve::New => {
-            if !matches!(
-                sandbox.status,
-                Status::Ready | Status::Running | Status::Stopped
-            ) {
-                // This attempt claimed the key and wrote a pending row; free both.
-                let _ = state
-                    .db
-                    .discard_snapshot(&principal.tenant_id, &snapshot_id)
-                    .await;
-                let _ = state
-                    .db
-                    .release_key(&principal.tenant_id, &principal.id, &key)
-                    .await;
-                return Err(Error::Conflict("sandbox_not_ready"));
-            }
-            let was_running = sandbox.status == Status::Running;
-            // Compare-and-set from the status this handler read: two snapshots that both read
-            // `ready` cannot both enter `snapshotting`, so the adapter is asked once.
-            if !state
-                .db
-                .set_status_from(
-                    &principal.tenant_id,
-                    &id,
-                    sandbox.status,
-                    Status::Snapshotting,
-                )
-                .await?
-            {
-                // This attempt claimed the key and wrote a pending row; free both.
-                let _ = state
-                    .db
-                    .discard_snapshot(&principal.tenant_id, &snapshot_id)
-                    .await;
-                let _ = state
-                    .db
-                    .release_key(&principal.tenant_id, &principal.id, &key)
-                    .await;
-                return Err(Error::Conflict("sandbox_busy"));
-            }
             let spec = SnapshotSpec {
                 tenant: principal.tenant_id.clone(),
                 sandbox_id: id.clone(),
                 snapshot_id: snapshot_id.clone(),
                 name: body.name.clone(),
             };
+            // The status guard and the claim live in the task with the capture, and the task
+            // frees the key: a request future dropped at the deadline leaves neither a
+            // pending row nor a spent key behind.
             let task = tokio::spawn(snapshot_now(
                 state.clone(),
                 principal.clone(),
                 key,
                 spec,
-                was_running,
+                sandbox.status,
             ));
             task.await.map_err(join)??;
             let snap = state
@@ -700,35 +700,64 @@ async fn snapshot(
     }
 }
 
-/// §5.4: stop, capture, commit, start. A running sandbox is stopped first and started again
-/// afterwards, and the row records what actually happened — the backend, not the handler,
-/// decides whether the guest is up. A failure publishes nothing and frees the key.
+/// A claimed capture that will not be published: delete the pending row and free the key.
+async fn fail_snapshot(state: &AppState, principal: &Principal, key: &str, tenant: &str, id: &str) {
+    let _ = state.db.discard_snapshot(tenant, id).await;
+    let _ = state.db.release_key(tenant, &principal.id, key).await;
+}
+
+/// One `start` of a stopped guest, after the stop half of a capture.
+async fn start_guest(state: &AppState, tenant: &str, id: &str) -> Result<()> {
+    let (tenant, id) = (tenant.to_string(), id.to_string());
+    run_adapter(state.adapter.clone(), move |a| a.start(&tenant, &id)).await
+}
+
+/// §5.4: stop, capture, commit, start. `ready` and `running` both name a **booted** guest
+/// (§3, and the adapter contract says so), so both are stopped first; only `running` is
+/// started again afterwards, and a `ready` row ends `stopped`. `status` is what the handler
+/// read: a row that moved since (a destroy, another snapshot, the first exec) loses the
+/// compare-and-set instead of being captured anyway. Every exit from `snapshotting` writes
+/// the status the backend reached, discards an unpublished row and frees the key.
 async fn snapshot_now(
     state: AppState,
     principal: Principal,
     key: String,
     spec: SnapshotSpec,
-    was_running: bool,
+    status: Status,
 ) -> Result<()> {
     let tenant = principal.tenant_id.clone();
     let sandbox_id = spec.sandbox_id.clone();
     let snapshot_id = spec.snapshot_id.clone();
-    if was_running {
+    if !matches!(status, Status::Ready | Status::Running | Status::Stopped) {
+        fail_snapshot(&state, &principal, &key, &tenant, &snapshot_id).await;
+        return Err(Error::Conflict("sandbox_not_ready"));
+    }
+    if !state
+        .db
+        .set_status_from(&tenant, &sandbox_id, status, Status::Snapshotting)
+        .await?
+    {
+        // The handler read a status this row no longer has: someone else claimed it.
+        fail_snapshot(&state, &principal, &key, &tenant, &snapshot_id).await;
+        return Err(Error::Conflict("sandbox_busy"));
+    }
+    if matches!(status, Status::Ready | Status::Running) {
         // v1 captures a stopped isolate only; the stop is the caller's job, not the
         // backend's, so a capture can never be labelled better than it was.
         let (t, i) = (tenant.clone(), sandbox_id.clone());
         if let Err(e) = run_adapter(state.adapter.clone(), move |a| a.stop(&t, &i)).await {
-            // The stop failed, so the guest is still running: the row says so and nothing is
-            // published or spent.
+            // The stop failed, so the guest is still booted. A booted guest is `running`
+            // (the trait says so) and `snapshotting -> ready` is not a lifecycle edge, so
+            // that is the honest row. Nothing is published or spent.
             let _ = state
                 .db
                 .set_status(&tenant, &sandbox_id, Status::Running)
                 .await;
-            let _ = state.db.discard_snapshot(&tenant, &snapshot_id).await;
-            let _ = state.db.release_key(&tenant, &principal.id, &key).await;
+            fail_snapshot(&state, &principal, &key, &tenant, &snapshot_id).await;
             return Err(e);
         }
     }
+    let was_running = status == Status::Running;
     let capture = run_adapter(state.adapter.clone(), move |a| a.snapshot(&spec)).await;
     if let Err(e) = capture {
         // Snapshotting -> Stopped: the local copy is kept, nothing is published.
@@ -736,16 +765,26 @@ async fn snapshot_now(
             .db
             .set_status(&tenant, &sandbox_id, Status::Stopped)
             .await;
-        let _ = state.db.discard_snapshot(&tenant, &snapshot_id).await;
-        let _ = state.db.release_key(&tenant, &principal.id, &key).await;
+        fail_snapshot(&state, &principal, &key, &tenant, &snapshot_id).await;
         return Err(e);
     }
-    state.db.commit_snapshot(&tenant, &snapshot_id).await?;
+    if let Err(e) = state.db.commit_snapshot(&tenant, &snapshot_id).await {
+        // The capture happened but nothing is published. Leave `snapshotting` the way the
+        // failure edge does — restart only if it was running — so the row never claims a
+        // guest state the backend did not reach.
+        let to = if was_running && start_guest(&state, &tenant, &sandbox_id).await.is_ok() {
+            Status::Running
+        } else {
+            Status::Stopped
+        };
+        let _ = state.db.set_status(&tenant, &sandbox_id, to).await;
+        fail_snapshot(&state, &principal, &key, &tenant, &snapshot_id).await;
+        return Err(e);
+    }
     let to = if was_running {
         // The restart is part of the snapshot, not a courtesy: a row that says `running`
         // over a stopped guest is a lie no other route would repair.
-        let (t, i) = (tenant.clone(), sandbox_id.clone());
-        match run_adapter(state.adapter.clone(), move |a| a.start(&t, &i)).await {
+        match start_guest(&state, &tenant, &sandbox_id).await {
             Ok(()) => Status::Running,
             // The generation is committed. `start` leaving the guest as it was means it is
             // still stopped, so the row says `stopped` and the caller is told: a retry with
@@ -761,6 +800,9 @@ async fn snapshot_now(
     } else {
         Status::Stopped
     };
+    // The last write out of `snapshotting`. If the catalog refuses this one the process
+    // cannot record anything; the startup reconcile settles a `snapshotting` row to
+    // `stopped`, which is the conservative side of a booted guest (exec and start refuse).
     state.db.set_status(&tenant, &sandbox_id, to).await?;
     Ok(())
 }
@@ -857,9 +899,11 @@ async fn branch_now(
         let code = if destroyed {
             "fence_attestation_failed"
         } else {
-            "fence_attestation_failed_destroy_failed"
+            // Same as create: the branch booted, the fence failed and the destroy failed, so
+            // the guest may still be running.
+            "fence_failed_guest_running"
         };
-        return Err(Error::Adapter(code.into()));
+        return Err(Error::AdapterStatus(code));
     }
     if let Err(e) = state
         .db

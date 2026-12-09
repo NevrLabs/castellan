@@ -115,6 +115,10 @@ pub enum Error {
     /// The backend reported its own deadline. A 504, never a 501: the feature exists.
     Deadline(&'static str),
     Adapter(String),
+    /// A backend failure whose code the client must see. A guest whose fence failed and
+    /// whose destroy then failed is still running; `adapter_failure` would hide the one fact
+    /// the caller has to act on.
+    AdapterStatus(&'static str),
 }
 
 impl Error {
@@ -128,7 +132,8 @@ impl Error {
             | Error::BadRequest(c)
             | Error::TooLarge(c)
             | Error::Unavailable(c)
-            | Error::Deadline(c) => c,
+            | Error::Deadline(c)
+            | Error::AdapterStatus(c) => c,
             Error::NotFound => "not_found",
             Error::Adapter(_) => "adapter_failure",
         }
@@ -149,6 +154,7 @@ impl fmt::Display for Error {
             Error::Unavailable(c) => write!(f, "unavailable: {c}"),
             Error::Deadline(c) => write!(f, "deadline exceeded: {c}"),
             Error::Adapter(m) => write!(f, "adapter failure: {m}"),
+            Error::AdapterStatus(c) => write!(f, "adapter failure: {c}"),
         }
     }
 }

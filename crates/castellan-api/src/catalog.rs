@@ -290,6 +290,8 @@ impl Db {
     /// must not fail every in-flight create of a live control plane.
     ///
     /// - `creating`: nothing can be in flight at start, so the process died mid-create.
+    ///   The idempotency key that named it is freed in the same transaction: a key that
+    ///   replays a `failed` row would never let the caller retry.
     /// - `snapshotting`: the capture died with it. The local copy is kept (§3 failure edge)
     ///   and the row becomes `stopped`, which the start route can lift.
     /// - `pending` snapshots and the idempotency keys that named them: nothing was
@@ -300,6 +302,14 @@ impl Db {
         let mut client = self.client.lock().await;
         let tx = client.transaction().await.map_err(db)?;
         let now = now_ms();
+        // Before the update: these are the keys that named the `creating` rows.
+        tx.execute(
+            "delete from idempotency
+             where resource_id in (select id from sandbox where status = 'creating')",
+            &[],
+        )
+        .await
+        .map_err(db)?;
         tx.execute(
             "update sandbox set status = 'failed', updated_at = $1 where status = 'creating'",
             &[&now],
