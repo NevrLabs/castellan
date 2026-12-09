@@ -6,7 +6,7 @@ Created 2026-12-09 against [concept r0.6.6](../concept.md) §8, which stays the 
 
 | Wave | Slice | Part | Builder | Reviewer (after build) | Branch | Needs live host | Status |
 |---|---|---|---|---|---|---|---|
-| 1 | **A0** | guest-agent crate + node-side channel, offline half | `deepseek` (overflow) | `opus` (untrusted-guest boundary) | `castellan/a0-guest-agent` | no | PR #3 built on `deepseek` (devin-swe lane hung; overflow until the lane returns to native Devin after 05:01Z); `opus` review 1 HOLD (M1-M4); fix round built (head fa3e890, 52 tests, 29 guard mutations; m7/m8/m10 unproven, Linux never executed); `opus` review 2 running |
+| 1 | **A0** | guest-agent crate + node-side channel, offline half | `deepseek` (overflow) | `opus` (untrusted-guest boundary) | `castellan/a0-guest-agent` | no | PR #3 built on `deepseek` (devin-swe lane hung; overflow until the lane returns to native Devin after 05:01Z); `opus` review 1 HOLD (M1-M4); review 2 HOLD at fa3e890 (N1 busy-spin when one pipe is closed, N2 per-read timeout lets a trickling guest hold the node); fix round 2 dispatched on `deepseek`; O1-O6 open items below |
 | 1 | **A4a** | catalog, HTTP API, token auth, tenant scoping, fake adapter | `deepseek` | `fable` (authz and approval rules) | `castellan/a4a-catalog-api` | no | review 1 HOLD; review 2 HOLD (N1 fence_ok:false leaves the guest running, N2 snapshot/start/stop semantics); fix round 2 dispatched on `deepseek`; M11 and m7 open items below |
 | 2 | **A2** | image build tooling (offline), then live image run | `devin-swe` | `sonnet` | `castellan/a2-image-build` | live half | waits for A0 |
 | 2 | **A1** | microVM adapter: launcher, jailer config, NIC-less attestation (offline half) | `deepseek` | `opus` | `castellan/a1-microvm-adapter` | live half | waits for A0 |
@@ -88,3 +88,16 @@ Supervisor decision (21:35Z, relayed as an owner grant but not an owner statemen
 | m7 | Header-read timeout and connection cap. The catalog connection is `NoTls`. Safe only because the listener is loopback-only and the DSN is env-only. | A6 builder (first non-loopback exposure) | A6 sets a hyper-util header-read timeout and a connection cap, and moves the catalog connection to TLS, before any non-loopback bind. |
 
 Sources: [A4a review 1](../reviews/2026-12-09-a4a-review-1.md), [A4a review 2](../reviews/2026-12-09-a4a-review-2.md).
+
+## Open items carried by A0 (reviews 1 and 2)
+
+A0's offline half has never run on Linux. Concept §8 row A1 already requires one full Linux test run, so these are acceptable for an offline slice **only as named open items**. Source: [A0 review 2](../reviews/2026-12-09-a0-review-2.md).
+
+| Item | What must be shown | Gate |
+|---|---|---|
+| O1 (m7) | On Linux, a stalled node ends the guest's exec within about deadline + 5 s (`SO_SNDTIMEO`, no test today) | A1 |
+| O2 (m8) | The background reaper path is tested, or accepted in writing as proven by reasoning only | A1 |
+| O3 (m10) | On A0 live, Firecracker host connections arrive from CID 2 and a guest-local connect (CID 1) is closed; the vsock peer check has only been compiled | A0 live, A1 |
+| O4 | The whole suite runs on Linux, including `escapes::a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed` and the "leader exits first" case | A1 |
+| O5 (m9) | Concept §8 row A0's "identity-reset hook runs" is not true while the hooks are `Unwired`; prove it in A3, or amend §8 under its own review | A3 |
+| O6 (M3 residual, N6) | cgroup v2 per exec with `cgroup.kill`, and the decision on whether the agent runs as PID 1 (orphan reaping) | A1 |
