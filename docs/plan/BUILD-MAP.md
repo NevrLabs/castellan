@@ -6,7 +6,7 @@ Created 2026-12-09 against [concept r0.6.6](../concept.md) §8, which stays the 
 
 | Wave | Slice | Part | Builder | Reviewer (after build) | Branch | Needs live host | Status |
 |---|---|---|---|---|---|---|---|
-| 1 | **A0** | guest-agent crate + node-side channel, offline half | `deepseek` (overflow) | `opus` (untrusted-guest boundary) | `castellan/a0-guest-agent` | no | PR #3 built on `deepseek` (devin-swe lane hung; overflow until the lane returns to native Devin after 05:01Z); `opus` review 1 HOLD (M1-M4); review 2 HOLD at fa3e890 (N1 busy-spin when one pipe is closed, N2 per-read timeout lets a trickling guest hold the node); fix round 2 built (head 1061153, 62 tests, 40 guard mutations; client transport now non-blocking with an absolute per-operation deadline); `opus` review 3 running; O1-O6 open items below |
+| 1 | **A0** | guest-agent crate + node-side channel, offline half | `deepseek` (overflow) | `opus` (untrusted-guest boundary) | `castellan/a0-guest-agent` | no | PR #3 built on `deepseek` (devin-swe lane hung; overflow until the lane returns to native Devin after 05:01Z); `opus` review 3 **APPROVE** at head 1061153 (rounds: HOLD, HOLD, APPROVE); minors N11-N17 and open items O1-O7 below |
 | 1 | **A4a** | catalog, HTTP API, token auth, tenant scoping, fake adapter | `deepseek` | `fable` (authz and approval rules) | `castellan/a4a-catalog-api` | no | review 1 HOLD; review 2 HOLD (N1 fence, N2 snapshot semantics); review 3 HOLD at 04a82b6 (P1 ready-state sandbox is snapshotted without a stop); fix round 3 dispatched on `deepseek`; open items below |
 | 2 | **A2** | image build tooling (offline), then live image run | `devin-swe` | `sonnet` | `castellan/a2-image-build` | live half | waits for A0 |
 | 2 | **A1** | microVM adapter: launcher, jailer config, NIC-less attestation (offline half) | `deepseek` | `opus` | `castellan/a1-microvm-adapter` | live half | waits for A0 |
@@ -140,13 +140,16 @@ Sources: [A4a review 1](../reviews/2026-12-09-a4a-review-1.md), [A4a review 2](.
 
 ## Open items carried by A0 (reviews 1 and 2)
 
-A0's offline half has never run on Linux. Concept §8 row A1 already requires one full Linux test run, so these are acceptable for an offline slice **only as named open items**. Source: [A0 review 2](../reviews/2026-12-09-a0-review-2.md).
+A0's offline half has never run on Linux. Concept §8 row A1 already requires one full Linux test run, so these are acceptable for an offline slice **only as named open items**. Sources: [A0 review 2](../reviews/2026-12-09-a0-review-2.md), [A0 review 3](../reviews/2026-12-09-a0-review-3.md).
 
 | Item | What must be shown | Gate |
 |---|---|---|
-| O1 (m7) | On Linux, a stalled node ends the guest's exec within about deadline + 5 s (`SO_SNDTIMEO`, no test today) | A1 |
+| O1 (m7) | On Linux, a stalled node ends the guest's exec within about deadline + 5 s (`SO_SNDTIMEO`, no test today); and the 30 s client budget now covers a whole put or get of up to 1 GiB (about 36 MB/s sustained), so vsock throughput must be measured and the budget sized (review 3 N13) | A1 |
 | O2 (m8) | The background reaper path is tested, or accepted in writing as proven by reasoning only | A1 |
 | O3 (m10) | On A0 live, Firecracker host connections arrive from CID 2 and a guest-local connect (CID 1) is closed; the vsock peer check has only been compiled | A0 live, A1 |
-| O4 | The whole suite runs on Linux, including `escapes::a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed` and the "leader exits first" case | A1 |
+| O4 | The whole suite runs on Linux, including `escapes::a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed`, the "leader exits first" case, `tests/spin.rs` and the two N2 trickle tests in `guards` | A1 |
 | O5 (m9) | Concept §8 row A0's "identity-reset hook runs" is not true while the hooks are `Unwired`; prove it in A3, or amend §8 under its own review | A3 |
+| O7 (m5) | A put reports OK before the parent directory is fsynced after the rename; decide the durability rule for guest files (README and a code comment only today) | A3 |
+| O8 (N11, N12) | The client closes its socket when it fails (an agent serving one connection stays blocked on a half-put otherwise), and sends and receives with `MSG_DONTWAIT` instead of relying on a non-blocking flag on the caller's socket. Done as the first commit of A1's branch, not on the approved A0 head | A1 |
+| O9 (N14, N16) | The macOS 1.6 s measurement behind the non-blocking design has no committed artifact; PR #3's body still describes round 1 (52 tests, 29 mutations, the deleted EINVAL workaround) | A1 builder (artifact), supervisor (PR body) |
 | O6 (M3 residual, N6) | cgroup v2 per exec with `cgroup.kill`, and the decision on whether the agent runs as PID 1 (orphan reaping) | A1 |
