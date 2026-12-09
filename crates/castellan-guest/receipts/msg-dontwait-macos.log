@@ -1,0 +1,10 @@
+# 2026-12-09T11:06:14Z probe-msg-dontwait.py (mode gate input)
+macbook-lan.lan
+26.6.2
+arm64
+Python 3.9.6
+945b07dfd629a9db76d5946b61c81948f669f6eee4ee4005c531c3728d134b94  probe-msg-dontwait.py
+---
+MSG_DONTWAIT=0x80
+BLOCKED: send() did not return in 7s -- MSG_DONTWAIT was not honoured
+exit=9
