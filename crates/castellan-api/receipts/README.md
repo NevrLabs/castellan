@@ -19,10 +19,11 @@ credentials are generated in-test.
 | `gate-1.log` | green: fmt --check, clippy, 25 checks, linux cross-build |
 | `gate-2.log` | green: same after the duplicate-status no-op; this is the committed tree |
 | `gate-3.log` | green, review round 1 (intermediate): fmt --check, clippy, 16 unit + 34 integration checks, linux cross-build |
-| `gate-4.log` | green, review round 1 (committed tree): same, 16 unit + 35 integration checks |
+| `gate-4.log` | green, review round 1: fmt --check, clippy, 16 unit + 35 integration checks, linux cross-build |
+| `gate-5.log` | green, review round 1 (committed tree): same with 36 integration checks, after the m9 replay change |
 | `red-*.log` | one per security guard: the guard removed from the synced tree, the one check that proves it run against that tree, failing |
 
-`gate-4.log` is the receipt for the review-round-1 commit: its `shasum -a 256` lines match
+`gate-5.log` is the receipt for the review-round-1 head: its `shasum - a 256` lines match
 the committed bytes. Each run's hash block pins the inputs it measured.
 
 ## Red receipts (review round 1)

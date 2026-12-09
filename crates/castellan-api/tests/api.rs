@@ -861,8 +861,9 @@ async fn duplicate_create_returns_the_same_sandbox_and_a_changed_payload_is_refu
 
     let (status, first) = create(&app, &fx.human, "k-1").await;
     assert_eq!(status, StatusCode::CREATED);
+    // A replay answers 200 with the same resource: nothing was created this time.
     let (status, again) = create(&app, &fx.human, "k-1").await;
-    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(id(&first), id(&again));
 
     let (status, body) = send(
@@ -1012,6 +1013,53 @@ async fn an_idempotency_key_is_required_and_validated() {
 
     // A control character cannot be sent as a header at all, so the client refuses it
     // before it builds the request (see the CLI check below).
+}
+
+/// m9: a replay answers the stored resource whatever its state is now, and an attempt that
+/// failed does not spend its key.
+#[tokio::test]
+async fn a_replay_answers_the_stored_snapshot_and_a_failed_create_frees_its_key() {
+    let url = fresh_db().await;
+    let (app, _) = app(&url).await;
+    let fx = seed(&url).await;
+
+    let (_, created) = create(&app, &fx.human, "k-1").await;
+    let sandbox = id(&created);
+    let (status, snap) = snapshot_of(&app, &fx.human, &sandbox, "s", "k-snap").await;
+    assert_eq!(status, StatusCode::CREATED, "{snap}");
+    let (status, _) = send(
+        &app,
+        request(
+            "DELETE",
+            &format!("/v1/sandboxes/{sandbox}"),
+            Some(&fx.human),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // The key already produced this snapshot: the retry is a 200 with it, not a 409 about
+    // a sandbox that no longer exists.
+    let (status, again) = snapshot_of(&app, &fx.human, &sandbox, "s", "k-snap").await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(id(&again), id(&snap));
+
+    // A failed create leaves the key free, so the retry attempts again instead of handing
+    // back a `failed` row.
+    let url2 = fresh_db().await;
+    let (broken, _) = app_with(&url2, Arc::new(FakeAdapter::failing(&["create"]))).await;
+    let fx2 = seed(&url2).await;
+    let (status, _) = create(&broken, &fx2.human, "k-fail").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let client = raw(&url2).await;
+    let keys: i64 = client
+        .query_one("select count(*) from idempotency where key = 'k-fail'", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(keys, 0, "a failed create spent its key");
 }
 
 // ---------------------------------------------------------------------------------------

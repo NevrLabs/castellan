@@ -284,7 +284,8 @@ async fn create_sandbox(
                 .sandbox(&principal.tenant_id, &prior)
                 .await?
                 .ok_or(Error::NotFound)?;
-            Ok((StatusCode::CREATED, Json(sandbox)).into_response())
+            // A replay answers 200 with the stored resource: nothing was created now.
+            Ok((StatusCode::OK, Json(sandbox)).into_response())
         }
         Reserve::New => {
             let spec = CreateSpec {
@@ -299,7 +300,15 @@ async fn create_sandbox(
                 id.clone(),
                 spec,
             ));
-            task.await.map_err(join)??;
+            // A failed attempt releases its key: the retry is a new attempt, not a replay
+            // of a row that is already `failed`.
+            if let Err(e) = task.await.map_err(join)? {
+                let _ = state
+                    .db
+                    .release_key(&principal.tenant_id, &principal.id, &key)
+                    .await;
+                return Err(e);
+            }
             let sandbox = state
                 .db
                 .sandbox(&principal.tenant_id, &id)
@@ -508,16 +517,9 @@ async fn snapshot(
         .sandbox(&principal.tenant_id, &id)
         .await?
         .ok_or(Error::NotFound)?;
-    if !matches!(
-        sandbox.status,
-        Status::Ready | Status::Running | Status::Stopped
-    ) {
-        return Err(Error::Conflict("sandbox_not_ready"));
-    }
     let operation = operation("POST", &format!("/v1/sandboxes/{id}/snapshots"));
     let fingerprint = fingerprint(&body)?;
     let snapshot_id = format!("snap-{}", crate::random_hex(8));
-    let was_running = sandbox.status == Status::Running;
     let reserve = state
         .db
         .reserve_snapshot(
@@ -532,15 +534,33 @@ async fn snapshot(
         )
         .await?;
     match reserve {
+        // The replay is answered first, from the stored snapshot, whatever the sandbox's
+        // state is now: a retry after a destroy must not become a 409.
         Reserve::Replay(prior) => {
             let snap = state
                 .db
                 .snapshot(&principal.tenant_id, &prior)
                 .await?
                 .ok_or(Error::Conflict("snapshot_incomplete"))?;
-            Ok((StatusCode::CREATED, Json(snap)).into_response())
+            Ok((StatusCode::OK, Json(snap)).into_response())
         }
         Reserve::New => {
+            if !matches!(
+                sandbox.status,
+                Status::Ready | Status::Running | Status::Stopped
+            ) {
+                // This attempt claimed the key and wrote a pending row; free both.
+                let _ = state
+                    .db
+                    .discard_snapshot(&principal.tenant_id, &snapshot_id)
+                    .await;
+                let _ = state
+                    .db
+                    .release_key(&principal.tenant_id, &principal.id, &key)
+                    .await;
+                return Err(Error::Conflict("sandbox_not_ready"));
+            }
+            let was_running = sandbox.status == Status::Running;
             // Snapshotting is published before the backend is asked, so a concurrent
             // request sees the sandbox busy; the row itself stays pending and invisible.
             state
@@ -653,7 +673,8 @@ async fn branch(
                 .sandbox(&principal.tenant_id, &prior)
                 .await?
                 .ok_or(Error::NotFound)?;
-            Ok((StatusCode::CREATED, Json(sandbox)).into_response())
+            // A replay answers 200 with the stored resource: nothing was created now.
+            Ok((StatusCode::OK, Json(sandbox)).into_response())
         }
         Reserve::New => {
             let spec = CreateSpec {
@@ -669,7 +690,14 @@ async fn branch(
                 snap.id.clone(),
                 spec,
             ));
-            task.await.map_err(join)??;
+            // A failed attempt releases its key, so a retry is a new attempt.
+            if let Err(e) = task.await.map_err(join)? {
+                let _ = state
+                    .db
+                    .release_key(&principal.tenant_id, &principal.id, &key)
+                    .await;
+                return Err(e);
+            }
             let sandbox = state
                 .db
                 .sandbox(&principal.tenant_id, &sandbox_id)

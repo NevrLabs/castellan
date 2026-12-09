@@ -1,6 +1,6 @@
 mode=tests
 + date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version && pg_ctl --version
-Wed Dec  9 00:51:56 UTC 2026
+Wed Dec  9 00:56:47 UTC 2026
 26.6.2
 arm64
 rustc 1.100.0 (0ef1bc386 2026-11-09)
@@ -24,19 +24,19 @@ beed211e9c018e82a599748701f54d1779bf130efe50de4ae1fcf506b2dadf05  Cargo.lock
 b92af0a0bc480fafecbc749151b9296732f40cd8cc0538b3b5e5514cefa58ef2  src/auth.rs
 14fe38fbb6d6ac58d38422c26c1dfa7f43a7a695b1efcfedbfb734aabec21c51  src/catalog.rs
 fe1a3b4ad03a1619aa07e87b67d2de77acc7f6081888e059fc3d2f6d190a12d9  src/cli.rs
-bc50a73646c058bc9f1129d51bbd55ac0c091eaced68e3b51a407bfb7964f0e4  src/http.rs
+3affa88840d8a11e9a73d2fa4de258157a2b79395de69c42c4a682de972587c8  src/http.rs
 4efc5f46c954ae84ee33a2ce12f63d60ef1d865c81ae7be7cfe70dca12f294c7  src/lib.rs
 cc22a09f0fe8098cfb85554469d0e59f7a44437d5bbc25a0f06970307359d2a5  src/main.rs
-4b93646f27391ff1cbc70c14be2580ad92f1841d137380b89fbfc1ad65fc4d6f  tests/api.rs
+f26602fc3332517783eb58c9f992de5c2be698241f1ef25433888dff2760ef24  tests/api.rs
 bcb96462963f665e79c5d0bf3dc7cde487681d6eca48809221ca856edeeadd66  migrations/0001_catalog.sql
 2e430a615a5b88fefac9a4ddc0987016f47b648417f85bdbc27956eb8ebbfcfe  gate.sh
 c76c243b7de5743386f2fc059559caf4e521b9b9b556d471c41c49816f972260  red.py
 rc=0
-throwaway Postgres 52961 created in a run-owned directory
+throwaway Postgres 53365 created in a run-owned directory
 filter=a_failed_snapshot_publishes_nothing (a filter that matches nothing exits 0: read the counts)
 + cargo test --locked --no-fail-fast -- --nocapture a_failed_snapshot_publishes_nothing
    Compiling castellan-api v0.1.0 (/Users/rpw/castellan-work/api)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.28s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.34s
      Running unittests src/lib.rs (target/debug/build/castellan-api/5416a27eaa2a6250/out/castellan_api-5416a27eaa2a6250)
 
 running 0 tests
@@ -54,7 +54,7 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 running 1 test
 castellan-api: adapter failure: injected
 
-thread 'a_failed_snapshot_publishes_nothing_and_restores_the_status' (69682794) panicked at tests/api.rs:1036:5:
+thread 'a_failed_snapshot_publishes_nothing_and_restores_the_status' (69707222) panicked at tests/api.rs:1084:5:
 assertion `left == right` failed
   left: "snapshotting"
  right: "stopped"
@@ -66,7 +66,7 @@ failures:
 failures:
     a_failed_snapshot_publishes_nothing_and_restores_the_status
 
-test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 34 filtered out; finished in 0.09s
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 35 filtered out; finished in 0.09s
 
 error: test failed, to rerun pass `--test api`
    Doc-tests castellan_api
