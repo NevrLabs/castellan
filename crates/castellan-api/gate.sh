@@ -11,16 +11,20 @@
 #   gate                                     = fmt --check, clippy -D warnings, tests --locked,
 #                                              linux cross-build. Never writes the sources.
 #   fmt                                      = lockfile if missing, fmt.
+#   tests [filter]                           = tests only, optionally one check by name. Used
+#                                              for a per-guard red receipt: the same check
+#                                              against a tree with the guard removed.
 # After prepare or fmt, copy Cargo.lock, src/ and tests/ back before running the gate.
 #
 # The Postgres fixture is a throwaway cluster in this run's own directory: initdb into a
 # fresh data dir, one database, trust auth on 127.0.0.1, removed on exit. No shared instance.
 exec 2>&1
 export PATH=$HOME/.cargo/bin:/opt/homebrew/bin:$PATH
-MODE=${1:-gate} exec python3 - <<'EOF'
+MODE=${1:-gate} FILTER=${2:-} exec python3 - <<'EOF'
 import fcntl, os, secrets, signal, socket, subprocess, sys, tempfile, time
 
 MODE = os.environ["MODE"]
+FILTER = os.environ.get("FILTER", "")
 W = os.path.expanduser("~/castellan-work/api")
 
 def sh(cmd, env=None, limit=3600):
@@ -78,7 +82,12 @@ def tests():
             env = dict(os.environ,
                        CASTELLAN_TEST_DATABASE_URL="postgres://castellan@127.0.0.1:%d/castellan" % port)
             print("throwaway Postgres %d created in a run-owned directory" % port, flush=True)
-            return sh("cargo test --locked --no-fail-fast -- --nocapture", env=env, limit=1800)
+            cmd = "cargo test --locked --no-fail-fast -- --nocapture"
+            if FILTER:
+                cmd += " " + FILTER
+                print("filter=%s (a filter that matches nothing exits 0: read the counts)" % FILTER,
+                      flush=True)
+            return sh(cmd, env=env, limit=1800)
         finally:
             if server.poll() is None:
                 server.terminate()
@@ -94,6 +103,7 @@ STEPS = {
     "prepare": ["cargo fmt", tests,
                 "cargo clippy --locked --all-targets -- -D warnings"],
     "fmt": ["cargo fmt"],
+    "tests": [tests],
     "gate": ["cargo fmt --check",
              "cargo clippy --locked --all-targets -- -D warnings",
              tests,
@@ -114,7 +124,7 @@ with open(os.path.expanduser("~/.cache/hermes-verification.lock")) as lock:
             rc = sh(LOCKFILE)
         if not rc:
             rc = sh("shasum -a 256 Cargo.toml Cargo.lock src/*.rs tests/*.rs "
-                    "migrations/*.sql gate.sh")
+                    "migrations/*.sql gate.sh red.py")
         for step in STEPS:
             if rc:
                 break

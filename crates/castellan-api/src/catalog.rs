@@ -1,8 +1,10 @@
 //! Postgres catalog: the source of truth (docs/concept.md §5.5).
 //!
 //! Startup applies the DDL only to a completely empty catalog. A stamped catalog is checked
-//! against [`SCHEMA_VERSION`] and refused on anything else — never reset, never upgraded by
-//! guessing (port-inventory §12 row S3: refuse a foreign schema).
+//! against [`SCHEMA_VERSION`] *and* against the exact table/column set, and refused on any
+//! difference — never reset, never upgraded by guessing (port-inventory §12 row S3: refuse a
+//! foreign schema; the predecessor's lesson was that trusting the stamp alone accepts a
+//! half-migrated catalog).
 //!
 //! ponytail: one connection behind a mutex. Correct and small; the ceiling is serialised DB
 //! work. Swap in a pool when a measured load needs it.
@@ -16,6 +18,119 @@ use crate::{Error, Result, Status, now_ms};
 
 pub const SCHEMA_VERSION: i32 = 1;
 const DDL: &str = include_str!("../migrations/0001_catalog.sql");
+
+/// The exact shape this build writes. Startup compares it with the live catalog, so a
+/// catalog created by a different build of the same version is refused instead of used.
+const EXPECTED_COLUMNS: &[(&str, &[&str])] = &[
+    (
+        "approval",
+        &[
+            "id",
+            "tenant_id",
+            "issued_by",
+            "image_id",
+            "resource_class",
+            "max_ttl_seconds",
+            "max_concurrent",
+            "max_lifetime",
+            "expires_at",
+            "created_at",
+        ],
+    ),
+    (
+        "branch",
+        &["id", "tenant_id", "snapshot_id", "sandbox_id", "created_at"],
+    ),
+    ("castellan_schema", &["version", "applied_at"]),
+    (
+        "idempotency",
+        &[
+            "tenant_id",
+            "principal_id",
+            "key",
+            "operation",
+            "fingerprint",
+            "resource_id",
+            "created_at",
+        ],
+    ),
+    ("image", &["id", "tenant_id", "name", "created_at"]),
+    (
+        "job",
+        &[
+            "id",
+            "tenant_id",
+            "sandbox_id",
+            "kind",
+            "state",
+            "created_at",
+        ],
+    ),
+    (
+        "lease",
+        &[
+            "id",
+            "tenant_id",
+            "sandbox_id",
+            "fencing_token",
+            "expires_at",
+            "released_at",
+            "created_at",
+        ],
+    ),
+    (
+        "principal",
+        &["id", "tenant_id", "kind", "name", "created_at"],
+    ),
+    (
+        "sandbox",
+        &[
+            "id",
+            "tenant_id",
+            "image_id",
+            "kind",
+            "status",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ],
+    ),
+    (
+        "snapshot",
+        &[
+            "id",
+            "tenant_id",
+            "sandbox_id",
+            "name",
+            "state",
+            "created_by",
+            "created_at",
+        ],
+    ),
+    ("tenant", &["id", "name", "created_at"]),
+    (
+        "token",
+        &[
+            "id",
+            "tenant_id",
+            "principal_id",
+            "hash",
+            "issued_by",
+            "created_at",
+            "expires_at",
+            "revoked_at",
+        ],
+    ),
+];
+
+fn expected_columns() -> String {
+    let mut all: Vec<String> = EXPECTED_COLUMNS
+        .iter()
+        .flat_map(|(table, columns)| columns.iter().map(move |c| format!("{table}.{c}")))
+        .collect();
+    all.sort();
+    all.join(",")
+}
 
 fn db(e: tokio_postgres::Error) -> Error {
     Error::Db(e.to_string())
@@ -56,6 +171,7 @@ pub struct Lease {
 pub struct TokenRow {
     pub id: String,
     pub principal_id: String,
+    pub issued_by: String,
     pub created_at: i64,
     pub expires_at: Option<i64>,
     pub revoked_at: Option<i64>,
@@ -64,7 +180,7 @@ pub struct TokenRow {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Reserve {
     New,
-    /// The key was used before with the same payload: return the same resource.
+    /// The key was used before for this principal, operation and payload: same resource.
     Replay(String),
 }
 
@@ -85,6 +201,16 @@ pub struct TokenAuth {
     pub revoked_at: Option<i64>,
 }
 
+/// A keyset position: the last row's `(created_at, id)`.
+pub type After<'a> = Option<(i64, &'a str)>;
+
+fn split_after(after: After<'_>) -> (Option<i64>, Option<&str>) {
+    match after {
+        Some((created_at, id)) => (Some(created_at), Some(id)),
+        None => (None, None),
+    }
+}
+
 impl Db {
     pub async fn open(url: &str) -> Result<Db> {
         let (client, connection) = tokio_postgres::connect(url, NoTls).await.map_err(db)?;
@@ -96,6 +222,10 @@ impl Db {
             client: Arc::new(Mutex::new(client)),
         };
         db.ensure_schema().await?;
+        // Nothing can be in flight at start: a `creating` row is a create whose process
+        // died. Mark it failed so it can be destroyed rather than looked at for ever.
+        // ponytail: single instance. Two control planes on one catalog need a heartbeat.
+        db.reconcile_creating().await?;
         Ok(db)
     }
 
@@ -134,15 +264,51 @@ impl Db {
                 "catalog schema version {version}, this build expects {SCHEMA_VERSION}; refusing, no reset"
             )));
         }
+        let have: String = client
+            .query_one(
+                "select coalesce(string_agg(table_name || '.' || column_name, ',' order by table_name || '.' || column_name), '')
+                 from information_schema.columns where table_schema = 'public'",
+                &[],
+            )
+            .await
+            .map_err(db)?
+            .get(0);
+        let want = expected_columns();
+        if have != want {
+            return Err(Error::Schema(format!(
+                "catalog version {version} does not have this build's columns; refusing. have: {have}"
+            )));
+        }
         Ok(())
     }
 
+    /// Any create that was in flight when the process died can never finish.
+    pub async fn reconcile_creating(&self) -> Result<usize> {
+        let client = self.client.lock().await;
+        let changed = client
+            .execute(
+                "update sandbox set status = 'failed', updated_at = $1 where status = 'creating'",
+                &[&now_ms()],
+            )
+            .await
+            .map_err(db)?;
+        Ok(changed as usize)
+    }
+
+    pub async fn ping(&self) -> Result<()> {
+        let client = self.client.lock().await;
+        client.query_one("select 1", &[]).await.map_err(db)?;
+        Ok(())
+    }
+
+    /// The token and the principal must agree on the tenant: a row whose token names one
+    /// tenant and whose principal names another authenticates as nobody.
     pub async fn token(&self, id: &str) -> Result<Option<TokenAuth>> {
         let client = self.client.lock().await;
         let row = client
             .query_opt(
                 "select t.principal_id, t.tenant_id, p.kind, t.hash, t.expires_at, t.revoked_at
-                 from token t join principal p on p.id = t.principal_id
+                 from token t join principal p on p.id = t.principal_id and p.tenant_id = t.tenant_id
                  where t.id = $1",
                 &[&id],
             )
@@ -187,7 +353,7 @@ impl Db {
         let row = client
             .query_opt(
                 "select s.id, i.name, s.kind, s.status, s.created_at
-                 from sandbox s join image i on i.id = s.image_id
+                 from sandbox s join image i on i.id = s.image_id and i.tenant_id = s.tenant_id
                  where s.tenant_id = $1 and s.id = $2",
                 &[&tenant, &id],
             )
@@ -196,24 +362,36 @@ impl Db {
         row.map(row_to_sandbox).transpose()
     }
 
-    pub async fn sandboxes(&self, tenant: &str) -> Result<Vec<Sandbox>> {
+    pub async fn sandboxes(
+        &self,
+        tenant: &str,
+        limit: i64,
+        after: After<'_>,
+    ) -> Result<Vec<Sandbox>> {
+        let (after_at, after_id) = split_after(after);
         let client = self.client.lock().await;
         let rows = client
             .query(
                 "select s.id, i.name, s.kind, s.status, s.created_at
-                 from sandbox s join image i on i.id = s.image_id
-                 where s.tenant_id = $1 order by s.created_at, s.id",
-                &[&tenant],
+                 from sandbox s join image i on i.id = s.image_id and i.tenant_id = s.tenant_id
+                 where s.tenant_id = $1
+                   and ($2::bigint is null or (s.created_at, s.id) > ($2::bigint, $3::text))
+                 order by s.created_at, s.id
+                 limit $4",
+                &[&tenant, &after_at, &after_id, &limit],
             )
             .await
             .map_err(db)?;
         rows.into_iter().map(row_to_sandbox).collect()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn reserve_sandbox(
         &self,
         tenant: &str,
+        principal: &str,
         key: &str,
+        operation: &str,
         fingerprint: &str,
         id: &str,
         image_id: &str,
@@ -221,20 +399,20 @@ impl Db {
     ) -> Result<Reserve> {
         let mut client = self.client.lock().await;
         let tx = client.transaction().await.map_err(db)?;
-        if let Some(prior) = replay(&tx, tenant, key, fingerprint).await? {
+        if let Some(prior) = replay(&tx, tenant, principal, key, operation, fingerprint).await? {
             return Ok(Reserve::Replay(prior));
         }
         let now = now_ms();
-        if !claim(&tx, tenant, key, fingerprint, "sandbox", id, now).await? {
-            return match replay(&tx, tenant, key, fingerprint).await? {
+        if !claim(&tx, tenant, principal, key, operation, fingerprint, id, now).await? {
+            return match replay(&tx, tenant, principal, key, operation, fingerprint).await? {
                 Some(prior) => Ok(Reserve::Replay(prior)),
                 None => Err(Error::Conflict("idempotency_race")),
             };
         }
         tx.execute(
-            "insert into sandbox (id, tenant_id, image_id, kind, status, created_at, updated_at)
-             values ($1, $2, $3, $4, 'creating', $5, $5)",
-            &[&id, &tenant, &image_id, &kind, &now],
+            "insert into sandbox (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at)
+             values ($1, $2, $3, $4, 'creating', $5, $6, $6)",
+            &[&id, &tenant, &image_id, &kind, &principal, &now],
         )
         .await
         .map_err(db)?;
@@ -242,10 +420,15 @@ impl Db {
         Ok(Reserve::New)
     }
 
+    /// Reserves the key and the snapshot's id, and writes the row as `pending`: invisible
+    /// until the backend actually captured the generation.
+    #[allow(clippy::too_many_arguments)]
     pub async fn reserve_snapshot(
         &self,
         tenant: &str,
+        principal: &str,
         key: &str,
+        operation: &str,
         fingerprint: &str,
         id: &str,
         sandbox_id: &str,
@@ -253,20 +436,20 @@ impl Db {
     ) -> Result<Reserve> {
         let mut client = self.client.lock().await;
         let tx = client.transaction().await.map_err(db)?;
-        if let Some(prior) = replay(&tx, tenant, key, fingerprint).await? {
+        if let Some(prior) = replay(&tx, tenant, principal, key, operation, fingerprint).await? {
             return Ok(Reserve::Replay(prior));
         }
         let now = now_ms();
-        if !claim(&tx, tenant, key, fingerprint, "snapshot", id, now).await? {
-            return match replay(&tx, tenant, key, fingerprint).await? {
+        if !claim(&tx, tenant, principal, key, operation, fingerprint, id, now).await? {
+            return match replay(&tx, tenant, principal, key, operation, fingerprint).await? {
                 Some(prior) => Ok(Reserve::Replay(prior)),
                 None => Err(Error::Conflict("idempotency_race")),
             };
         }
         tx.execute(
-            "insert into snapshot (id, tenant_id, sandbox_id, name, created_at)
-             values ($1, $2, $3, $4, $5)",
-            &[&id, &tenant, &sandbox_id, &name, &now],
+            "insert into snapshot (id, tenant_id, sandbox_id, name, state, created_by, created_at)
+             values ($1, $2, $3, $4, 'pending', $5, $6)",
+            &[&id, &tenant, &sandbox_id, &name, &principal, &now],
         )
         .await
         .map_err(db)?;
@@ -274,35 +457,82 @@ impl Db {
         Ok(Reserve::New)
     }
 
+    /// The capture succeeded: the generation becomes visible.
+    pub async fn commit_snapshot(&self, tenant: &str, id: &str) -> Result<()> {
+        let client = self.client.lock().await;
+        let changed = client
+            .execute(
+                "update snapshot set state = 'committed'
+                 where tenant_id = $1 and id = $2 and state = 'pending'",
+                &[&tenant, &id],
+            )
+            .await
+            .map_err(db)?;
+        if changed != 1 {
+            return Err(Error::Conflict("snapshot_not_pending"));
+        }
+        Ok(())
+    }
+
+    /// The capture failed: nothing is published and the key is free again.
+    pub async fn discard_snapshot(&self, tenant: &str, id: &str) -> Result<()> {
+        let client = self.client.lock().await;
+        client
+            .execute(
+                "delete from snapshot where tenant_id = $1 and id = $2 and state = 'pending'",
+                &[&tenant, &id],
+            )
+            .await
+            .map_err(db)?;
+        Ok(())
+    }
+
+    /// A failed attempt releases its key, so a corrected retry is not a replay.
+    pub async fn release_key(&self, tenant: &str, principal: &str, key: &str) -> Result<()> {
+        let client = self.client.lock().await;
+        client
+            .execute(
+                "delete from idempotency where tenant_id = $1 and principal_id = $2 and key = $3",
+                &[&tenant, &principal, &key],
+            )
+            .await
+            .map_err(db)?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub async fn reserve_branch(
         &self,
         tenant: &str,
+        principal: &str,
         key: &str,
+        operation: &str,
         fingerprint: &str,
         id: &str,
         snapshot_id: &str,
     ) -> Result<Reserve> {
         let mut client = self.client.lock().await;
         let tx = client.transaction().await.map_err(db)?;
-        if let Some(prior) = replay(&tx, tenant, key, fingerprint).await? {
+        if let Some(prior) = replay(&tx, tenant, principal, key, operation, fingerprint).await? {
             return Ok(Reserve::Replay(prior));
         }
         let now = now_ms();
-        if !claim(&tx, tenant, key, fingerprint, "sandbox", id, now).await? {
-            return match replay(&tx, tenant, key, fingerprint).await? {
+        if !claim(&tx, tenant, principal, key, operation, fingerprint, id, now).await? {
+            return match replay(&tx, tenant, principal, key, operation, fingerprint).await? {
                 Some(prior) => Ok(Reserve::Replay(prior)),
                 None => Err(Error::Conflict("idempotency_race")),
             };
         }
-        // A branch inherits its parent's image and kind, and gets a fresh identity (the
-        // adapter does that; the catalog only records provenance in `branch`).
+        // A branch inherits its snapshot's parent image and kind, and gets a fresh identity
+        // (the adapter does that; the catalog only records provenance in `branch`).
         let inserted = tx
             .execute(
-                "insert into sandbox (id, tenant_id, image_id, kind, status, created_at, updated_at)
-                 select $1, $2, s.image_id, s.kind, 'creating', $4, $4
-                 from sandbox s join snapshot sn on sn.sandbox_id = s.id
-                 where sn.tenant_id = $2 and sn.id = $3",
-                &[&id, &tenant, &snapshot_id, &now],
+                "insert into sandbox (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at)
+                 select $1, $2, s.image_id, s.kind, 'creating', $4, $5, $5
+                 from sandbox s
+                 join snapshot sn on sn.sandbox_id = s.id and sn.tenant_id = s.tenant_id
+                 where sn.tenant_id = $2 and sn.id = $3 and sn.state = 'committed'",
+                &[&id, &tenant, &snapshot_id, &principal, &now],
             )
             .await
             .map_err(db)?;
@@ -354,12 +584,13 @@ impl Db {
         Ok(())
     }
 
+    /// Only a committed generation is a snapshot: a pending row is a capture in progress.
     pub async fn snapshot(&self, tenant: &str, id: &str) -> Result<Option<Snapshot>> {
         let client = self.client.lock().await;
         let row = client
             .query_opt(
                 "select id, sandbox_id, name, created_at from snapshot
-                 where tenant_id = $1 and id = $2",
+                 where tenant_id = $1 and id = $2 and state = 'committed'",
                 &[&tenant, &id],
             )
             .await
@@ -372,13 +603,17 @@ impl Db {
         }))
     }
 
-    pub async fn leases(&self, tenant: &str) -> Result<Vec<Lease>> {
+    pub async fn leases(&self, tenant: &str, limit: i64, after: After<'_>) -> Result<Vec<Lease>> {
+        let (after_at, after_id) = split_after(after);
         let client = self.client.lock().await;
         let rows = client
             .query(
                 "select id, sandbox_id, fencing_token, expires_at, released_at from lease
-                 where tenant_id = $1 order by created_at",
-                &[&tenant],
+                 where tenant_id = $1
+                   and ($2::bigint is null or (created_at, id) > ($2::bigint, $3::text))
+                 order by created_at, id
+                 limit $4",
+                &[&tenant, &after_at, &after_id, &limit],
             )
             .await
             .map_err(db)?;
@@ -400,27 +635,40 @@ impl Db {
         id: &str,
         principal_id: &str,
         hash: &str,
+        issued_by: &str,
         expires_at: Option<i64>,
     ) -> Result<()> {
         let client = self.client.lock().await;
         client
             .execute(
-                "insert into token (id, tenant_id, principal_id, hash, created_at, expires_at)
-                 values ($1, $2, $3, $4, $5, $6)",
-                &[&id, &tenant, &principal_id, &hash, &now_ms(), &expires_at],
+                "insert into token (id, tenant_id, principal_id, hash, issued_by, created_at, expires_at)
+                 values ($1, $2, $3, $4, $5, $6, $7)",
+                &[&id, &tenant, &principal_id, &hash, &issued_by, &now_ms(), &expires_at],
             )
             .await
             .map_err(db)?;
         Ok(())
     }
 
-    pub async fn tokens(&self, tenant: &str) -> Result<Vec<TokenRow>> {
+    /// `only` narrows the list to one token id: that is all an agent may see.
+    pub async fn tokens(
+        &self,
+        tenant: &str,
+        only: Option<&str>,
+        limit: i64,
+        after: After<'_>,
+    ) -> Result<Vec<TokenRow>> {
+        let (after_at, after_id) = split_after(after);
         let client = self.client.lock().await;
         let rows = client
             .query(
-                "select id, principal_id, created_at, expires_at, revoked_at from token
-                 where tenant_id = $1 order by created_at, id",
-                &[&tenant],
+                "select id, principal_id, issued_by, created_at, expires_at, revoked_at from token
+                 where tenant_id = $1
+                   and ($2::text is null or id = $2::text)
+                   and ($3::bigint is null or (created_at, id) > ($3::bigint, $4::text))
+                 order by created_at, id
+                 limit $5",
+                &[&tenant, &only, &after_at, &after_id, &limit],
             )
             .await
             .map_err(db)?;
@@ -429,9 +677,10 @@ impl Db {
             .map(|r| TokenRow {
                 id: r.get(0),
                 principal_id: r.get(1),
-                created_at: r.get(2),
-                expires_at: r.get(3),
-                revoked_at: r.get(4),
+                issued_by: r.get(2),
+                created_at: r.get(3),
+                expires_at: r.get(4),
+                revoked_at: r.get(5),
             })
             .collect())
     }
@@ -463,6 +712,49 @@ impl Db {
             Revoked::Unknown
         })
     }
+
+    /// The one way a catalog can be started without hand-written SQL: the first tenant, its
+    /// first human and that human's token, in one transaction. The token is printed once.
+    pub async fn bootstrap(
+        &self,
+        tenant_name: &str,
+        human_name: &str,
+    ) -> Result<(String, String, String, String)> {
+        let mut client = self.client.lock().await;
+        let tx = client.transaction().await.map_err(db)?;
+        let now = now_ms();
+        let tenant_id = format!("tn-{}", crate::random_hex(8));
+        let principal_id = format!("pr-{}", crate::random_hex(8));
+        tx.execute(
+            "insert into tenant (id, name, created_at) values ($1, $2, $3)",
+            &[&tenant_id, &tenant_name, &now],
+        )
+        .await
+        .map_err(db)?;
+        tx.execute(
+            "insert into principal (id, tenant_id, kind, name, created_at)
+             values ($1, $2, 'human', $3, $4)",
+            &[&principal_id, &tenant_id, &human_name, &now],
+        )
+        .await
+        .map_err(db)?;
+        let (token_id, secret, token) = crate::auth::mint();
+        tx.execute(
+            "insert into token (id, tenant_id, principal_id, hash, issued_by, created_at)
+             values ($1, $2, $3, $4, $3, $5)",
+            &[
+                &token_id,
+                &tenant_id,
+                &principal_id,
+                &crate::auth::hash(&secret),
+                &now,
+            ],
+        )
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok((tenant_id, principal_id, token_id, token))
+    }
 }
 
 fn row_to_sandbox(row: tokio_postgres::Row) -> Result<Sandbox> {
@@ -476,43 +768,61 @@ fn row_to_sandbox(row: tokio_postgres::Row) -> Result<Sandbox> {
     })
 }
 
+/// The stored answer for this key, if it is the same principal, operation and payload.
 async fn replay(
     tx: &Transaction<'_>,
     tenant: &str,
+    principal: &str,
     key: &str,
+    operation: &str,
     fingerprint: &str,
 ) -> Result<Option<String>> {
     let row = tx
         .query_opt(
-            "select fingerprint, resource_id from idempotency where tenant_id = $1 and key = $2",
-            &[&tenant, &key],
+            "select operation, fingerprint, resource_id from idempotency
+             where tenant_id = $1 and principal_id = $2 and key = $3",
+            &[&tenant, &principal, &key],
         )
         .await
         .map_err(db)?;
     let Some(row) = row else { return Ok(None) };
-    let (stored, resource): (String, String) = (row.get(0), row.get(1));
-    if stored != fingerprint {
+    let (stored_operation, stored_fingerprint, resource): (String, String, String) =
+        (row.get(0), row.get(1), row.get(2));
+    // The operation carries the method, the route template and the path id, so a key reused
+    // against a second target is a conflict and never a replay of the first target.
+    if stored_operation != operation || stored_fingerprint != fingerprint {
         return Err(Error::Conflict("idempotency_conflict"));
     }
     Ok(Some(resource))
 }
 
 /// Claim the key. `false` means a concurrent request won it.
+#[allow(clippy::too_many_arguments)]
 async fn claim(
     tx: &Transaction<'_>,
     tenant: &str,
+    principal: &str,
     key: &str,
+    operation: &str,
     fingerprint: &str,
-    kind: &str,
     resource_id: &str,
     now: i64,
 ) -> Result<bool> {
     let inserted = tx
         .execute(
-            "insert into idempotency (tenant_id, key, fingerprint, resource_kind, resource_id, created_at)
-             values ($1, $2, $3, $4, $5, $6)
-             on conflict (tenant_id, key) do nothing",
-            &[&tenant, &key, &fingerprint, &kind, &resource_id, &now],
+            "insert into idempotency
+               (tenant_id, principal_id, key, operation, fingerprint, resource_id, created_at)
+             values ($1, $2, $3, $4, $5, $6, $7)
+             on conflict (tenant_id, principal_id, key) do nothing",
+            &[
+                &tenant,
+                &principal,
+                &key,
+                &operation,
+                &fingerprint,
+                &resource_id,
+                &now,
+            ],
         )
         .await
         .map_err(db)?;

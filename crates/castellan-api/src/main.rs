@@ -1,6 +1,9 @@
-//! `castellan-api serve --database-url <url> [--bind <addr>]` runs the control plane.
-//! Every other verb is the client in [`castellan_api::cli`].
+//! `castellan-api serve` runs the control plane; `bootstrap` writes the first tenant.
+//!
+//! The database URL comes from `CASTELLAN_DATABASE_URL` only: a DSN in argv is visible to
+//! every process on the host.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use castellan_api::adapter::FakeAdapter;
@@ -23,6 +26,7 @@ async fn main() {
 async fn run(args: Vec<String>) -> Result<i32> {
     match args.first().map(String::as_str) {
         Some("serve") => serve(&args[1..]).await.map(|()| 0),
+        Some("bootstrap") => bootstrap(&args[1..]).await.map(|()| 0),
         Some("help") | None => {
             usage();
             Ok(0)
@@ -39,20 +43,35 @@ async fn run(args: Vec<String>) -> Result<i32> {
     }
 }
 
+fn database_url() -> Result<String> {
+    std::env::var("CASTELLAN_DATABASE_URL")
+        .map_err(|_| Error::BadRequest("CASTELLAN_DATABASE_URL required"))
+}
+
+/// `bootstrap <tenant name> [human name]`: the first tenant, its first human and that
+/// human's token, in one transaction. The token is printed once, to stdout, and stored
+/// nowhere else.
+async fn bootstrap(args: &[String]) -> Result<()> {
+    let tenant = args
+        .first()
+        .ok_or(Error::BadRequest("bootstrap needs a tenant name"))?;
+    let human = args.get(1).map(String::as_str).unwrap_or("operator");
+    let db = Db::open(&database_url()?).await?;
+    let (tenant_id, principal_id, token_id, token) = db.bootstrap(tenant, human).await?;
+    println!(
+        "{{\"tenant_id\":\"{tenant_id}\",\"principal_id\":\"{principal_id}\",\
+         \"token_id\":\"{token_id}\",\"token\":\"{token}\"}}"
+    );
+    Ok(())
+}
+
 async fn serve(args: &[String]) -> Result<()> {
-    let mut url = std::env::var("CASTELLAN_DATABASE_URL").ok();
     let mut bind = "127.0.0.1:8787".to_string();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--database-url" => {
-                url = Some(
-                    args.get(i + 1)
-                        .ok_or(Error::BadRequest("--database-url needs a value"))?
-                        .clone(),
-                );
-                i += 2;
-            }
+            // No cleartext bearer tokens on a reachable address: loopback only until there
+            // is a TLS door.
             "--bind" => {
                 bind = args
                     .get(i + 1)
@@ -63,10 +82,15 @@ async fn serve(args: &[String]) -> Result<()> {
             _ => return Err(Error::BadRequest("unknown_serve_flag")),
         }
     }
-    let url = url.ok_or(Error::BadRequest("--database-url required"))?;
+    let addr: SocketAddr = bind
+        .parse()
+        .map_err(|_| Error::BadRequest("invalid_bind"))?;
+    if !addr.ip().is_loopback() {
+        return Err(Error::BadRequest("bind_must_be_loopback"));
+    }
     // Fails closed: a foreign or unknown schema version aborts here, before any listener.
-    let db = Db::open(&url).await?;
-    let listener = tokio::net::TcpListener::bind(&bind)
+    let db = Db::open(&database_url()?).await?;
+    let listener = tokio::net::TcpListener::bind(addr)
         .await
         .map_err(|e| Error::Db(e.to_string()))?;
     let addr = listener
@@ -80,16 +104,17 @@ async fn serve(args: &[String]) -> Result<()> {
 
 fn usage() {
     eprintln!(
-        "castellan-api serve --database-url <url> [--bind <addr>]\n\
-         env: CASTELLAN_API_URL, CASTELLAN_TOKEN\n\n\
-         sandbox create <image> [--kind ephemeral] [--ttl s] [--key k]\n\
+        "castellan-api serve [--bind <loopback addr>]\n\
+         castellan-api bootstrap <tenant name> [human name]\n\
+         env: CASTELLAN_DATABASE_URL, CASTELLAN_API_URL, CASTELLAN_TOKEN\n\n\
+         sandbox create <image> [--kind ephemeral] [--key k]\n\
          sandbox list | show <id> | destroy <id>\n\
          sandbox exec <id> -- <cmd>...\n\
          sandbox put <id> <local> <remote>\n\
          sandbox get <id> <remote> [--out file]\n\
          sandbox snapshot <id> <name> [--key k]\n\
          sandbox branch <snapshot-id> [--key k]\n\
-         token mint <principal-id> | list | revoke <id>\n\
+         token mint <principal-id> [--expires-at ms] | list | revoke <id>\n\
          approval mint"
     );
 }

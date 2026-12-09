@@ -3,6 +3,10 @@
 //! One binary, two doors: `serve` runs the control plane, every other verb is a client.
 //! ponytail: the client speaks plain HTTP/1.1 to a loopback address itself. No TLS stack
 //! before there is a TLS door; no JSON framework beyond serde.
+//!
+//! Every id goes into the request line percent-encoded and the idempotency key is validated
+//! before it becomes a header, so a caller-supplied value cannot inject CRLF into the
+//! request this client builds. The response is read under a deadline and a cap.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -11,6 +15,10 @@ use std::time::Duration;
 use serde_json::json;
 
 use crate::{Error, Result, random_hex};
+
+/// Bound on the response this client will buffer.
+const RESPONSE_CAP: u64 = 4 * 1024 * 1024;
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub async fn run(base: &str, token: &str, args: &[String]) -> Result<(u16, String)> {
     let Parsed {
@@ -49,7 +57,7 @@ pub async fn run(base: &str, token: &str, args: &[String]) -> Result<(u16, Strin
         }
         ("sandbox", "list") => send(base, token, "GET", "/v1/sandboxes", None, None).await,
         ("sandbox", "show") => {
-            let id = some(0, "sandbox id required")?;
+            let id = segment(&some(0, "sandbox id required")?);
             send(
                 base,
                 token,
@@ -61,7 +69,7 @@ pub async fn run(base: &str, token: &str, args: &[String]) -> Result<(u16, Strin
             .await
         }
         ("sandbox", "destroy") => {
-            let id = some(0, "sandbox id required")?;
+            let id = segment(&some(0, "sandbox id required")?);
             send(
                 base,
                 token,
@@ -73,7 +81,7 @@ pub async fn run(base: &str, token: &str, args: &[String]) -> Result<(u16, Strin
             .await
         }
         ("sandbox", "exec") => {
-            let id = some(0, "sandbox id required")?;
+            let id = segment(&some(0, "sandbox id required")?);
             let argv: Vec<String> = pos.into_iter().skip(1).collect();
             if argv.is_empty() {
                 return Err(Error::BadRequest("argv required"));
@@ -90,7 +98,7 @@ pub async fn run(base: &str, token: &str, args: &[String]) -> Result<(u16, Strin
             .await
         }
         ("sandbox", "put") => {
-            let id = some(0, "sandbox id required")?;
+            let id = segment(&some(0, "sandbox id required")?);
             let local = some(1, "local path required")?;
             let remote = some(2, "remote path required")?;
             let data = std::fs::read(&local).map_err(|_| Error::BadRequest("local_unreadable"))?;
@@ -103,21 +111,27 @@ pub async fn run(base: &str, token: &str, args: &[String]) -> Result<(u16, Strin
                 .map(|(status, body)| (status, String::from_utf8_lossy(&body).into_owned()))
         }
         ("sandbox", "get") => {
-            let id = some(0, "sandbox id required")?;
+            let id = segment(&some(0, "sandbox id required")?);
             let remote = some(1, "remote path required")?;
             let path = format!("/v1/sandboxes/{id}/files?path={}", urlencode(&remote));
-            let (_, body) = call(base, token, "GET", &path, None, None).await?;
+            let (status, body) = call(base, token, "GET", &path, None, None).await?;
+            let text = String::from_utf8_lossy(&body).into_owned();
+            // A refused read returns its status and writes nothing: the file must not end up
+            // holding `{"error":"not_found"}` while the command exits 0.
+            if !(200..300).contains(&status) {
+                return Ok((status, text));
+            }
             match flags.get("out") {
                 Some(out) => {
                     std::fs::write(out, &body)
                         .map_err(|_| Error::BadRequest("local_unwritable"))?;
-                    Ok((200, format!("wrote {} bytes to {}", body.len(), out)))
+                    Ok((status, format!("wrote {} bytes to {}", body.len(), out)))
                 }
-                None => Ok((200, String::from_utf8_lossy(&body).into_owned())),
+                None => Ok((status, text)),
             }
         }
         ("sandbox", "snapshot") => {
-            let id = some(0, "sandbox id required")?;
+            let id = segment(&some(0, "sandbox id required")?);
             let name = some(1, "snapshot name required")?;
             let body = json!({ "name": name }).to_string();
             send(
@@ -131,7 +145,7 @@ pub async fn run(base: &str, token: &str, args: &[String]) -> Result<(u16, Strin
             .await
         }
         ("sandbox", "branch") => {
-            let id = some(0, "snapshot id required")?;
+            let id = segment(&some(0, "snapshot id required")?);
             send(
                 base,
                 token,
@@ -143,13 +157,27 @@ pub async fn run(base: &str, token: &str, args: &[String]) -> Result<(u16, Strin
             .await
         }
         ("token", "mint") => {
-            let principal = some(0, "principal id required")?;
-            let body = json!({ "principal_id": principal }).to_string();
-            send(base, token, "POST", "/v1/tokens", Some(body), None).await
+            let principal = segment(&some(0, "principal id required")?);
+            let mut body = json!({ "principal_id": principal });
+            if let Some(expiry) = flags.get("expires-at") {
+                let at: i64 = expiry
+                    .parse()
+                    .map_err(|_| Error::BadRequest("invalid_expiry"))?;
+                body["expires_at"] = json!(at);
+            }
+            send(
+                base,
+                token,
+                "POST",
+                "/v1/tokens",
+                Some(body.to_string()),
+                None,
+            )
+            .await
         }
         ("token", "list") => send(base, token, "GET", "/v1/tokens", None, None).await,
         ("token", "revoke") => {
-            let id = some(0, "token id required")?;
+            let id = segment(&some(0, "token id required")?);
             send(
                 base,
                 token,
@@ -258,6 +286,12 @@ async fn call(
 ) -> Result<(u16, Vec<u8>)> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    // A key becomes a header: refuse anything that could end the header early.
+    if let Some(k) = idem
+        && (k.is_empty() || k.len() > 128 || !k.bytes().all(|b| b.is_ascii_graphic()))
+    {
+        return Err(Error::BadRequest("idempotency_key_invalid"));
+    }
     let host = base
         .strip_prefix("http://")
         .ok_or(Error::BadRequest("api_url_must_be_http"))?;
@@ -301,10 +335,13 @@ async fn call(
             .await
             .map_err(|e| Error::Db(e.to_string()))?;
     }
+    // The response is read under a deadline and a cap: a hostile or wedged server cannot
+    // make this client buffer without bound.
+    let mut limited = stream.take(RESPONSE_CAP);
     let mut raw = Vec::new();
-    stream
-        .read_to_end(&mut raw)
+    tokio::time::timeout(READ_TIMEOUT, limited.read_to_end(&mut raw))
         .await
+        .map_err(|_| Error::Db("api_read_timeout".into()))?
         .map_err(|e| Error::Db(e.to_string()))?;
 
     let split = raw
@@ -345,6 +382,11 @@ fn urlencode(raw: &str) -> String {
     out
 }
 
+/// A path segment: like [`urlencode`], but a slash is data, not a separator.
+fn segment(raw: &str) -> String {
+    urlencode(raw).replace('/', "%2F")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,5 +417,6 @@ mod tests {
     #[test]
     fn paths_are_percent_encoded() {
         assert_eq!(urlencode("/w/a b.txt"), "/w/a%20b.txt");
+        assert_eq!(segment("sb-1/../x"), "sb-1%2F..%2Fx");
     }
 }

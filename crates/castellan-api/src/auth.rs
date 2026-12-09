@@ -30,12 +30,14 @@ impl Kind {
     }
 }
 
-/// The authenticated caller. Every handler authorises against `tenant_id`.
+/// The authenticated caller. Every handler authorises against `tenant_id`; `token_id` is
+/// the credential that authenticated, so an agent can act on its own token and no other.
 #[derive(Debug, Clone)]
 pub struct Principal {
     pub id: String,
     pub tenant_id: String,
     pub kind: Kind,
+    pub token_id: String,
 }
 
 pub fn hash(secret: &str) -> String {
@@ -97,20 +99,24 @@ pub async fn authenticate(db: &Db, headers: &HeaderMap) -> Result<Principal> {
     let Some(row) = row else {
         return Err(Error::Unauthorized("invalid_credential"));
     };
+    // The secret first: a caller that only knows a token id learns nothing about its state.
+    if !same(&row.hash, &hash(secret)) {
+        return Err(Error::Unauthorized("invalid_credential"));
+    }
     if row.revoked_at.is_some() {
         return Err(Error::Unauthorized("revoked"));
     }
-    if row.expires_at.is_some_and(|t| t <= crate::now_ms()) {
+    // A clock that cannot be read is a refusal, never "not expired".
+    let now = crate::clock_ms()?;
+    if row.expires_at.is_some_and(|t| t <= now) {
         return Err(Error::Unauthorized("expired"));
-    }
-    if !same(&row.hash, &hash(secret)) {
-        return Err(Error::Unauthorized("invalid_credential"));
     }
     let kind = Kind::parse(&row.kind).ok_or_else(|| Error::Db("unknown principal kind".into()))?;
     Ok(Principal {
         id: row.principal_id,
         tenant_id: row.tenant_id,
         kind,
+        token_id: id.to_string(),
     })
 }
 

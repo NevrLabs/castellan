@@ -18,6 +18,14 @@ pub const BODY_CAP: usize = 32 * 1024;
 pub const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// Bound on adapter exec output and file reads.
 pub const EXEC_CAP: usize = 32 * 1024;
+/// Deadline handed to the adapter for one exec (kill then reap inside it).
+pub const EXEC_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+/// Bound on one list response; `?limit=` may lower it, never raise it.
+pub const LIST_CAP: i64 = 200;
+/// Default page size for a list without `?limit=`.
+pub const LIST_DEFAULT: i64 = 50;
+/// Ceiling on an agent token's life. An agent credential always expires.
+pub const AGENT_TOKEN_MAX_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
 /// Sandbox lifecycle states, exactly the vocabulary of docs/concept.md §3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -143,14 +151,32 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+impl From<adapter::AdapterError> for Error {
+    fn from(e: adapter::AdapterError) -> Error {
+        match e {
+            adapter::AdapterError::NotFound => Error::NotFound,
+            adapter::AdapterError::Failed(c) => Error::Adapter(c.to_string()),
+            adapter::AdapterError::DeadlineExceeded => Error::Unavailable("exec_deadline"),
+        }
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Epoch milliseconds.
+///
+/// For timestamps that are only ordered (created_at). Anything security-relevant — token
+/// expiry — uses [`clock_ms`], which refuses instead of reading a broken clock as time 0
+/// (the S3 lesson: expiry must also fire when the clock went backwards).
 pub fn now_ms() -> i64 {
+    clock_ms().unwrap_or(0)
+}
+
+pub fn clock_ms() -> Result<i64> {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+        .map_err(|_| Error::Db("system clock is before the unix epoch".into()))
 }
 
 /// Random bytes from the OS. Tokens and ids only: this is not a general RNG.
@@ -191,13 +217,19 @@ mod tests {
 
     #[test]
     fn destroyed_is_terminal() {
+        // Every other state, not a hand-picked subset (a missing entry would pass a subset).
         for s in [
             Status::Creating,
             Status::Ready,
             Status::Running,
+            Status::Stopped,
+            Status::Snapshotting,
             Status::Parked,
+            Status::Failed,
         ] {
-            assert!(!can_transition(Status::Destroyed, s));
+            assert!(!can_transition(Status::Destroyed, s), "{s:?}");
         }
+        // And `destroyed` has no outgoing edge at all: it is never a `from` in EDGES.
+        assert!(!EDGES.iter().any(|(from, _)| *from == Status::Destroyed));
     }
 }

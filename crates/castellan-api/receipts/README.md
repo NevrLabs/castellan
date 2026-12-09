@@ -18,6 +18,24 @@ credentials are generated in-test.
 | `prepare-9.log` | green: fmt, 25 checks, clippy `-D warnings` |
 | `gate-1.log` | green: fmt --check, clippy, 25 checks, linux cross-build |
 | `gate-2.log` | green: same after the duplicate-status no-op; this is the committed tree |
+| `gate-3.log` | green, review round 1 (intermediate): fmt --check, clippy, 16 unit + 34 integration checks, linux cross-build |
+| `gate-4.log` | green, review round 1 (committed tree): same, 16 unit + 35 integration checks |
+| `red-*.log` | one per security guard: the guard removed from the synced tree, the one check that proves it run against that tree, failing |
 
-`gate-2.log` is the receipt for the pushed commit. The `shasum -a 256` lines at the top of
-each run pin the inputs it measured.
+`gate-4.log` is the receipt for the review-round-1 commit: its `shasum -a 256` lines match
+the committed bytes. Each run's hash block pins the inputs it measured.
+
+## Red receipts (review round 1)
+
+`red.py` holds one exact revert per guard; `gate.sh tests <filter>` runs a single check
+against the reverted tree. The recipe, run from this crate's directory:
+
+```bash
+ssh macbook "python3 - <case>" < red.py                      # revert exactly one guard
+ssh macbook "bash -s -- tests <test-name>" < gate.sh > receipts/red-<case>.log 2>&1
+rsync -a --delete --exclude target --exclude receipts ./ macbook:castellan-work/api/   # restore
+```
+
+`prepare-1.log`..`prepare-8.log` are the round-0 reds and are **not** guard evidence: they
+show harness and compile failures, not a check failing because its guard was absent. The
+`red-*` logs are that evidence.
