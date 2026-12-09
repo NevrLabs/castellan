@@ -25,11 +25,40 @@ Rules for the table: one `devin-swe` lane at a time; `gpt` and `glm` are overflo
 | pve-tc01 | present | 8 | 39 GiB / 31 GiB | 3.97 | `fxk3s-01` (k3s control plane), `talos`, `fxcompute-01`, a stopped template |
 | pve-tc02 | present | 8 | 31 GiB / 24 GiB | 1.52 | `fxk3s-02` (k3s control plane), `hasst`, `fxk3s-w2`, `rivet-spike-01`, plus Docker on the host |
 
-Concept §6.1 prefers a thinkcentre node **that is not shared with other work**, and says to stop and ask if a precondition fails. Both nodes carry a k3s control-plane VM (etcd), and `fxcluster-homelab-operations` already says to keep sandbox load off those nodes. tc02 also runs Docker, whose `FORWARD DROP` is the exact hazard behind the 2026-11-15 outage. Neither node meets the "unshared" precondition, so **no live slice starts**. Supervisor decision D1 (below) is: no host touched, offline only, pending an owner host decision. Offline halves do not need one.
+Concept §6.1 prefers a thinkcentre node **that is not shared with other work**, and says to stop and ask if a precondition fails. Both nodes carry a k3s control-plane VM (etcd), and `fxcluster-homelab-operations` already says to keep sandbox load off those nodes. tc02 also runs Docker, whose `FORWARD DROP` is the exact hazard behind the 2026-11-15 outage. Neither node meets the "unshared" precondition, so **no live slice starts**. Supervisor decision D2 (below) allows a capped nested VM on tc01 only after a passing pre-flight; pre-flight 2 failed on etcd latency. Offline halves do not need one.
 
-## Supervisor decision D1 (2026-12-09): live halves parked, no host touched
+## Supervisor decision D2 (2026-12-09 12:30 WIB): tc01 host constraint lifted, pre-flight re-run
 
-These are **supervisor-sweep decisions, not owner statements**. The owner has since asked whether RAM is really that tight and wants a host made available; a host decision is pending. Until a message from the supervisor lifts it: **do not touch pve-tc01, pve-tc02 or akasha, and create no VM.** Offline halves of A0, A1, A2, A4a and A4b proceed; every live half is **parked**. The akasha HOLD stays in force. The 6 GiB headroom floor below was also a supervisor call, not an owner rule. The earlier tc01 nested-VM grant is superseded; nothing marked "live half" or "live" may start on the strength of it.
+Supersedes the earlier supervisor decision D1 ("no host touched, offline only, akasha HOLD stays"; relayed 2026-12-09 and relabelled as a supervisor call, not an owner statement). The akasha HOLD itself is unchanged. Still a **supervisor** decision (owner delegated fxcluster to the supervisor), not an owner statement. The supervisor shut down fxcompute-01 (VM 6970) on thinkcentre-01 to free RAM; Talos stays up. The supervisor allows a **dedicated nested VM on pve-tc01 under the same caps as before**, after a passing pre-flight:
+
+- at most **4 GiB RAM and 2 vCPU**;
+- memory headroom of at least **6 GiB after the VM** (the supervisor's floor, kept; not an owner rule);
+- **stop if etcd latency is up**, measured this time (apiserver `/metrics` and etcd's own metrics);
+- no cluster, SDN, host firewall or fxk3s-01 changes; no akasha, no tc02, no EBS; fence rules (tap, nftables) stay **inside that VM**.
+
+Offline halves continue. Live halves may start only after the pre-flight passes. Until then: **do not touch tc01, tc02 or akasha, and create no VM.**
+
+### Pre-flight 2, pve-tc01 (2026-12-09 12:31-12:39 WIB, read-only, measured)
+
+Scripts: [tc01_preflight.sh](preflight/tc01_preflight.sh), [etcd_latency.py](preflight/etcd_latency.py), [etcd_native.sh](preflight/etcd_native.sh), [etcd_fsync_window.sh](preflight/etcd_fsync_window.sh). Raw output was read from the terminal, not saved to a log file.
+
+| Reading | Value | Check |
+|---|---|---|
+| `MemAvailable` | 11,567,512 kB (11.03 GiB); `MemFree` 7.16 GiB; MemTotal 39.06 GiB | |
+| Headroom after a 4 GiB VM | about **7.0 GiB** | **PASS** (floor 6 GiB) |
+| Swap | 17.8 GiB total, 4.9 GiB used (was 7.5) | |
+| fxcompute-01 | stopped; fxk3s-01 8 GiB, talos 16 GiB still running; template 7000 stopped | |
+| `/dev/kvm`, nested | present, `kvm_intel nested=Y`, 8 vmx flags | PASS |
+| Load / PSI avg300 | 3.83 to 6.11 on 4 threads; cpu some 16.8 to 19.1, memory 0.00, io 1.4 to 2.0 | CPU is contended |
+| FORWARD policy, Docker | `ACCEPT`; docker inactive | PASS |
+| local-lvm thin pool | data 57.19% | ok |
+| apiserver `etcd_request_duration_seconds` (60 s and 120 s windows) | mean 18.3 ms and 17.5 ms against 13.6 ms lifetime; p50 <= 25 ms, p90 <= 50 ms, p99 <= 100 ms (bucket upper bounds) | about 30% above lifetime |
+| etcd WAL fsync, three 60 s windows on fxk3s-01 | mean **14.1, 15.8, 11.0 ms** against **3.4 ms lifetime** (n 319 to 386 each) | **UP** |
+| etcd backend commit, same windows | mean 3.7, 3.3, 4.1 ms against 4.2 ms lifetime | flat |
+| etcd leader changes (lifetime), slow applies (lifetime) | 3, 898 | context |
+| k3s nodes | fxk3s-01/02/03 and fxk3s-w2 Ready; mac-w1 NotReady (as before) | |
+
+**Result: memory PASS, etcd latency UP, so STOP.** WAL fsync is 3 to 4.6 times its lifetime mean in all three windows, and above the 10 ms p99 that etcd's own tuning guidance names (a mean above 10 ms puts p99 above it as well). The supervisor gave no numeric threshold, so this is a judgement: I used the lifetime mean as the baseline and 10 ms as the guideline, and failed closed. **No VM was created and nothing was changed on tc01 or anywhere else.** What is not known: the cause (a just-stopped fxcompute-01 flushing, fxk3s-01's own thin-LV I/O, CPU contention at PSI 17-20), whether it settles, and the other two etcd members' fsync (only fxk3s-01 was read). The decision needed from the supervisor is a numeric etcd threshold, or a re-run after the host settles; this is not mine to relax.
 
 ## Out of scope for these lanes
 
