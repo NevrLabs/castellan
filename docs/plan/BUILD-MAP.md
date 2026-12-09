@@ -7,7 +7,7 @@ Created 2026-12-09 against [concept r0.6.6](../concept.md) §8, which stays the 
 | Wave | Slice | Part | Builder | Reviewer (after build) | Branch | Needs live host | Status |
 |---|---|---|---|---|---|---|---|
 | 1 | **A0** | guest-agent crate + node-side channel, offline half | `deepseek` (overflow) | `opus` (untrusted-guest boundary) | `castellan/a0-guest-agent` | no | PR #3 built on `deepseek` (devin-swe lane hung; overflow until the lane returns to native Devin after 05:01Z); `opus` review 1 HOLD (M1-M4); fix round dispatched on `deepseek` |
-| 1 | **A4a** | catalog, HTTP API, token auth, tenant scoping, fake adapter | `deepseek` | `fable` (authz and approval rules) | `castellan/a4a-catalog-api` | no | review 1 HOLD (B1, M1-M10); fix round dispatched; M11 open item below |
+| 1 | **A4a** | catalog, HTTP API, token auth, tenant scoping, fake adapter | `deepseek` | `fable` (authz and approval rules) | `castellan/a4a-catalog-api` | no | review 1 HOLD; fix round built (head 8dd5307, m7 deferred); `fable` review 2 running; M11 open item below |
 | 2 | **A2** | image build tooling (offline), then live image run | `devin-swe` | `sonnet` | `castellan/a2-image-build` | live half | waits for A0 |
 | 2 | **A1** | microVM adapter: launcher, jailer config, NIC-less attestation (offline half) | `deepseek` | `opus` | `castellan/a1-microvm-adapter` | live half | waits for A0 |
 | 2 | **A4b** | approvals, leases, TTL, restart replay | `deepseek` | `fable` | `castellan/a4b-approvals-leases` | live half | waits for A4a |
