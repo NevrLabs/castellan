@@ -137,11 +137,7 @@ impl Write for Stream {
 }
 
 impl crate::client::Transport for Stream {
-    fn set_read_timeout(&self, d: Option<Duration>) -> io::Result<()> {
-        Stream::set_read_timeout(self, d)
-    }
-
-    fn set_write_timeout(&self, d: Option<Duration>) -> io::Result<()> {
-        Stream::set_write_timeout(self, d)
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.0.as_raw_fd()
     }
 }

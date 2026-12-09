@@ -55,7 +55,7 @@ Rules that are enforced, not documented:
 | Frame body | 1 MiB | both directions |
 | stdout / stderr cap | `min(request, node max_output)` | guest honours its request; **node enforces its own** before the streaming callback |
 | exec deadline | request value, clamped to 1 h, plus a fixed grace | guest: process group killed at the deadline; node: reads stop at the deadline |
-| per-operation budget | exec: `deadline + grace`; get/put/hooks: fixed | node: socket read timeout, refreshed per frame |
+| per-operation budget | exec: `deadline + grace`; get/put/hooks: fixed | node: one absolute deadline; the socket is non-blocking and every read and write polls for at most the time left, so a peer that trickles a byte just inside each call cannot stretch the operation |
 | output frames per operation | 65536 | node: an empty or tiny chunk cannot spin the loop for ever |
 | put size | declared length ≤ 16 GiB, enforced byte for byte; node also clamps to `Limits.max_file` | guest and node |
 | get size | `min(caller's max, node max_file)` | node: `Limits.max_file` is a real bound |
@@ -68,27 +68,57 @@ instead — the node does not accept a guest's word about its own output. The no
 guest's totals and flags against the bytes that actually arrived (`total >= kept`,
 `truncated == (total > kept)`, never both `code` and `signal`).
 
-Every node operation is bounded in wall-clock time through the transport (`set_read_timeout` on
-`UnixStream` and on the vsock stream); when it expires, the client returns `Timeout` and refuses
-all later calls. The first fault that is not a peer refusal **poisons** the client: framing
-cannot be resynchronised, so the connection is dropped rather than reused.
+Every node operation is bounded in wall-clock time by one absolute deadline over a non-blocking
+transport. A socket timeout bounds one syscall at best — a peer that drains one byte at a time can
+keep a single write alive past its timeout — so the client polls for at most the time left before
+every read and every write. A peer that trickles a byte just inside each call therefore gains
+nothing. When the deadline expires the client returns `Timeout` and refuses all later calls. The
+first fault that is not a peer refusal **poisons** the client: framing cannot be resynchronised, so
+the connection is dropped rather than reused.
 
 ## Escapes and hangs
 
 - Both child pipes are read with `poll` on the calling thread. There are no reader threads for a
-  descendant to pin.
+  descendant to pin. A pipe that has reached EOF is removed from the poll set (its `pollfd.fd` is
+  set to `-1`), because a closed pipe reports `POLLHUP` on every call and would otherwise spin the
+  loop at 100 % CPU until the other pipe closes.
 - After the deadline the group is `SIGKILL`ed, then the drain runs for at most 1 s. When it
   expires the result says `drain_uncertain` and both pipe descriptors are closed, so nothing from
   the exec outlives `run`.
 - A descendant that calls `setsid`/`setpgid` leaves the process group. On Linux the guest walks
-  `/proc` and kills every descendant of the leader **before** the leader dies; a process that
-  daemonises faster than that walk escapes the kill (a real fix is one cgroup per exec, A1), but
-  it cannot leak an agent descriptor or thread.
+  `/proc` once, after `drive` returns, and kills every descendant of the leader that it can still
+  attribute; the leader is not yet reaped, so its process-group id is still anchored. The walk is
+  depth-limited to 4 and runs before the group kill.
+- **Limit of that sweep (open item for A1):** on Linux a child is reparented when its parent
+  *exits*, not when it is reaped, so an escapee whose intermediate parent has already exited has
+  `ppid = 1` and is never attributed, however slowly it daemonised. A `daemon(3)` double fork and
+  `setsid cmd &` followed by a normal leader exit are both outside the sweep. There is also a
+  pid-reuse window between reading `/proc` and signalling. The real fix is one cgroup v2 per exec
+  killed with `cgroup.kill`, and a Linux test case where the leader exits first; both are A1 entry
+  criteria. The bounded drain and the dropped pipe descriptors still stop the escape from leaking
+  an agent descriptor or thread.
+- **PID 1 question (open item for A1):** if `castellan-agent` is PID 1 in the A2 image, every
+  orphan reparents to it and nothing in the agent reaps pids it did not spawn, so zombies
+  accumulate. Either the image runs a minimal init or the agent grows an orphan reaper; A1 decides.
 - If a child cannot be reaped inside the grace (uninterruptible sleep), it is handed to a
   background thread that `wait()`s for it, so it never becomes a zombie; the exec reports the
   failure.
 - The agent sets a 5 s socket write timeout on each connection, so a node that stops reading
-  cannot hold a child past its deadline.
+  cannot hold a child past its deadline. If that timeout cannot be set the connection is dropped,
+  not served unbounded.
+
+## Filesystem residuals
+
+- `put` writes to a random temp name in the target directory, then renames. The temp suffix is
+  about 60 bytes, so a target name with no room left for it is refused with `BAD_ARG` before the
+  stream starts, rather than failing with `ENAMETOOLONG`.
+- After the rename the parent directory is synced, but a failure to open or sync it is not an
+  error: the bytes are already at the final path and the node gets `OK`. A3's snapshot path decides
+  whether an unproven-durable rename must fail instead.
+- Guest-side reads have no idle deadline: the node is the trusted side, and an idle bound belongs
+  to the mux/transport layer (A1). The guest's response writes are bounded per write by the 5 s
+  timeout; a node that reads very slowly can therefore still stretch a single response, which is
+  open item O1 for A1.
 
 
 ## Hooks

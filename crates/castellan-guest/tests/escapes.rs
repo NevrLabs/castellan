@@ -5,12 +5,16 @@
 
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use castellan_guest::client::Client;
 use castellan_guest::proto::QuiesceAction;
 use castellan_guest::server::{GuestHooks, Policy, Refusal, serve};
+
+/// The counts below are process-wide, so the two tests in this binary must never overlap.
+static SERIAL: Mutex<()> = Mutex::new(());
 
 struct Fake;
 
@@ -34,6 +38,8 @@ fn open_fds() -> usize {
 }
 
 fn threads() -> usize {
+    // macOS has no /proc; the thread half of the leak assertion is Linux-only and this returns 0
+    // there. The descriptor half runs on both platforms.
     if cfg!(target_os = "linux") {
         std::fs::read_dir("/proc/self/task")
             .map(|d| d.count())
@@ -51,10 +57,15 @@ fn read_pid(path: &Path) -> Option<i32> {
 
 #[test]
 fn a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let dir = std::env::temp_dir().join(format!("castellan-escape-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let pidfile = dir.join("escape.pid");
 
+    // The baseline is taken before the socketpair and the server thread exist, so the assertion
+    // below sees a descriptor the exec leaked, not the test's own plumbing.
+    let fds_before = open_fds();
+    let threads_before = threads();
     let (near, far) = UnixStream::pair().unwrap();
     let srv = thread::spawn(move || {
         let mut far = far;
@@ -68,8 +79,6 @@ fn a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed() {
         pidfile.display()
     );
 
-    let fds_before = open_fds();
-    let threads_before = threads();
     let started = Instant::now();
     let mut c = Client::new(near);
     let out = c
@@ -119,13 +128,13 @@ fn a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed() {
 
     let fds_after = open_fds();
     assert!(
-        fds_after <= fds_before + 1,
+        fds_after <= fds_before,
         "leaked file descriptors: {fds_before} before, {fds_after} after"
     );
     if cfg!(target_os = "linux") {
         let threads_after = threads();
         assert!(
-            threads_after <= threads_before + 1,
+            threads_after <= threads_before,
             "leaked threads: {threads_before} before, {threads_after} after"
         );
     }
@@ -134,6 +143,7 @@ fn a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed() {
 
 #[test]
 fn the_client_can_still_exec_after_an_escape() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     // Nothing from the escaped exec may have poisoned the process or the next run.
     let (near, far) = UnixStream::pair().unwrap();
     let srv = thread::spawn(move || {

@@ -3,7 +3,7 @@
 //! the test fail. The M1-M4 and m1-m13 findings map one-to-one onto these tests.
 
 use std::ffi::CString;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -262,6 +262,73 @@ fn over_cap_output_is_refused_at_once_not_drained_to_the_end() {
     h.join().unwrap();
 }
 
+// ---------------------------------------------------------------- N2: one absolute deadline
+
+#[test]
+fn a_guest_that_trickles_a_frame_hits_the_operation_deadline() {
+    // A valid header claiming 64 body bytes, then one byte every 50 ms: every read succeeds well
+    // inside a per-call timeout, so only an absolute deadline can end this.
+    let (mut c, h) = scripted(fast(), |far, id| {
+        let body = 64usize;
+        far.write_all(&((proto::HEADER - 4 + body) as u32).to_be_bytes())
+            .unwrap();
+        far.write_all(&id.to_be_bytes()).unwrap();
+        far.write_all(&[proto::EXEC_CHUNK]).unwrap();
+        for _ in 0..body {
+            if far.write_all(b"x").is_err() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    });
+    let started = Instant::now();
+    let err = c
+        .exec(&ExecReq {
+            argv: vec!["/bin/true".into()],
+            deadline_ms: 0,
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert!(matches!(err, ProtoError::Timeout), "got {err}");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "the trickle stretched the operation to {:?}",
+        started.elapsed()
+    );
+    assert!(c.is_poisoned());
+    h.join().unwrap();
+}
+
+#[test]
+fn a_guest_that_reads_a_put_slowly_hits_the_operation_deadline() {
+    // The peer drains one byte per 20 ms, so every single write call makes progress well inside a
+    // per-call timeout; only an absolute deadline can end the put.
+    let (mut c, h) = scripted(fast(), |far, _id| {
+        far.set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
+        let mut byte = [0u8; 1];
+        // Drain slowly for about a second, then hold the socket open without reading: the
+        // client's absolute write deadline must end the put while this peer is still there.
+        for _ in 0..50 {
+            if far.read(&mut byte).is_err() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread::sleep(Duration::from_millis(500));
+    });
+    let data = vec![0u8; 4 << 20];
+    let started = Instant::now();
+    let err = c.put("/tmp/trickle.bin", 0o600, &data).unwrap_err();
+    assert!(matches!(err, ProtoError::Timeout), "got {err}");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "the slow reader stretched the put to {:?}",
+        started.elapsed()
+    );
+    h.join().unwrap();
+}
+
 // ---------------------------------------------------------------- M2: node caps
 
 #[test]
@@ -363,6 +430,36 @@ fn a_truncation_flag_that_contradicts_the_totals_is_refused() {
 }
 
 #[test]
+fn an_exit_stderr_total_smaller_than_the_bytes_that_arrived_is_refused() {
+    let (mut c, h) = scripted(fast(), |far, id| {
+        let _ = proto::write_frame(far, id, proto::EXEC_CHUNK, &chunk(Out::Stderr, b"abcd"));
+        let payload = exit_frame(Some(0), None, false, false, 0, false, 3);
+        let _ = proto::write_frame(far, id, proto::EXEC_EXIT, &payload);
+    });
+    let err = c.exec(&exec_req()).unwrap_err();
+    assert!(matches!(err, ProtoError::BadPayload(_)), "got {err}");
+    h.join().unwrap();
+}
+
+#[test]
+fn a_stderr_truncation_flag_that_contradicts_the_totals_is_refused() {
+    let (mut c, h) = scripted(fast(), |far, id| {
+        let _ = proto::write_frame(far, id, proto::EXEC_CHUNK, &chunk(Out::Stderr, b"abcd"));
+        let _ = proto::write_frame(
+            far,
+            id,
+            proto::EXEC_EXIT,
+            &exit_frame(Some(0), None, false, false, 0, true, 4),
+        );
+    });
+    assert!(matches!(
+        c.exec(&exec_req()).unwrap_err(),
+        ProtoError::BadPayload(_)
+    ));
+    h.join().unwrap();
+}
+
+#[test]
 fn an_exit_with_both_a_code_and_a_signal_is_refused() {
     let (mut c, h) = scripted(fast(), |far, id| {
         let _ = proto::write_frame(
@@ -377,6 +474,19 @@ fn an_exit_with_both_a_code_and_a_signal_is_refused() {
         ProtoError::BadPayload(_)
     ));
     h.join().unwrap();
+}
+
+#[test]
+fn chunk_decoders_refuse_trailing_bytes() {
+    // A chunk means exactly the bytes its length field declares; padding would otherwise make the
+    // per-operation byte budget the frame budget (64 GiB) instead of about the cap.
+    let mut padded = proto::encode_chunk(Out::Stdout, b"x").unwrap();
+    padded.push(b'!');
+    assert!(proto::decode_chunk(&padded).is_err());
+
+    let mut padded = proto::encode_file_chunk(b"xyz").unwrap();
+    padded.push(b'!');
+    assert!(proto::decode_file_chunk(&padded).is_err());
 }
 
 // ---------------------------------------------------------------- m1: poison
@@ -515,6 +625,57 @@ fn get_refuses_a_chunk_for_another_request() {
     let err = c.get("/x", 64).unwrap_err();
     assert!(matches!(err, ProtoError::BadFrame(_)), "got {err}");
     assert!(c.is_poisoned());
+    h.join().unwrap();
+}
+
+#[test]
+fn get_refuses_an_unexpected_response_kind() {
+    let (mut c, h) = scripted(fast(), |far, id| {
+        let _ = proto::write_frame(far, id, proto::EXEC_CHUNK, &chunk(Out::Stdout, b"x"));
+    });
+    let err = c.get("/x", 64).unwrap_err();
+    assert!(matches!(err, ProtoError::BadFrame(_)), "got {err}");
+    h.join().unwrap();
+}
+
+#[test]
+fn get_refuses_an_empty_file_chunk() {
+    let (mut c, h) = scripted(fast(), |far, id| {
+        let _ = proto::write_frame(
+            far,
+            id,
+            proto::FILE_CHUNK,
+            &proto::encode_file_chunk(b"").unwrap(),
+        );
+    });
+    let err = c.get("/x", 64).unwrap_err();
+    assert!(
+        matches!(&err, ProtoError::BadFrame(why) if *why == "empty file chunk"),
+        "got {err}"
+    );
+    h.join().unwrap();
+}
+
+#[test]
+fn an_endless_file_chunk_stream_is_bounded_by_frames() {
+    // 65536 chunks is the node's budget; the 65537th must be refused even inside the byte cap.
+    let limits = Limits {
+        io_budget: Duration::from_secs(5),
+        ..fast()
+    };
+    let (mut c, h) = scripted(limits, |far, id| {
+        let payload = proto::encode_file_chunk(b"x").unwrap();
+        for _ in 0..65_537 {
+            if proto::write_frame(far, id, proto::FILE_CHUNK, &payload).is_err() {
+                break;
+            }
+        }
+    });
+    let err = c.get("/x", 1 << 20).unwrap_err();
+    assert!(
+        matches!(&err, ProtoError::BadFrame(why) if *why == "too many file chunks"),
+        "got {err}"
+    );
     h.join().unwrap();
 }
 
@@ -783,6 +944,36 @@ fn a_put_with_more_bytes_than_declared_is_refused() {
 }
 
 #[test]
+fn a_put_with_no_room_for_a_temp_name_is_refused() {
+    let dir = tmpdir("longname");
+    // 240 bytes + a ~60-byte temp suffix exceeds NAME_MAX (255), so the temp file cannot exist
+    // in this directory. Refused as a bad argument instead of failing after the stream starts.
+    let path = dir.join("a".repeat(240));
+    let (mut peer, h) = server_with(
+        Fake {
+            calls: Mutex::new(Vec::new()),
+        },
+        Policy::default(),
+    );
+    put_begin(&mut peer, 1, &path, 1);
+    proto::write_frame(
+        &mut peer,
+        1,
+        proto::PUT_DATA,
+        &proto::encode_file_chunk(b"x").unwrap(),
+    )
+    .unwrap();
+    proto::write_frame(&mut peer, 1, proto::PUT_END, &[]).unwrap();
+    let (_, err) = read_error(&mut peer);
+    assert_eq!(err.code, proto::code::BAD_ARG, "{}", err.message);
+    assert!(!path.exists(), "a refused put left a file");
+    assert!(temp_names(&dir).is_empty(), "a temp file leaked");
+    drop(peer);
+    h.join().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_put_frame_for_another_request_is_refused() {
     let dir = tmpdir("putid");
     let path = dir.join("id.bin");
@@ -911,7 +1102,15 @@ fn get_refuses_a_fifo_instead_of_blocking_forever() {
         },
         Policy::default(),
     );
-    let mut c = Client::new(peer);
+    // A short budget: if `open` blocks on the FIFO (no O_NONBLOCK) this test fails on the timeout,
+    // not on a 30 s wall.
+    let mut c = Client::with_limits(
+        peer,
+        Limits {
+            io_budget: Duration::from_secs(1),
+            ..Limits::default()
+        },
+    );
     let started = Instant::now();
     let err = c.get(path.to_str().unwrap(), 64).unwrap_err();
     assert!(

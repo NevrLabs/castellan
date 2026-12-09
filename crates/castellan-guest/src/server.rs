@@ -274,6 +274,10 @@ impl TempFile {
     }
 
     /// Sync, then rename into place; the parent directory is synced so the rename survives.
+    ///
+    /// A failure to open or sync the directory after a successful rename is deliberately not an
+    /// error in A0: the bytes are already at the final path and the node gets `OK`. A3's
+    /// snapshot path decides whether an unproven-durable rename must fail instead.
     fn commit(mut self, target: &Path) -> io::Result<()> {
         if let Some(f) = self.file.take() {
             f.sync_all()?;
@@ -298,6 +302,16 @@ impl Drop for TempFile {
     }
 }
 
+/// The temp name is the target name plus a suffix, so a target at the name-length limit has no
+/// room for a temp file in the same directory. Refused as a bad argument rather than letting
+/// `O_EXCL` fail with `ENAMETOOLONG` after the node has started streaming.
+fn temp_name_too_long(target: &Path, id: u64) -> bool {
+    const NAME_MAX_255: usize = 255;
+    temp_path(target, id)
+        .file_name()
+        .is_some_and(|n| n.as_encoded_bytes().len() > NAME_MAX_255)
+}
+
 fn run_put<S: Read + Write>(
     s: &mut S,
     id: u64,
@@ -310,6 +324,11 @@ fn run_put<S: Read + Write>(
     let mut temp: Option<TempFile> = None;
     if begin.path.is_empty() || declared > policy.max_put || target.file_name().is_none() {
         failure = Some((code::BAD_ARG, "unusable path or size".to_owned()));
+    } else if temp_name_too_long(target, id) {
+        failure = Some((
+            code::BAD_ARG,
+            "target name leaves no room for a temp file".to_owned(),
+        ));
     } else {
         match TempFile::create(target, id, begin.mode) {
             Ok(t) => temp = Some(t),

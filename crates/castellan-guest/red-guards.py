@@ -15,10 +15,10 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 # id, file, old, new, [(test binary, exact test name)], seconds before "still running" counts
 MUTATIONS = [
     (
-        "M1 every read gets a wall-clock deadline from the transport",
+        "M1 a read that stops sends hits the operation deadline (poll timeout is the time left)",
         "src/client.rs",
-        "        std::os::unix::net::UnixStream::set_read_timeout(self, timeout)",
-        "        let _ = (self, timeout);\n        Ok(())",
+        "            let ms = left.as_millis().min(i32::MAX as u128) as i32;",
+        "            let ms = 60_000;",
         [("guards", "a_peer_that_stops_sending_hits_the_deadline")],
         60,
     ),
@@ -74,7 +74,10 @@ MUTATIONS = [
         "src/client.rs",
         "                    if exit.stdout_total < kept_out || exit.stderr_total < kept_err {",
         "                    if false && (exit.stdout_total < kept_out || exit.stderr_total < kept_err) {",
-        [("guards", "an_exit_total_smaller_than_the_bytes_that_arrived_is_refused")],
+        [
+            ("guards", "an_exit_total_smaller_than_the_bytes_that_arrived_is_refused"),
+            ("guards", "an_exit_stderr_total_smaller_than_the_bytes_that_arrived_is_refused"),
+        ],
         60,
     ),
     (
@@ -283,6 +286,109 @@ MUTATIONS = [
         "src/exec.rs",
         "        if now >= drain_deadline {\n            drain_uncertain = true;\n            break;\n        }",
         "        if false && now >= drain_deadline {\n            drain_uncertain = true;\n            break;\n        }",
+        [("escapes", "a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed")],
+        90,
+    ),
+    (
+        "N1 a pipe at EOF is removed from the poll set",
+        "src/exec.rs",
+        "                    self.eof = true;\n"
+        "                    // A closed pipe reports POLLHUP on every poll. Stop polling it, or the loop\n"
+        "                    // wakes immediately for ever while the other pipe is still open.\n"
+        "                    self.fd = -1;",
+        "                    self.eof = true;",
+        [("spin", "a_closed_output_pipe_does_not_spin_the_poll_loop")],
+        60,
+    ),
+    (
+        "N2 every poll waits only for the time left of one operation deadline",
+        "src/client.rs",
+        "            let left = self.left()?;",
+        "            let left = Duration::from_secs(60);",
+        [
+            ("guards", "a_guest_that_trickles_a_frame_hits_the_operation_deadline"),
+            ("guards", "a_guest_that_reads_a_put_slowly_hits_the_operation_deadline"),
+        ],
+        30,
+    ),
+    (
+        "N3 the EXEC_CHUNK decoder refuses trailing bytes",
+        "src/proto.rs",
+        "    let data = d.bytes(CHUNK)?;\n    d.end()?;\n    Ok((which, data))",
+        "    let data = d.bytes(CHUNK)?;\n    Ok((which, data))",
+        [("guards", "chunk_decoders_refuse_trailing_bytes")],
+        60,
+    ),
+    (
+        "N3 the FILE_CHUNK decoder refuses trailing bytes",
+        "src/proto.rs",
+        "    let data = d.bytes(CHUNK)?;\n    d.end()?;\n    Ok(data)",
+        "    let data = d.bytes(CHUNK)?;\n    Ok(data)",
+        [("guards", "chunk_decoders_refuse_trailing_bytes")],
+        60,
+    ),
+    (
+        "N10 the stderr truncation flag must agree with the stderr totals",
+        "src/client.rs",
+        "                        || exit.stderr_truncated != (exit.stderr_total > kept_err)",
+        "                        || false && exit.stderr_truncated != (exit.stderr_total > kept_err)",
+        [("guards", "a_stderr_truncation_flag_that_contradicts_the_totals_is_refused")],
+        60,
+    ),
+    (
+        "N10 get refuses an unexpected response kind",
+        "src/client.rs",
+        '                _ => return Err(self.fault(ProtoError::BadFrame("unexpected response to get"))),',
+        "                _ => return Ok(Vec::new()),",
+        [("guards", "get_refuses_an_unexpected_response_kind")],
+        60,
+    ),
+    (
+        "N10 get refuses an empty file chunk",
+        "src/client.rs",
+        "                    if data.is_empty() {\n"
+        '                        return Err(self.fault(ProtoError::BadFrame("empty file chunk")));\n'
+        "                    }",
+        "                    if false && data.is_empty() {\n"
+        '                        return Err(self.fault(ProtoError::BadFrame("empty file chunk")));\n'
+        "                    }",
+        [("guards", "get_refuses_an_empty_file_chunk")],
+        60,
+    ),
+    (
+        "N10 get bounds the number of file chunks",
+        "src/client.rs",
+        "                proto::FILE_CHUNK => {\n"
+        "                    chunks += 1;\n"
+        "                    if chunks > MAX_CHUNKS {",
+        "                proto::FILE_CHUNK => {\n"
+        "                    chunks += 1;\n"
+        "                    if false && chunks > MAX_CHUNKS {",
+        [("guards", "an_endless_file_chunk_stream_is_bounded_by_frames")],
+        60,
+    ),
+    (
+        "N10 expect_ok refuses an unexpected response kind",
+        "src/client.rs",
+        '            _ => Err(self.fault(ProtoError::BadFrame("unexpected response"))),',
+        "            _ => Ok(0),",
+        [("guards", "put_refuses_an_unexpected_response_kind")],
+        60,
+    ),
+    (
+        "N10 get opens with O_NONBLOCK too",
+        "src/server.rs",
+        "        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)",
+        "        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)",
+        [("guards", "get_refuses_a_fifo_instead_of_blocking_forever")],
+        45,
+    ),
+    (
+        "N5 the escape test's descriptor assertion is load-bearing (injected leak)",
+        "src/exec.rs",
+        "    Ok(Outcome {\n        code: status.code(),",
+        '    std::mem::forget(std::fs::File::open("/dev/null").unwrap());\n'
+        "    Ok(Outcome {\n        code: status.code(),",
         [("escapes", "a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed")],
         90,
     ),

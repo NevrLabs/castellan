@@ -56,9 +56,11 @@ fn main() {
             }
         };
         // A node that stops reading must not keep a child alive past its deadline: every frame
-        // write gives up after this bound, which ends the connection.
+        // write gives up after this bound, which ends the connection. Without the bound the
+        // connection would be served unbounded, so a failure to set it drops the connection.
         if let Err(e) = conn.set_write_timeout(Some(Duration::from_secs(5))) {
-            eprintln!("castellan-agent: cannot set write timeout: {e}");
+            eprintln!("castellan-agent: cannot set write timeout, dropping the connection: {e}");
+            continue;
         }
         if let Err(e) = serve(&mut conn, &hooks, &policy) {
             eprintln!("castellan-agent: connection ended: {e}");

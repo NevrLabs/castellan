@@ -75,7 +75,7 @@ with open(os.path.expanduser("~/.cache/hermes-verification.lock")) as lock:
     try:
         rc = sh("date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && "
                 "cargo-zigbuild --version 2>/dev/null; zig version 2>/dev/null; true")
-        if not rc and MODE == "gate":
+        if not rc and MODE in ("gate", "red"):
             rc = sh("shasum -a 256 Cargo.toml Cargo.lock src/*.rs src/bin/*.rs tests/*.rs gate.sh red-guards.py")
         for step in STEPS:
             if rc:

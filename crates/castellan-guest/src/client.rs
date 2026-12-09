@@ -2,11 +2,14 @@
 //!
 //! Bounds are the client's own, not the guest's: a cap the guest claims to honour is not a cap.
 //!
-//! Every operation runs under a wall-clock deadline enforced through the transport, and every
-//! operation is bounded in bytes and frames. The first fault that is not a peer refusal poisons
-//! the client: framing cannot be resynchronised, so a poisoned connection is never reused.
+//! Every operation runs under one absolute wall-clock deadline over a non-blocking transport:
+//! each read and each write first polls for at most the time left, so a peer that trickles a byte
+//! just inside each call cannot stretch an operation without limit. Every operation is also
+//! bounded in bytes and frames. The first fault that is not a peer refusal poisons the client:
+//! framing cannot be resynchronised, so a poisoned connection is never reused.
 
 use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, RawFd};
 use std::time::{Duration, Instant};
 
 use crate::proto::{
@@ -40,22 +43,126 @@ impl Default for Limits {
 /// Most chunk frames one operation may receive before the peer is refused.
 const MAX_CHUNKS: usize = 1 << 16;
 
-/// The transport must be able to bound a read or a write in wall-clock time.
+/// The transport must expose its descriptor so the client can wait on it with a deadline.
 ///
-/// A peer that stops sending can otherwise pin the node thread forever; a peer that stops
-/// reading can pin a write. `None` clears the timeout.
+/// Socket timeouts (`SO_RCVTIMEO`/`SO_SNDTIMEO`) bound one syscall at best — on macOS a blocking
+/// write kept alive by a reader that drains one byte at a time outlives its timeout — so the
+/// client makes the socket non-blocking and polls with the time left instead.
 pub trait Transport: Read + Write {
-    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
-    fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
+    fn as_raw_fd(&self) -> RawFd;
 }
 
 impl Transport for std::os::unix::net::UnixStream {
-    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        std::os::unix::net::UnixStream::set_read_timeout(self, timeout)
+    fn as_raw_fd(&self) -> RawFd {
+        AsRawFd::as_raw_fd(self)
+    }
+}
+
+/// A stream whose every read and every write is bounded by one absolute deadline.
+struct Bounded<'a, S: Transport> {
+    stream: &'a mut S,
+    deadline: Instant,
+}
+
+impl<S: Transport> Bounded<'_, S> {
+    fn left(&self) -> io::Result<Duration> {
+        let now = Instant::now();
+        if now >= self.deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "operation deadline elapsed",
+            ));
+        }
+        // A sub-millisecond remainder truncates to zero, which poll would read as "return at
+        // once"; one millisecond is the smallest honest bound.
+        Ok((self.deadline - now).max(Duration::from_millis(1)))
     }
 
-    fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        std::os::unix::net::UnixStream::set_write_timeout(self, timeout)
+    /// Wait for `events` for at most the time left; an expired deadline is refused first.
+    fn wait(&self, events: libc::c_short) -> io::Result<()> {
+        loop {
+            let left = self.left()?;
+            let ms = left.as_millis().min(i32::MAX as u128) as i32;
+            let mut fd = libc::pollfd {
+                fd: self.stream.as_raw_fd(),
+                events,
+                revents: 0,
+            };
+            let rc = unsafe { libc::poll(&mut fd, 1, ms) };
+            if rc == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "operation deadline elapsed",
+                ));
+            }
+            if rc < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(e);
+            }
+            return Ok(());
+        }
+    }
+}
+
+impl<S: Transport> Read for Bounded<'_, S> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            self.wait(libc::POLLIN)?;
+            match self.stream.read(buf) {
+                // Readiness is not a promise (and the socket is non-blocking): wait again.
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                r => return r,
+            }
+        }
+    }
+}
+
+impl<S: Transport> Write for Bounded<'_, S> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        loop {
+            self.wait(libc::POLLOUT)?;
+            match self.stream.write(buf) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                r => return r,
+            }
+        }
+    }
+
+    // The transport is unbuffered, so a flush neither blocks nor needs a fresh bound.
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+/// Make the socket non-blocking so no single read or write can outlive the deadline.
+fn set_nonblocking(fd: RawFd) -> io::Result<()> {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if flags & libc::O_NONBLOCK == 0
+        && unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// A per-syscall timeout surfacing as an I/O error is the operation deadline, not a fault.
+fn deadline_error(e: ProtoError) -> ProtoError {
+    match e {
+        ProtoError::Io(inner)
+            if matches!(
+                inner.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+            ) =>
+        {
+            ProtoError::Timeout
+        }
+        e => e,
     }
 }
 
@@ -80,6 +187,7 @@ pub struct Client<S: Transport> {
     limits: Limits,
     next: u64,
     poisoned: bool,
+    nonblocking: bool,
 }
 
 fn exec_budget(deadline_ms: u32, grace: Duration) -> Duration {
@@ -93,6 +201,7 @@ impl<S: Transport> Client<S> {
             limits: Limits::default(),
             next: 0,
             poisoned: false,
+            nonblocking: false,
         }
     }
 
@@ -102,6 +211,7 @@ impl<S: Transport> Client<S> {
             limits,
             next: 0,
             poisoned: false,
+            nonblocking: false,
         }
     }
 
@@ -137,34 +247,50 @@ impl<S: Transport> Client<S> {
         e
     }
 
-    fn write_frame(&mut self, id: u64, kind: u8, payload: &[u8]) -> Result<(), ProtoError> {
-        proto::write_frame(&mut self.stream, id, kind, payload).map_err(|e| self.fault(e))
-    }
-
-    /// Refresh the socket timeout to the time left, and refuse an expired deadline.
-    fn arm(&mut self, deadline: Instant) -> Result<(), ProtoError> {
-        let now = Instant::now();
-        if now >= deadline {
-            return Err(self.fault(ProtoError::Timeout));
+    /// Put the transport in non-blocking mode once; a failure removes the only deadline bound.
+    fn ready(&mut self) -> Result<(), ProtoError> {
+        if self.nonblocking {
+            return Ok(());
         }
-        let left = deadline - now;
-        // A sub-millisecond remainder truncates to a zero `timeval`, which macOS rejects with
-        // EINVAL; one millisecond is the smallest honest bound.
-        let left = left.max(Duration::from_millis(1));
-        match self.stream.set_read_timeout(Some(left)) {
-            Ok(()) => Ok(()),
-            // macOS refuses SO_RCVTIMEO once the peer has closed (EINVAL). The next read is EOF
-            // immediately, so this cannot pin the thread; anything else is a transport fault.
-            Err(e) if e.kind() == io::ErrorKind::InvalidInput => Ok(()),
+        match set_nonblocking(self.stream.as_raw_fd()) {
+            Ok(()) => {
+                self.nonblocking = true;
+                Ok(())
+            }
             Err(e) => Err(self.fault(ProtoError::Io(e))),
         }
     }
 
+    fn write_frame(
+        &mut self,
+        id: u64,
+        kind: u8,
+        payload: &[u8],
+        deadline: Instant,
+    ) -> Result<(), ProtoError> {
+        self.ready()?;
+        let written = {
+            let mut bounded = Bounded {
+                stream: &mut self.stream,
+                deadline,
+            };
+            proto::write_frame(&mut bounded, id, kind, payload)
+        };
+        written.map_err(|e| self.fault(deadline_error(e)))
+    }
+
     /// Read the frame that answers `id`, refusing anything else.
     fn response(&mut self, id: u64, deadline: Instant) -> Result<proto::Frame, ProtoError> {
-        self.arm(deadline)?;
-        let frame = proto::read_frame(&mut self.stream, self.limits.max_frame)
-            .map_err(|e| self.fault(e))?;
+        self.ready()?;
+        let max_frame = self.limits.max_frame;
+        let read = {
+            let mut bounded = Bounded {
+                stream: &mut self.stream,
+                deadline,
+            };
+            proto::read_frame(&mut bounded, max_frame)
+        };
+        let frame = read.map_err(|e| self.fault(deadline_error(e)))?;
         if frame.id != id {
             return Err(self.fault(ProtoError::BadFrame("response for another request")));
         }
@@ -209,14 +335,11 @@ impl<S: Transport> Client<S> {
     {
         self.ensure_live()?;
         let budget = exec_budget(req.deadline_ms, self.limits.exec_grace);
-        self.stream
-            .set_write_timeout(Some(budget))
-            .map_err(|e| self.fault(ProtoError::Io(e)))?;
+        let deadline = Instant::now() + budget;
         let id = self.id();
         let payload = req.encode()?;
-        self.write_frame(id, proto::EXEC, &payload)?;
+        self.write_frame(id, proto::EXEC, &payload, deadline)?;
 
-        let deadline = Instant::now() + budget;
         let out_cap = (req.stdout_cap as usize).min(self.limits.max_output);
         let err_cap = (req.stderr_cap as usize).min(self.limits.max_output);
         let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -293,9 +416,7 @@ impl<S: Transport> Client<S> {
         if data.len() as u64 > proto::MAX_PUT || data.len() > self.limits.max_file {
             return Err(ProtoError::BadPayload("file too large"));
         }
-        self.stream
-            .set_write_timeout(Some(self.limits.io_budget))
-            .map_err(|e| self.fault(ProtoError::Io(e)))?;
+        let deadline = Instant::now() + self.limits.io_budget;
         let id = self.id();
         let begin = PutBegin {
             path: path.to_owned(),
@@ -303,30 +424,27 @@ impl<S: Transport> Client<S> {
             len: data.len() as u64,
         };
         let payload = begin.encode()?;
-        self.write_frame(id, proto::PUT_BEGIN, &payload)?;
+        self.write_frame(id, proto::PUT_BEGIN, &payload, deadline)?;
         for chunk in data.chunks(proto::CHUNK) {
             let payload = proto::encode_file_chunk(chunk)?;
-            self.write_frame(id, proto::PUT_DATA, &payload)?;
+            self.write_frame(id, proto::PUT_DATA, &payload, deadline)?;
         }
-        self.write_frame(id, proto::PUT_END, &[])?;
-        self.expect_ok(id, Instant::now() + self.limits.io_budget)
+        self.write_frame(id, proto::PUT_END, &[], deadline)?;
+        self.expect_ok(id, deadline)
     }
 
     /// Read one file back, refusing more than `max` (clamped to the node's own file bound).
     pub fn get(&mut self, path: &str, max: usize) -> Result<Vec<u8>, ProtoError> {
         self.ensure_live()?;
         let max = max.min(self.limits.max_file);
-        self.stream
-            .set_write_timeout(Some(self.limits.io_budget))
-            .map_err(|e| self.fault(ProtoError::Io(e)))?;
+        let deadline = Instant::now() + self.limits.io_budget;
         let id = self.id();
         let req = GetReq {
             path: path.to_owned(),
         };
         let payload = req.encode()?;
-        self.write_frame(id, proto::GET, &payload)?;
+        self.write_frame(id, proto::GET, &payload, deadline)?;
 
-        let deadline = Instant::now() + self.limits.io_budget;
         let mut out = Vec::new();
         let mut chunks = 0usize;
         loop {
@@ -368,26 +486,20 @@ impl<S: Transport> Client<S> {
 
     pub fn reset_identity(&mut self) -> Result<(), ProtoError> {
         self.ensure_live()?;
-        self.stream
-            .set_write_timeout(Some(self.limits.io_budget))
-            .map_err(|e| self.fault(ProtoError::Io(e)))?;
+        let deadline = Instant::now() + self.limits.io_budget;
         let id = self.id();
-        self.write_frame(id, proto::RESET_IDENTITY, &[])?;
-        self.expect_ok(id, Instant::now() + self.limits.io_budget)
-            .map(|_| ())
+        self.write_frame(id, proto::RESET_IDENTITY, &[], deadline)?;
+        self.expect_ok(id, deadline).map(|_| ())
     }
 
     pub fn quiesce(&mut self, action: QuiesceAction) -> Result<(), ProtoError> {
         self.ensure_live()?;
-        self.stream
-            .set_write_timeout(Some(self.limits.io_budget))
-            .map_err(|e| self.fault(ProtoError::Io(e)))?;
+        let deadline = Instant::now() + self.limits.io_budget;
         let id = self.id();
         let mut e = Enc::new();
         e.u8(action.as_u8());
-        self.write_frame(id, proto::QUIESCE, &e.finish())?;
-        self.expect_ok(id, Instant::now() + self.limits.io_budget)
-            .map(|_| ())
+        self.write_frame(id, proto::QUIESCE, &e.finish(), deadline)?;
+        self.expect_ok(id, deadline).map(|_| ())
     }
 }
 

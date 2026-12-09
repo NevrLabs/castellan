@@ -83,25 +83,34 @@ where
         .stderr(Stdio::piped())
         .process_group(0);
     let mut child = cmd.spawn()?;
-    let pid = child
-        .id()
-        .try_into()
-        .map_err(|_| io::Error::other("child pid out of range"))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| io::Error::other("no stdout pipe"))?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| io::Error::other("no stderr pipe"))?;
-
-    let mut out = Pipe::new(stdout, Out::Stdout, spec.stdout_cap)?;
-    let mut err = Pipe::new(stderr, Out::Stderr, spec.stderr_cap)?;
+    let pid = match i32::try_from(child.id()) {
+        Ok(pid) => pid,
+        Err(_) => {
+            // Nothing has been built that could reap this child yet: do it here.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::other("child pid out of range"));
+        }
+    };
+    // The group exists before any fallible pipe setup, so every `?` below drops a `Group` that
+    // kills and reaps the child instead of dropping a bare `Child` (which does neither).
     let mut group = Group {
         child: Some(child),
         pid,
     };
+    let stdout = group
+        .child
+        .as_mut()
+        .and_then(|c| c.stdout.take())
+        .ok_or_else(|| io::Error::other("no stdout pipe"))?;
+    let stderr = group
+        .child
+        .as_mut()
+        .and_then(|c| c.stderr.take())
+        .ok_or_else(|| io::Error::other("no stderr pipe"))?;
+
+    let mut out = Pipe::new(stdout, Out::Stdout, spec.stdout_cap)?;
+    let mut err = Pipe::new(stderr, Out::Stderr, spec.stderr_cap)?;
 
     let deadline = Instant::now() + spec.deadline;
     let driven = drive(&mut group, &mut out, &mut err, &mut sink, deadline);
@@ -218,6 +227,9 @@ impl<P: Read + AsRawFd> Pipe<P> {
             match self.io.read(&mut buf) {
                 Ok(0) => {
                     self.eof = true;
+                    // A closed pipe reports POLLHUP on every poll. Stop polling it, or the loop
+                    // wakes immediately for ever while the other pipe is still open.
+                    self.fd = -1;
                     return Ok(());
                 }
                 Ok(n) => {

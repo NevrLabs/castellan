@@ -486,6 +486,7 @@ pub fn decode_chunk(b: &[u8]) -> Result<(Out, &[u8]), ProtoError> {
     let mut d = Dec::new(b);
     let which = Out::from_u8(d.u8()?)?;
     let data = d.bytes(CHUNK)?;
+    d.end()?;
     Ok((which, data))
 }
 
@@ -497,7 +498,10 @@ pub fn encode_file_chunk(data: &[u8]) -> Result<Vec<u8>, ProtoError> {
 }
 
 pub fn decode_file_chunk(b: &[u8]) -> Result<&[u8], ProtoError> {
-    Dec::new(b).bytes(CHUNK)
+    let mut d = Dec::new(b);
+    let data = d.bytes(CHUNK)?;
+    d.end()?;
+    Ok(data)
 }
 
 /// `EXEC_EXIT`: the whole outcome of one exec.
