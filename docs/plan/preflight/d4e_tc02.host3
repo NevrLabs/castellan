@@ -1,0 +1,29 @@
+disk dm-0           reads=3         writes=8282      io_ticks_ms=10576    util_pct=17.6
+disk dm-10          reads=0         writes=223       io_ticks_ms=2726     util_pct=4.5
+disk dm-12          reads=221       writes=1836      io_ticks_ms=2110     util_pct=3.5
+disk dm-17          reads=0         writes=36        io_ticks_ms=150      util_pct=0.2
+disk dm-2           reads=5         writes=2404      io_ticks_ms=1281     util_pct=2.1
+disk dm-20          reads=30        writes=1684      io_ticks_ms=2978     util_pct=5.0
+disk dm-3           reads=0         writes=132       io_ticks_ms=1        util_pct=0.0
+disk dm-4           reads=251       writes=4536      io_ticks_ms=7263     util_pct=12.1
+disk dm-5           reads=251       writes=4525      io_ticks_ms=7241     util_pct=12.1
+disk dm-9           reads=0         writes=737       io_ticks_ms=844      util_pct=1.4
+disk nvme0n1        reads=289       writes=5293      io_ticks_ms=5976     util_pct=10.0
+disk nvme0n1p3      reads=289       writes=5293      io_ticks_ms=7866     util_pct=13.1
+disk sda            reads=25        writes=6953      io_ticks_ms=9621     util_pct=16.0
+swap: pswpin/min=5 pswpout/min=0
+== SMART nvme0n1
+Temperature:                        54 Celsius
+Available Spare:                    100%
+Available Spare Threshold:          32%
+Percentage Used:                    67%
+Power On Hours:                     4,274
+Unsafe Shutdowns:                   177
+Warning  Comp. Temperature Time:    0
+Critical Comp. Temperature Time:    0
+  nvme error-log entries matching 'error': 2
+== SMART sda
+  9 Power_On_Hours          0x0032   100   100   050    Old_age   Always       -       1146
+177 Wear_Leveling_Count     0x0032   100   100   050    Old_age   Always       -       0
+181 Program_Fail_Cnt_Total  0x0032   100   100   050    Old_age   Always       -       0
+194 Temperature_Celsius     0x0022   100   100   050    Old_age   Always       -       46

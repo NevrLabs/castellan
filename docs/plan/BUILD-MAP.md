@@ -169,6 +169,29 @@ Measurement 2026-12-10 23:50-23:54 WIB (`d3_run.sh 60 3`, all three members in t
 
 **Verdict: D4 measurement FAILED. Rule (a) failed on fxk3s-01 in all three windows and on fxk3s-03 in two of three; rule (c) also fails now (headroom slipped under the 6 GiB floor). STOP, per D4: no VM created, nothing changed, no thresholds relaxed, no host shopping.** Comparing with D3 (2026-12-09): fxk3s-02 improved (was 10.04/8.56/19.53), fxk3s-01 is still 11-22 ms, fxk3s-03 improved but still bursts to 47 ms — the per-operation storage latency is chronic, not transient. The decision back to the owner: accept a lower VM cap or a lower floor, accept the risk at current numbers, or leave the live half parked until the storage cause is fixed.
 
+### D4 diagnostics: why fxk3s-01 fails while fxk3s-02 passes (read-only, 2026-12-11 00:10-00:20 WIB)
+
+Setup: both etcd guests sit on **local-lvm thinpool → nvme0n1p3**, not Ceph RBD (Ceph OSDs live on separate `/dev/sda` SATA disks on each thinkcentre). Both NVMe drives are the same model (TEAM TM8FP6256G). No vzdump/PBS/backup tasks intersected the D3 or D4 windows (`/cluster/tasks` checked on both hosts). Raw captures: [d3_run_d4.out](preflight/d3_run_d4.out) (D4 windows), scratch `d4e_*` (correlated window + SMART; copied into [preflight/d4e_diagnostics.md](preflight/d4e_diagnostics.md)).
+
+| Evidence (correlated 60 s window, 17:19Z) | tc01 (fxk3s-01) | tc02 (fxk3s-02) |
+|---|---|---|
+| WAL fsync mean | **11.00 ms** (n=262) | **5.64 ms** (n=301) |
+| Guest virtio write time per write (window 1) | 5.49 ms (1908 w) | 2.81 ms (2027 w) |
+| NVMe writes in window / io_ticks | 3,257 w / 6,160 ms | 5,293 w / 5,976 ms |
+| NVMe per-op service time | **2.17 ms/op** | **1.49 ms/op** |
+| NVMe utilisation | 10.3 % | 10.0 % |
+| NVMe SMART Percentage Used (wear) | **93 %** (6,207 h, 51 °C) | **67 %** (4,274 h, 54 °C) |
+| Thermal throttle events / spare | 0 / 100 % | 0 / 100 % |
+| Swap churn in window | ~4 pages/min | ~5 pages/min |
+| Running VMs on host | fxk3s-01 8G, talos 16G | fxk3s-02 8G, fxk3s-w2 8G, hasst 4G, rivet-spike 3G |
+| Ceph OSD writes in window (sda) | 110 MB/min (osd.3) | 172 MB/min (osd.2) |
+
+**Verdict: hardware wear, not competing load.** tc01's NVMe serves each op ~1.5x slower than tc02's identical drive **while doing less work** (3,257 vs 5,293 writes) at equal utilisation (~10-12 %), and the whole stack tracks it: guest write time 2x, fsync 2x, across four independent windows on two days. SMART rules out throttling (0 events) and spare-block exhaustion (100 %), and points at wear: **93 % Percentage Used on tc01 vs 67 % on tc02** — the same drive model ageing differently. Load is exonerated as the discriminator: tc02 runs MORE VMs and MORE Ceph traffic yet passes; Ceph lives on sda (separate device); swap churn is trivial on both; no backups ran in any window. fxk3s-03 (akasha rpool) is mixed (8-47 ms; 16.94 ms in the correlated window).
+
+**Could tc01 pass if the competing load moved? Unlikely.** At 10 % utilisation with almost no swap churn its per-op floor is already 11 ms; removing talos's 16 GiB would trim the burst spikes (the 21.7 ms window) but the wear-level gap is intrinsic to the device. The durable fix is replacing tc01's NVMe or retiring it from latency-sensitive duty — hardware spend, so it is an owner decision. Moving etcd's disk to the SATA SSD is not a fix (same class, and sda carries the OSD).
+
+**Collateral findings (flagging, no action taken):** (1) tc02's drive is the same model at 67 % wear — the same degradation will likely appear there; plan NVMe replacement for the whole thinkcentre fleet. (2) Both drives show ~178 unsafe shutdowns. (3) The Ceph cluster is `HEALTH_WARN` on all three OSDs (slow BlueStore ops, 2 stalled BlueFS db reads) — separate issue, affects RBD users, not this gate. (4) `Vault-Proxmox` NFS is 96 % full. Nothing on any host was changed.
+
 ## Out of scope for these lanes
 
 The following stay out of scope for these lanes.

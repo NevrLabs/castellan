@@ -1,0 +1,15 @@
+fxk3s-01 win=1 start=2026-12-10T17:19:09+00:00 wal_fsync n=262 mean_ms=11.00 rq_mean_max=0.52 0 load=1.53
+fxk3s-02 win=1 start=2026-12-10T17:19:08+00:00 wal_fsync n=301 mean_ms=5.64 rq_mean_max=0.72 0 load=1.29
+fxk3s-03 win=1 start=2026-12-10T17:19:08+00:00 wal_fsync n=251 mean_ms=16.94 rq_mean_max=0.28 0 load=0.97
+2026-12-11T00:18:09+07:00
+MemTotal:       40960536 kB
+MemAvailable:   10084340 kB
+SwapTotal:      18628736 kB
+SwapFree:       14060908 kB
+some avg10=12.79 avg60=13.13 avg300=14.28 total=1013504729965
+some avg10=2.03 avg60=5.18 avg300=7.10 total=262648367106
+3.87 3.41 3.24 10/876 952650
+      3001 fxk3s-01             running    8192              64.00 3153      
+      6969 talos                running    16384             48.00 4984      
+      6970 fxcompute-01         stopped    16384             96.00 0         
+      7000 castellan-linux-template stopped    1024               8.00 0         
