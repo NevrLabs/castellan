@@ -4652,6 +4652,8 @@ async fn a_lease_that_expires_while_serving_is_revoked_and_destroyed() {
         db.clone(),
         fake.clone(),
         Duration::from_millis(50),
+        castellan_api::http::HEADER_READ_TIMEOUT,
+        castellan_api::http::MAX_CONNECTIONS,
     ));
     // Let the server start and run a few ticks with the lease still live.
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -4711,6 +4713,8 @@ async fn a_panicking_adapter_does_not_stop_the_sweep_loop() {
         db,
         fake.clone(),
         Duration::from_millis(50),
+        castellan_api::http::HEADER_READ_TIMEOUT,
+        castellan_api::http::MAX_CONNECTIONS,
     ));
     // Two attempts on the same row: the first pass panicked, and expiry kept running.
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -5402,6 +5406,8 @@ async fn a_failed_reconcile_refuses_to_serve() {
             db,
             Arc::new(FakeAdapter::new()),
             Duration::from_secs(30),
+            castellan_api::http::HEADER_READ_TIMEOUT,
+            castellan_api::http::MAX_CONNECTIONS,
         ),
     )
     .await;
@@ -5447,6 +5453,8 @@ async fn a_request_is_not_answered_while_the_catalog_is_wedged() {
         db,
         Arc::new(FakeAdapter::new()),
         Duration::from_secs(5),
+        castellan_api::http::HEADER_READ_TIMEOUT,
+        castellan_api::http::MAX_CONNECTIONS,
     ));
     wait_for_claim_blocked(&client).await;
 
@@ -5509,6 +5517,8 @@ async fn the_listener_accepts_nothing_until_the_startup_sweep_finishes() {
         db,
         Arc::new(FakeAdapter::new()),
         Duration::from_secs(5),
+        castellan_api::http::HEADER_READ_TIMEOUT,
+        castellan_api::http::MAX_CONNECTIONS,
     ));
     wait_for_claim_blocked(&client).await;
 
@@ -5810,6 +5820,8 @@ async fn serve_refuses_a_dead_clock() {
             dead,
             Arc::new(FakeAdapter::new()),
             Duration::from_secs(30),
+            castellan_api::http::HEADER_READ_TIMEOUT,
+            castellan_api::http::MAX_CONNECTIONS,
         ),
     )
     .await;
@@ -5882,6 +5894,8 @@ async fn a_second_control_plane_refuses_the_catalog() {
             second,
             Arc::new(FakeAdapter::new()),
             Duration::from_secs(30),
+            castellan_api::http::HEADER_READ_TIMEOUT,
+            castellan_api::http::MAX_CONNECTIONS,
         ),
     )
     .await;
@@ -5928,6 +5942,8 @@ async fn a_reconciled_row_has_its_guest_stopped() {
         db,
         fake.clone(),
         Duration::from_secs(30),
+        castellan_api::http::HEADER_READ_TIMEOUT,
+        castellan_api::http::MAX_CONNECTIONS,
     ));
     tokio::time::timeout(Duration::from_secs(10), async {
         while fake.is_running("sb-snap") {
@@ -6254,4 +6270,69 @@ async fn a_resource_class_is_validated_at_mint_create_and_branch() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "branch: {out}");
     assert_eq!(out["error"], "invalid_resource_class");
+}
+
+/// m7: the shipped listener uses the shipped limits. The unit checks drive `serve_http` with
+/// their own small values, which witnesses the mechanism but not the wiring; this one goes
+/// through `serve`, the entry `main` uses, so a `serve` that passed an hour and no cap fails it
+/// (red cases `serve-with-cap-unbounded` and `serve-with-timeout-unbounded`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_shipped_listener_uses_the_m7_limits() {
+    use std::time::Instant;
+    use tokio::io::AsyncReadExt;
+
+    let url = fresh_db().await;
+    // The schema exists only after a `Db::open`; seed into it, not into an empty database.
+    let db = Db::open(&url).await.unwrap();
+    seed(&url).await;
+    let listener = castellan_api::http::bind("127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(castellan_api::http::serve(
+        listener,
+        db,
+        Arc::new(FakeAdapter::new()),
+    ));
+    // `serve` reconciles and sweeps before it accepts; wait for the first accepted connection.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if tokio::net::TcpStream::connect(addr).await.is_ok() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "serve never listened");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // The readiness probe closed itself; give the loop a moment to free its permit.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // Hold every permit with a socket that never sends a request.
+    let mut held = Vec::new();
+    for _ in 0..castellan_api::http::MAX_CONNECTIONS {
+        held.push(tokio::net::TcpStream::connect(addr).await.unwrap());
+    }
+    let created = Instant::now();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // One past the cap is closed at once instead of queued: the loop never waits for a slot.
+    let mut extra = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let mut buf = [0u8; 16];
+    let read = tokio::time::timeout(Duration::from_secs(2), extra.read(&mut buf)).await;
+    assert!(
+        matches!(read, Ok(Ok(0)) | Ok(Err(_))),
+        "a connection past MAX_CONNECTIONS was served: {read:?}"
+    );
+
+    // And the header deadline in force is the shipped one: a socket that says nothing is closed
+    // about ten seconds after it was accepted, not left to the test's patience.
+    let read = tokio::time::timeout(Duration::from_secs(20), held[0].read(&mut buf)).await;
+    assert!(
+        matches!(read, Ok(Ok(0)) | Ok(Err(_))),
+        "a silent socket was kept past the header deadline: {read:?}"
+    );
+    assert!(
+        created.elapsed() >= Duration::from_secs(8),
+        "the header deadline is {:?}, not the shipped 10 s",
+        created.elapsed()
+    );
+    server.abort();
 }

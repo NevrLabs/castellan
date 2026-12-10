@@ -1,0 +1,106 @@
+mode=gate
++ date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version && pg_ctl --version
+Thu Dec 10 01:31:19 UTC 2026
+26.6.2
+arm64
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+binary: rustc
+commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+commit-date: 2026-11-09
+host: aarch64-apple-darwin
+release: 1.100.0
+LLVM version: 23.1.5
+cargo 1.100.0 (3acc79c0c 2026-11-05)
+cargo-zigbuild 0.24.1
+0.17.1
+pg_ctl (PostgreSQL) 16.15 (Homebrew)
+rc=0
++ shasum -a 256 Cargo.toml Cargo.lock src/*.rs tests/*.rs gate.sh red.py ../castellan-api/Cargo.toml ../castellan-api/Cargo.lock ../castellan-api/src/*.rs
+0fdcd6a9529d47f343ca624dd200b7388a95ec3fb9f356f788e116ba53b012ac  Cargo.toml
+d9976415f76e711be6702aa0846537474d42c7b7c501987928de28c66fe92326  Cargo.lock
+ca75fdfeedc45748fc80a9b983ac0b5f25b11086ab51805fad81ed02eacdff1c  src/main.rs
+dab0fe4d0217a71b8513c960d58b82d249b189d0e3a2c163541d3bc97ffc35d1  src/tools.rs
+954579d0a06fc7b6652ac286b8cce1869607fdf12d2b50a8b4e2b5ff33c37b95  tests/mcp.rs
+f15a393b7eff80e415b08aac65bc64988ded6cfdb69462e6732a0df97c0e4b6f  gate.sh
+98b7aa8910d9871cef69088e86243a30513734de048976b0826c88b552634245  red.py
+176831b121009956407c0a1c61c22402701f4b9f4f07ad4273f96b7c397bd762  ../castellan-api/Cargo.toml
+d2ce05eb14caf91f018141656f5d6ed20179289071d64e3d6e6db6f93de6f6e0  ../castellan-api/Cargo.lock
+7079a889ab6d2f53ba8fe55e6d6a5f952560b51c5f59e2b006f68b36f5043475  ../castellan-api/src/adapter.rs
+b92af0a0bc480fafecbc749151b9296732f40cd8cc0538b3b5e5514cefa58ef2  ../castellan-api/src/auth.rs
+e926b9d6bb4628a3c084b84057ee628e37d206cf3276d58fc691e7485c9bbb80  ../castellan-api/src/catalog.rs
+1507b20b2e234bc9dca65850680dccc68ebaa1d2253d3c1b7fd51a39f66bd6e3  ../castellan-api/src/cli.rs
+2dd6a1b3ff3603a43d7e89dc7011c1c87a31d439741220974ed71ffff86abfc9  ../castellan-api/src/http.rs
+54269411dbfc75daf145ac46748e3bf8df76df8fc286afde3ce9397178fc1673  ../castellan-api/src/lib.rs
+93d69cc1c609b66acc65e97d96b6011703f25dda68ec2e568e68453c4328ae99  ../castellan-api/src/main.rs
+rc=0
++ cargo fmt --check
+rc=0
++ cargo clippy --locked --all-targets -- -D warnings
+    Checking castellan-tools v0.1.0 (/Users/rpw/castellan-work/a6/castellan-tools)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.04s
+rc=0
++ cargo build --locked --manifest-path ../castellan-api/Cargo.toml --bin castellan-api
+   Compiling castellan-api v0.1.0 (/Users/rpw/castellan-work/a6/castellan-api)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.87s
+rc=0
+throwaway Postgres 53911 created in a run-owned directory
++ cargo test --locked --no-fail-fast -- --nocapture
+   Compiling castellan-tools v0.1.0 (/Users/rpw/castellan-work/a6/castellan-tools)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.14s
+     Running unittests src/main.rs (target/debug/build/castellan-tools/94d74f7967bf4933/out/castellan_tools-94d74f7967bf4933)
+
+running 14 tests
+test tests::a_token_must_be_a_header_value ... ok
+test tools::tests::an_id_that_could_walk_the_route_is_refused ... ok
+test tests::initialize_answers_only_the_supported_revision ... ok
+test tools::tests::a_path_segment_cannot_reshape_the_request ... ok
+test tools::tests::base64_round_trips ... ok
+test tools::tests::output_is_clipped_at_a_char_boundary ... ok
+test tests::the_base_url_must_be_loopback_http ... ok
+test tools::tests::distinct_calls_never_share_a_key ... ok
+test tests::a_notification_is_never_answered ... ok
+test tools::tests::the_unknown_tool_is_a_protocol_error ... ok
+test tools::tests::an_unknown_encoding_is_refused ... ok
+test tests::a_malformed_line_is_one_failed_request ... ok
+test tools::tests::the_result_text_is_capped_as_a_whole ... ok
+test tools::tests::a_held_open_api_ends_the_call_at_its_deadline ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s
+
+     Running tests/mcp.rs (target/debug/build/castellan-tools/673877a91f85042a/out/mcp-673877a91f85042a)
+
+running 24 tests
+test a_malformed_line_is_an_error_and_the_server_keeps_serving ... ok
+test a_dead_api_server_fails_the_tool_call ... ok
+test a_message_that_is_not_a_request_gets_an_error ... ok
+test an_invalid_utf8_line_is_an_error_and_the_server_keeps_serving ... ok
+test an_unknown_encoding_is_refused ... ok
+test an_oversize_line_is_an_error_and_the_server_keeps_serving ... ok
+test a_redirect_is_not_followed ... ok
+test a_reset_connection_is_one_attempt_and_an_error ... ok
+test each_tool_call_is_one_http_request ... ok
+test initialize_answers_only_the_supported_revision ... ok
+test a_token_that_is_not_a_header_value_is_refused ... ok
+test a_non_loopback_api_url_is_refused ... ok
+test a_restarted_server_never_reuses_a_key ... ok
+test the_token_never_goes_to_a_proxy ... ok
+test the_token_never_comes_from_argv ... ok
+test sigterm_ends_the_server_with_zero ... ok
+test sigterm_during_a_call_exits_zero ... ok
+test a_create_without_an_approval_is_refused ... ok
+test no_approval_minting_tool_is_exposed ... ok
+test an_id_cannot_walk_out_of_its_route ... ok
+test exec_output_is_bounded_by_the_tool_cap ... ok
+test each_tool_call_has_its_own_idempotency_key ... ok
+test the_agent_flow_runs_through_the_tool_surface ... ok
+test an_expired_lease_refuses_the_next_tool_call ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.42s
+
+rc=0
+throwaway Postgres stopped; private run directory will be removed
++ cargo zigbuild --locked --release --target x86_64-unknown-linux-gnu
+   Compiling castellan-tools v0.1.0 (/Users/rpw/castellan-work/a6/castellan-tools)
+    Finished `release` profile [optimized] target(s) in 1.32s
+rc=0
+exit=0

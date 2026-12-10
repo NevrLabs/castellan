@@ -12,10 +12,13 @@
 # whose tree did not compile, is reported and is not evidence.
 set -u
 export PATH=$HOME/.cargo/bin:/opt/homebrew/bin:$PATH
-W=$HOME/castellan-work/api
-P=$HOME/castellan-work/api-pristine
+# A per-run directory, not the shared `~/castellan-work/api`: this driver syncs a mutated tree
+# for every case, and the shared directory belongs to whichever lane is running its gate.
 OUT=$HOME/castellan-work/red-out
-mkdir -p "$OUT"
+W=$OUT/api-run
+export CASTELLAN_GATE_DIR=$W
+P=$HOME/castellan-work/api-pristine
+mkdir -p "$OUT" "$W"
 
 # case|check filter
 CASES=$(cat <<'EOF'

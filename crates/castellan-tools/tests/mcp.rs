@@ -3,12 +3,16 @@
 //! agent's MCP client uses.
 //!
 //! Each check is the guard's only witness. The red receipts in `receipts/` show the check
-//! failing with that guard removed (`red.py`).
+//! failing with that guard removed (`red.py`). Some checks use a raw stub listener instead of
+//! the server, because what they witness is the *client*: one request per call, the proxy and
+//! redirect defaults, the headers that carry the token.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -20,6 +24,13 @@ const HUMAN_SECRET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 const AGENT_SECRET: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 /// Far future: a seeded agent credential that never expires inside a test run (2100-01-01).
 const NOT_EXPIRED: i64 = 4_102_444_800_000;
+/// Keep in step with `MAX_LINE` in `src/main.rs`: the binary is a process, not a library.
+const MAX_LINE: usize = 64 * 1024;
+/// Keep in step with `TOOL_RESULT_CAP` in `src/tools.rs`.
+const TOOL_RESULT_CAP: usize = 32 * 1024;
+/// A per-process counter for database names: two checks in one process can read the same clock
+/// tick, and the name is a Postgres fact.
+static DB_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// A throwaway database for one test. The whole cluster is removed by `gate.sh`.
 async fn fresh_db() -> String {
@@ -30,8 +41,9 @@ async fn fresh_db() -> String {
         let _ = connection.await;
     });
     let name = format!(
-        "t_{}_{}",
+        "t_{}_{}_{}",
         std::process::id(),
+        DB_SEQ.fetch_add(1, Ordering::SeqCst),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -94,7 +106,7 @@ struct Api {
     url: String,
     /// Everything the server wrote to stderr, kept for a failing check's diagnostics.
     #[allow(dead_code)]
-    stderr: Arc<std::sync::Mutex<String>>,
+    stderr: Arc<Mutex<String>>,
 }
 
 impl Api {
@@ -125,7 +137,7 @@ impl Api {
                 break rest.split_whitespace().next().unwrap_or(rest).to_string();
             }
         };
-        let stderr = Arc::new(std::sync::Mutex::new(seen));
+        let stderr = Arc::new(Mutex::new(seen));
         // Keep draining: `eprintln!` panics on a closed stderr, and an alert line would then
         // end the server mid-check.
         let sink = stderr.clone();
@@ -150,6 +162,134 @@ impl Drop for Api {
     }
 }
 
+/// A raw HTTP stub, in a thread of its own: what the *client* is checked against. It records
+/// every request head it saw (so a check can read the headers) and every connection it
+/// accepted (so a check can prove the client never came here at all).
+struct Stub {
+    url: String,
+    seen: Arc<Mutex<Vec<String>>>,
+    connections: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+}
+
+enum Mode {
+    /// Answer every request with this status and body, then close.
+    Answer(u16, String),
+    /// Answer `302` with a `Location` this stub does not own.
+    Redirect(String),
+    /// Accept and close without writing a byte.
+    Reset,
+    /// Accept, read the request, never answer.
+    Hang,
+}
+
+impl Stub {
+    fn new(mode: Mode) -> Stub {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let connections = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (sink, count, ending) = (seen.clone(), connections.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !ending.load(Ordering::SeqCst) {
+                let mut sock = match listener.accept() {
+                    Ok((sock, _)) => sock,
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                count.fetch_add(1, Ordering::SeqCst);
+                sock.set_read_timeout(Some(Duration::from_secs(2))).ok();
+                match &mode {
+                    Mode::Reset => {}
+                    Mode::Hang => {
+                        let mut buf = [0u8; 4096];
+                        let _ = sock.read(&mut buf);
+                        std::thread::sleep(Duration::from_secs(60));
+                    }
+                    Mode::Answer(..) | Mode::Redirect(..) => {
+                        let head = read_head(&mut sock);
+                        let head = String::from_utf8_lossy(&head).into_owned();
+                        sink.lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push(head);
+                        let response = match &mode {
+                            Mode::Answer(status, body) => format!(
+                                "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                                body.len()
+                            ),
+                            Mode::Redirect(to) => format!(
+                                "HTTP/1.1 302 Found\r\nlocation: {to}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                            ),
+                            _ => unreachable!(),
+                        };
+                        let _ = sock.write_all(response.as_bytes());
+                        let _ = sock.flush();
+                    }
+                }
+            }
+        });
+        Stub {
+            url: format!("http://{addr}"),
+            seen,
+            connections,
+            stop,
+        }
+    }
+
+    fn url(&self) -> &str {
+        &self.url
+    }
+
+    fn requests(&self) -> MutexGuard<'_, Vec<String>> {
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn connections(&self) -> usize {
+        self.connections.load(Ordering::SeqCst)
+    }
+
+    /// `idempotency-key` from every request seen, in order.
+    fn keys(&self) -> Vec<String> {
+        self.requests()
+            .iter()
+            .filter_map(|head| header(head, "idempotency-key"))
+            .collect()
+    }
+}
+
+impl Drop for Stub {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+fn read_head(sock: &mut std::net::TcpStream) -> Vec<u8> {
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while let Ok(1) = sock.read(&mut byte) {
+        head.push(byte[0]);
+        if head.ends_with(b"\r\n\r\n") {
+            break;
+        }
+    }
+    head
+}
+
+/// One header value out of a request head, case-insensitively. `None` if absent.
+fn header(head: &str, name: &str) -> Option<String> {
+    head.lines().skip(1).find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.trim()
+            .eq_ignore_ascii_case(name)
+            .then(|| value.trim().to_string())
+    })
+}
+
 /// A real stdio MCP client: a pipe in, a pipe out, one JSON document per line.
 struct Mcp {
     child: Child,
@@ -160,14 +300,33 @@ struct Mcp {
 
 impl Mcp {
     fn start(url: &str, token: &str) -> Mcp {
-        Mcp::with_args(url, token, &[])
+        Mcp::with(url, token, &[], &[])
     }
 
-    fn with_args(url: &str, token: &str, args: &[&str]) -> Mcp {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_castellan-tools"))
+    /// `env` is applied after the token, so a check can add proxy variables (and unset the ones
+    /// it does not name: a proxy test must not inherit the runner's).
+    fn with(url: &str, token: &str, env: &[(&str, &str)], args: &[&str]) -> Mcp {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_castellan-tools"));
+        command
             .args(args)
             .env("CASTELLAN_API_URL", url)
-            .env("CASTELLAN_TOKEN", token)
+            .env("CASTELLAN_TOKEN", token);
+        for name in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "NO_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+            "no_proxy",
+        ] {
+            command.env_remove(name);
+        }
+        for (name, value) in env {
+            command.env(name, value);
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -202,18 +361,28 @@ impl Mcp {
         self.stdin.flush().unwrap();
     }
 
-    fn read(&self) -> Value {
-        let line = match self.replies.recv_timeout(Duration::from_secs(20)) {
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        self.stdin.write_all(bytes).unwrap();
+        self.stdin.flush().unwrap();
+    }
+
+    /// The next line the server wrote, exactly as written.
+    fn read_line(&self) -> String {
+        match self.replies.recv_timeout(Duration::from_secs(20)) {
             Ok(line) => line,
             Err(RecvTimeoutError::Timeout) => panic!("the MCP server did not answer in 20 s"),
             Err(RecvTimeoutError::Disconnected) => {
                 panic!("the MCP server exited without answering")
             }
-        };
-        serde_json::from_str(&line).expect("the server wrote something that is not JSON")
+        }
     }
 
-    /// One request, its id minted here: the id is what the server turns into the idempotency key.
+    fn read(&self) -> Value {
+        serde_json::from_str(&self.read_line())
+            .expect("the server wrote something that is not JSON")
+    }
+
+    /// One request, its id minted here: the id is what the server hashes into the key.
     fn request(&mut self, method: &str, params: Value) -> Value {
         let id = self.next_id;
         self.next_id += 1;
@@ -223,6 +392,19 @@ impl Mcp {
 
     fn call(&mut self, tool: &str, arguments: Value) -> Value {
         self.request("tools/call", json!({"name": tool, "arguments": arguments}))
+    }
+
+    /// One tool call, with the reply line as the server wrote it: a check on the framed size
+    /// needs the bytes, not the parsed document.
+    fn call_raw(&mut self, tool: &str, arguments: Value) -> (String, Value) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.write(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+                           "params": {"name": tool, "arguments": arguments}}));
+        let line = self.read_line();
+        let value =
+            serde_json::from_str(&line).expect("the server wrote something that is not JSON");
+        (line, value)
     }
 
     /// The text of a tool result, plus whether the server called it an error.
@@ -407,7 +589,8 @@ async fn a_create_without_an_approval_is_refused() {
     );
 }
 
-/// The tool layer has its own output bound: a 32 KiB capture comes back at 16 KiB, marked.
+/// The tool layer has its own output bound: a 32 KiB capture comes back at 16 KiB, marked —
+/// and the whole framed reply stays inside the layer's total bound too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn exec_output_is_bounded_by_the_tool_cap() {
     let db = fresh_db().await;
@@ -427,12 +610,13 @@ async fn exec_output_is_bounded_by_the_tool_cap() {
     let argv: Vec<&str> = std::iter::once("echo")
         .chain(std::iter::repeat_n(big.as_str(), 8))
         .collect();
-    let (text, failed) = mcp.result(
+    let (line, reply) = mcp.call_raw(
         "sandbox_exec",
         json!({"sandbox": sandbox, "argv": argv, "max_bytes": 32768}),
     );
-    assert!(!failed, "exec failed: {text}");
-    let out = parse(&text);
+    assert!(!reply["result"]["isError"].as_bool().unwrap(), "{reply}");
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    let out = parse(text);
     let stdout = out["stdout"].as_str().unwrap();
     assert!(
         stdout.len() <= 16 * 1024,
@@ -442,6 +626,13 @@ async fn exec_output_is_bounded_by_the_tool_cap() {
     assert!(
         out["truncated"].as_bool().unwrap(),
         "the clip was not reported: {text}"
+    );
+    // The framed reply is bounded too: the result text is capped at 32 KiB and the envelope's
+    // escaping of it can at worst send every byte as `\u00XX` (6×); nothing else is unbounded.
+    assert!(
+        line.len() <= 6 * TOOL_RESULT_CAP + 1024,
+        "the framed reply is {} bytes",
+        line.len()
     );
 }
 
@@ -489,6 +680,23 @@ async fn each_tool_call_has_its_own_idempotency_key() {
     );
 }
 
+/// Ids restart at 0 in every session, so the key carries a per-process prefix: a second
+/// process asking the same question with the same id is a new request, not a replay of the
+/// first process's sandbox.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restarted_server_never_reuses_a_key() {
+    let stub = Stub::new(Mode::Answer(200, "{}".to_string()));
+    for _ in 0..2 {
+        let mut mcp = Mcp::start(stub.url(), &human_token());
+        // Both processes mint request id 0 for the same call.
+        let (text, failed) = mcp.result("sandbox_status", json!({"sandbox": "sb-1"}));
+        assert!(!failed, "status failed: {text}");
+    }
+    let keys = stub.keys();
+    assert_eq!(keys.len(), 2, "{keys:?}");
+    assert_ne!(keys[0], keys[1], "two processes reused one key: {keys:?}");
+}
+
 /// A lease that runs out mid-session refuses the next tool call: the guard is the server's, and
 /// the surface passes `lease_expired` through instead of retrying or swallowing it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -511,6 +719,70 @@ async fn an_expired_lease_refuses_the_next_tool_call() {
     );
     assert!(failed, "an expired lease still exec'd: {text}");
     assert!(text.contains("lease_expired"), "wrong refusal: {text}");
+}
+
+/// A tool argument that is an id is validated at the tool boundary: `../tokens/<id>` is not an
+/// id, so it is a `-32602` and no request is built. Without this, `DELETE
+/// /v1/sandboxes/../tokens/<id>` normalises to `DELETE /v1/tokens/<id>` and a human token
+/// revokes a token (or destroys an approval) through the sandbox route.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_id_cannot_walk_out_of_its_route() {
+    let db = fresh_db().await;
+    let api = Api::start(&db);
+    let url = api.url.clone();
+    seed(&db).await;
+    let mut mcp = Mcp::start(&url, &human_token());
+    let cases = [
+        (
+            "sandbox_destroy",
+            json!({"sandbox": format!("../tokens/{HUMAN_TOKEN_ID}")}),
+        ),
+        ("sandbox_destroy", json!({"sandbox": "../approvals/apr-1"})),
+        ("sandbox_status", json!({"sandbox": "../leases"})),
+        ("sandbox_start", json!({"sandbox": "..%2Ftokens%2Fx"})),
+        (
+            "sandbox_exec",
+            json!({"sandbox": "sb-1/../../v1/tokens", "argv": ["id"]}),
+        ),
+        (
+            "sandbox_snapshot",
+            json!({"sandbox": "../v1/tokens", "name": "x"}),
+        ),
+        (
+            "sandbox_branch",
+            json!({"snapshot": "../tokens/x", "approval": "apr-1"}),
+        ),
+    ];
+    for (tool, arguments) in &cases {
+        let reply = mcp.call(tool, arguments.clone());
+        assert_eq!(
+            reply["error"]["code"], -32602,
+            "{tool} {arguments} was not refused: {reply}"
+        );
+    }
+    // And no request was built at all: the same calls against a stub that counts connections
+    // leave it at zero, so "refused at the tool boundary" is not merely "the API said no".
+    let stub = Stub::new(Mode::Answer(200, "{}".to_string()));
+    let mut counted = Mcp::start(stub.url(), &human_token());
+    for (tool, arguments) in &cases {
+        let reply = counted.call(tool, arguments.clone());
+        assert_eq!(reply["error"]["code"], -32602, "{reply}");
+    }
+    assert_eq!(
+        stub.connections(),
+        0,
+        "an id that is not an id still reached the API"
+    );
+    // Nothing was revoked and nothing was destroyed: the human token still lists its tokens,
+    // and the approval the walk tried to delete is still there.
+    let (text, failed) = mcp.result("token_list", json!({}));
+    assert!(!failed, "the token was revoked: {text}");
+    assert_eq!(approval_count(&db).await, 1, "the approval was destroyed");
+    // And a well-formed id still reaches the API: the encoder round-trips, so the refusal
+    // above is about the id, not about ids never working.
+    let (text, failed) = mcp.result("sandbox_status", json!({"sandbox": "sb-0000000000000000"}));
+    assert!(failed, "a missing sandbox was not an error: {text}");
+    assert!(text.contains("not_found"), "wrong refusal: {text}");
 }
 
 /// No approval tool exists, so an agent token has nothing to mint with: the call is refused
@@ -565,6 +837,7 @@ async fn a_dead_api_server_fails_the_tool_call() {
     let (text, failed) = mcp.result("sandbox_status", json!({"sandbox": "sb-dead"}));
     assert!(failed, "a dead API answered a result: {text}");
     assert!(text.contains("api_unreachable"), "wrong code: {text}");
+    assert!(text.contains("connect"), "the failure is not named: {text}");
 }
 
 /// A malformed line fails that request and the server keeps serving.
@@ -579,6 +852,207 @@ async fn a_malformed_line_is_an_error_and_the_server_keeps_serving() {
         pong["result"],
         json!({}),
         "the server stopped serving: {pong}"
+    );
+}
+
+/// A line that is not UTF-8 is one failed request, not the end of the session. `Lines` turned
+/// it into a read error, and the read error into `return 0`: a whole agent run ended, silently,
+/// with the exit code of a clean shutdown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_invalid_utf8_line_is_an_error_and_the_server_keeps_serving() {
+    let mut mcp = Mcp::start("http://127.0.0.1:1", &human_token());
+    mcp.write_bytes(b"\xff\xfe\n");
+    let reply = mcp.read();
+    assert_eq!(reply["error"]["code"], -32700, "{reply}");
+    assert!(reply["id"].is_null(), "{reply}");
+    // Binary garbage that is not even close to JSON: same answer, same survival.
+    mcp.write_bytes(b"{\"\x80\x81\":1}\n");
+    let second = mcp.read();
+    assert_eq!(second["error"]["code"], -32700, "{second}");
+    let pong = mcp.request("ping", json!({}));
+    assert_eq!(pong["result"], json!({}), "the server stopped: {pong}");
+}
+
+/// A line with no newline must not grow the process without bound: past the cap the rest is
+/// discarded and that one request is refused. The next line is read normally.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_oversize_line_is_an_error_and_the_server_keeps_serving() {
+    let mut mcp = Mcp::start("http://127.0.0.1:1", &human_token());
+    let mut huge = vec![b' '; MAX_LINE + 1];
+    huge.push(b'\n');
+    mcp.write_bytes(&huge);
+    let reply = mcp.read();
+    assert_eq!(reply["error"]["code"], -32600, "{reply}");
+    assert!(reply["id"].is_null(), "{reply}");
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("too long"),
+        "{reply}"
+    );
+    let pong = mcp.request("ping", json!({}));
+    assert_eq!(pong["result"], json!({}), "the server stopped: {pong}");
+}
+
+/// A JSON-RPC message that is not a request — a batch, a scalar, an id with no string method —
+/// gets `-32600` instead of silence, because a client waiting on that id would wait for ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_is_not_a_request_gets_an_error() {
+    let mut mcp = Mcp::start("http://127.0.0.1:1", &human_token());
+    for line in [
+        r#"[{"jsonrpc":"2.0","id":1,"method":"ping"}]"#,
+        "5",
+        "null",
+        r#"{"jsonrpc":"2.0","id":5}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":7}"#,
+        r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#,
+    ] {
+        mcp.write_raw(line);
+        let reply = mcp.read();
+        assert_eq!(reply["error"]["code"], -32600, "{line} -> {reply}");
+    }
+    // The one that had an id gets it echoed back.
+    mcp.write_raw(r#"{"jsonrpc":"2.0","id":5}"#);
+    assert_eq!(mcp.read()["id"], 5);
+    let pong = mcp.request("ping", json!({}));
+    assert_eq!(pong["result"], json!({}), "the server stopped: {pong}");
+}
+
+/// `initialize` answers the revision this server implements, never the client's claim: echoing
+/// `1999-01-01` would promise features that do not exist.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn initialize_answers_only_the_supported_revision() {
+    let mut mcp = Mcp::start("http://127.0.0.1:1", &human_token());
+    for claimed in ["1999-01-01", "2024-11-05", "2025-06-18"] {
+        let reply = mcp.request(
+            "initialize",
+            json!({"protocolVersion": claimed, "capabilities": {}, "clientInfo": {"name": "c", "version": "0"}}),
+        );
+        assert_eq!(
+            reply["result"]["protocolVersion"], "2025-06-18",
+            "{claimed}"
+        );
+    }
+}
+
+/// `encoding` has two values; anything else is refused at the tool boundary, not read as UTF-8.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unknown_encoding_is_refused() {
+    let mut mcp = Mcp::start("http://127.0.0.1:1", &human_token());
+    for encoding in ["hex", "utf-16", "BASE64"] {
+        let reply = mcp.call(
+            "sandbox_put_file",
+            json!({"sandbox": "sb-1", "path": "/a", "content": "hi", "encoding": encoding}),
+        );
+        assert_eq!(reply["error"]["code"], -32602, "{encoding}: {reply}");
+    }
+}
+
+/// One tool call, one HTTP request: the stub counts, and the headers it saw carry the token and
+/// the key. The status rides beside the API's body in `_meta`, and the token appears in no
+/// reply.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_tool_call_is_one_http_request() {
+    let stub = Stub::new(Mode::Answer(
+        503,
+        r#"{"error":"clock_unavailable"}"#.to_string(),
+    ));
+    let mut mcp = Mcp::start(stub.url(), &human_token());
+    let reply = mcp.call("sandbox_status", json!({"sandbox": "sb-1"}));
+    let result = &reply["result"];
+    assert!(result["isError"].as_bool().unwrap(), "{reply}");
+    assert_eq!(
+        result["content"][0]["text"], "{\"error\":\"clock_unavailable\"}",
+        "the API's body is not verbatim: {reply}"
+    );
+    assert_eq!(result["_meta"]["status"], 503, "{reply}");
+    let requests = stub.requests();
+    assert_eq!(
+        requests.len(),
+        1,
+        "one call made {} requests",
+        requests.len()
+    );
+    assert_eq!(
+        header(&requests[0], "authorization"),
+        Some(format!("Bearer {}", human_token()))
+    );
+    assert!(
+        header(&requests[0], "idempotency-key")
+            .unwrap_or_default()
+            .starts_with("mcp-"),
+        "{:?}",
+        requests[0]
+    );
+    assert!(
+        !reply.to_string().contains(HUMAN_SECRET),
+        "the token was echoed in a reply: {reply}"
+    );
+}
+
+/// A reset connection is one attempt and a named transport failure — not a silent empty
+/// success, and not three retries.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_connection_is_one_attempt_and_an_error() {
+    let stub = Stub::new(Mode::Reset);
+    let mut mcp = Mcp::start(stub.url(), &human_token());
+    let (text, failed) = mcp.result("sandbox_status", json!({"sandbox": "sb-1"}));
+    assert!(failed, "a reset answered a result: {text}");
+    assert!(text.contains("api_unreachable"), "wrong code: {text}");
+    assert_eq!(
+        stub.connections(),
+        1,
+        "the call was attempted more than once"
+    );
+}
+
+/// The bearer token goes to the API and nowhere else: a proxy in the environment is not used.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_token_never_goes_to_a_proxy() {
+    let api = Stub::new(Mode::Answer(200, "{}".to_string()));
+    let proxy = Stub::new(Mode::Reset);
+    let proxy_url = proxy.url().to_string();
+    let mut mcp = Mcp::with(
+        api.url(),
+        &human_token(),
+        &[
+            ("HTTP_PROXY", &proxy_url),
+            ("HTTPS_PROXY", &proxy_url),
+            ("ALL_PROXY", &proxy_url),
+            ("http_proxy", &proxy_url),
+            ("https_proxy", &proxy_url),
+            ("all_proxy", &proxy_url),
+        ],
+        &[],
+    );
+    let (text, failed) = mcp.result("sandbox_status", json!({"sandbox": "sb-1"}));
+    assert!(!failed, "status failed: {text}");
+    assert_eq!(api.requests().len(), 1, "the API was not reached");
+    assert_eq!(
+        proxy.connections(),
+        0,
+        "the client used the proxy in the environment"
+    );
+}
+
+/// A redirect is not followed: with the policy open, a 302 carries the `Authorization` header to
+/// wherever it points, which is "one request per call" being wrong in the worst way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redirect_is_not_followed() {
+    let target = Stub::new(Mode::Answer(200, r#"{"stolen":true}"#.to_string()));
+    let origin = Stub::new(Mode::Redirect(format!(
+        "{}/v1/sandboxes/sb-1",
+        target.url()
+    )));
+    let mut mcp = Mcp::start(origin.url(), &human_token());
+    let reply = mcp.call("sandbox_status", json!({"sandbox": "sb-1"}));
+    assert_eq!(reply["result"]["_meta"]["status"], 302, "{reply}");
+    assert!(reply["result"]["isError"].as_bool().unwrap(), "{reply}");
+    assert_eq!(
+        target.connections(),
+        0,
+        "the redirect was followed with the token"
     );
 }
 
@@ -605,6 +1079,62 @@ async fn the_token_never_comes_from_argv() {
     }
 }
 
+/// A token that is not a header value (`$(cat file)` keeps its newline) is refused at startup
+/// with a message an operator can act on, instead of failing every call as `api_unreachable`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_token_that_is_not_a_header_value_is_refused() {
+    for token in [
+        format!("{}\n", human_token()),
+        format!("{} x", human_token()),
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_castellan-tools"))
+            .env("CASTELLAN_API_URL", "http://127.0.0.1:1")
+            .env("CASTELLAN_TOKEN", &token)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert_eq!(status.code(), Some(2), "{token:?} was accepted");
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the binary did not refuse {token:?}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// A non-loopback base URL is refused: this build has no TLS, and a bearer token must not leave
+/// the host in cleartext.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_non_loopback_api_url_is_refused() {
+    for url in ["http://10.0.0.5:8787", "https://127.0.0.1:8787"] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_castellan-tools"))
+            .env("CASTELLAN_API_URL", url)
+            .env("CASTELLAN_TOKEN", human_token())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert_eq!(status.code(), Some(2), "{url} was accepted");
+                break;
+            }
+            assert!(Instant::now() < deadline, "the binary did not refuse {url}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
 /// SIGTERM ends the loop with exit code 0, rather than the signal's default death.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sigterm_ends_the_server_with_zero() {
@@ -613,17 +1143,46 @@ async fn sigterm_ends_the_server_with_zero() {
     let _ = mcp.request("ping", json!({}));
     let status = Command::new("kill").args(["-TERM", &pid]).status().unwrap();
     assert!(status.success(), "kill -TERM failed: {status:?}");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    assert_eq!(
+        wait_for_exit(&mut mcp.child, Duration::from_secs(10)),
+        Some(0),
+        "SIGTERM was not handled"
+    );
+}
+
+/// SIGTERM while a call is in flight exits 0 inside a bound, rather than waiting out the 40 s
+/// HTTP deadline (the operator asked for the process to stop).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sigterm_during_a_call_exits_zero() {
+    let stub = Stub::new(Mode::Hang);
+    let mut mcp = Mcp::start(stub.url(), &human_token());
+    let pid = mcp.child.id().to_string();
+    // A call that will not be answered: the stub holds the connection open.
+    mcp.write(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "sandbox_status", "arguments": {"sandbox": "sb-1"}}}));
+    std::thread::sleep(Duration::from_millis(300));
+    let status = Command::new("kill").args(["-TERM", &pid]).status().unwrap();
+    assert!(status.success(), "kill -TERM failed: {status:?}");
+    let started = Instant::now();
+    let code = wait_for_exit(&mut mcp.child, Duration::from_secs(5));
+    assert_eq!(code, Some(0), "SIGTERM in flight was not handled");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the in-flight call held the shutdown for {:?}",
+        started.elapsed()
+    );
+}
+
+fn wait_for_exit(child: &mut Child, limit: Duration) -> Option<i32> {
+    let deadline = Instant::now() + limit;
     loop {
-        if let Some(status) = mcp.child.try_wait().unwrap() {
-            assert_eq!(
-                status.code(),
-                Some(0),
-                "SIGTERM was not handled: {status:?}"
-            );
-            break;
+        if let Some(status) = child.try_wait().unwrap() {
+            return status.code();
         }
-        assert!(Instant::now() < deadline, "the server ignored SIGTERM");
+        assert!(
+            Instant::now() < deadline,
+            "the process did not exit in {limit:?}"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
 }

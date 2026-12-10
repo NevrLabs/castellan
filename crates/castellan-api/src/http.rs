@@ -119,15 +119,27 @@ pub async fn serve(
     db: Db,
     adapter: Arc<dyn Adapter>,
 ) -> std::io::Result<()> {
-    serve_with(listener, db, adapter, SWEEP_INTERVAL).await
+    serve_with(
+        listener,
+        db,
+        adapter,
+        SWEEP_INTERVAL,
+        HEADER_READ_TIMEOUT,
+        MAX_CONNECTIONS,
+    )
+    .await
 }
 
-/// The same server with the sweep period as a parameter.
+/// The same server with the sweep period and the two listener limits as parameters. `serve` is
+/// the entry that hands over the shipped constants; a check that drives `serve` (not
+/// `serve_http`) is what witnesses that the shipped values are the ones in force.
 pub async fn serve_with(
     listener: tokio::net::TcpListener,
     db: Db,
     adapter: Arc<dyn Adapter>,
     period: Duration,
+    header_timeout: Duration,
+    max_connections: usize,
 ) -> std::io::Result<()> {
     // One control plane per catalog. Without this the second `serve` would fail the first
     // one's in-flight creates and then destroy their guests (R9(4)).
@@ -173,8 +185,8 @@ pub async fn serve_with(
     serve_http(
         listener,
         router(db, adapter),
-        HEADER_READ_TIMEOUT,
-        MAX_CONNECTIONS,
+        header_timeout,
+        max_connections,
     )
     .await
 }
@@ -190,9 +202,53 @@ pub async fn serve_http(
     header_timeout: Duration,
     max_connections: usize,
 ) -> std::io::Result<()> {
+    serve_loop(Net(listener), app, header_timeout, max_connections).await
+}
+
+/// Anything that yields a socket per accept, so a check can fault-inject one error and prove the
+/// loop survives it. `Net` is the only production implementation.
+trait Accept {
+    async fn accept(&self) -> std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)>;
+}
+
+struct Net(tokio::net::TcpListener);
+
+impl Accept for Net {
+    async fn accept(&self) -> std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)> {
+        self.0.accept().await
+    }
+}
+
+/// A failed accept is not a failed server. `axum::serve` ignored connection-level errors and
+/// logged-then-slept for the rest (an fd-table flood is `EMFILE`, which is the case its own
+/// comment names); the first version of this loop wrote `accept().await?` and turned either into
+/// the end of the control plane. Only a listener that is gone for good returns.
+async fn serve_loop<L: Accept>(
+    listener: L,
+    app: Router,
+    header_timeout: Duration,
+    max_connections: usize,
+) -> std::io::Result<()> {
     let permits = Arc::new(tokio::sync::Semaphore::new(max_connections));
     loop {
-        let (stream, _peer) = listener.accept().await?;
+        let (stream, _peer) = match listener.accept().await {
+            Ok(pair) => pair,
+            Err(e) => {
+                // One client's aborted handshake is not the listener's problem: keep accepting.
+                if is_connection_error(&e) {
+                    continue;
+                }
+                // The listener's own descriptor is gone: nothing can be accepted again.
+                if accept_is_fatal(&e) {
+                    return Err(e);
+                }
+                // Out of descriptors, for now: the loop cannot accept until something closes, so
+                // wait instead of spinning. One free slot per pass is enough to make progress.
+                eprintln!("castellan-api: accept: {e}; retrying in 1 s");
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+        };
         // Over the cap: drop this connection at once. The accept loop never waits for a slot,
         // so a socket flood cannot stop the listener from accepting (and refusing) the rest.
         let permit = match permits.clone().try_acquire_owned() {
@@ -215,6 +271,21 @@ pub async fn serve_http(
             drop(permit);
         });
     }
+}
+
+/// An accept error that came from the peer, not from the listener: the next `accept` can work.
+fn is_connection_error(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{ConnectionAborted, ConnectionRefused, ConnectionReset, NotConnected};
+    matches!(
+        e.kind(),
+        ConnectionRefused | ConnectionReset | ConnectionAborted | NotConnected
+    )
+}
+
+/// An accept error that can never be retried: the listener's descriptor is gone (`EBADF` on
+/// Linux and macOS). Everything else — `EMFILE`, `ENFILE`, `ENOMEM` — is transient.
+fn accept_is_fatal(e: &std::io::Error) -> bool {
+    e.raw_os_error() == Some(9)
 }
 
 /// Both sweeps, once, under the request deadline. The report is logged here: a guest that
@@ -1765,6 +1836,81 @@ mod tests {
             "a connection beyond the cap was served: {read:?}"
         );
         server.abort();
+    }
+
+    /// m7: a failed accept is not a failed server. An `EMFILE`-class error is retried, a
+    /// connection-level one is the client's, and only a listener whose descriptor is gone ends
+    /// the loop. `accept().await?` ended it on the first error of any kind.
+    #[tokio::test]
+    async fn an_accept_error_does_not_stop_the_listener() {
+        use std::sync::atomic::AtomicBool;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpStream;
+
+        /// Fails the first accept with `EMFILE`, then serves for real.
+        struct Flaky {
+            inner: tokio::net::TcpListener,
+            injected: AtomicBool,
+        }
+        impl Accept for Flaky {
+            async fn accept(&self) -> std::io::Result<(TcpStream, std::net::SocketAddr)> {
+                if !self
+                    .injected
+                    .swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
+                    // 24 = EMFILE: the fd table is full, which is transient.
+                    return Err(std::io::Error::from_raw_os_error(24));
+                }
+                self.inner.accept().await
+            }
+        }
+        /// A listener that is gone: every accept fails with `EBADF`.
+        struct Gone;
+        impl Accept for Gone {
+            async fn accept(&self) -> std::io::Result<(TcpStream, std::net::SocketAddr)> {
+                Err(std::io::Error::from_raw_os_error(9))
+            }
+        }
+
+        let inner = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = inner.local_addr().unwrap();
+        let app: Router = Router::new().route("/health", rget(|| async { "ok" }));
+        let server = tokio::spawn(serve_loop(
+            Flaky {
+                inner,
+                injected: AtomicBool::new(false),
+            },
+            app,
+            Duration::from_secs(5),
+            MAX_CONNECTIONS,
+        ));
+        // The loop backs off for a second after the injected error; then it must serve.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let served = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut sock = TcpStream::connect(addr).await.unwrap();
+            sock.write_all(b"GET /health HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            let mut out = Vec::new();
+            sock.read_to_end(&mut out).await.unwrap();
+            String::from_utf8_lossy(&out).into_owned()
+        })
+        .await
+        .expect("the listener did not recover from one accept error");
+        assert!(served.contains("200"), "{served}");
+        server.abort();
+
+        // A listener that is gone is the one case that ends the loop, with its error.
+        let ended = tokio::time::timeout(
+            Duration::from_secs(2),
+            serve_loop(Gone, Router::new(), Duration::from_secs(1), 1),
+        )
+        .await
+        .expect("an EBADF listener was retried for ever");
+        assert!(
+            matches!(ended, Err(ref e) if e.raw_os_error() == Some(9)),
+            "{ended:?}"
+        );
     }
 
     #[test]

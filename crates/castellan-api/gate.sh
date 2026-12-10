@@ -25,7 +25,9 @@ import fcntl, os, secrets, signal, socket, subprocess, sys, tempfile, time
 
 MODE = os.environ["MODE"]
 FILTER = os.environ.get("FILTER", "")
-W = os.path.expanduser("~/castellan-work/api")
+# The fixed directory keeps every lane on one tree; `CASTELLAN_GATE_DIR` lets a driver run this
+# gate in a per-run directory instead, so a red round never syncs over another lane's tree.
+W = os.environ.get("CASTELLAN_GATE_DIR") or os.path.expanduser("~/castellan-work/api")
 
 def sh(cmd, env=None, limit=3600):
     """Run in its own process group so a hang cannot hold the shared lock for ever."""

@@ -398,3 +398,32 @@ create that should have been refused. `sweep-loop`, `serve-expiry-sweep`,
 `serve-failed-sweep` and `reconcile-stop` fail in the check's own wait for the guard's effect,
 which is the only way an absent action shows.
 
+## A6 fix round 1 (review 1's N6, N7 and the m7 wording)
+
+`gate-15.log` is the receipt for this head: `cargo fmt --check`, clippy `-D warnings`, **26 unit
++ 103 integration** checks, the Linux cross-build, `exit=0`, and its `shasum - a 256` block
+equals the committed bytes.
+
+Four things changed in `src/http.rs` and one in `tests/api.rs`:
+
+- **A failed accept no longer ends the control plane** (N6). `serve_loop` keeps the rule
+  `axum::serve` had: connection-level errors are the client's and the loop continues at once,
+  transient errors (`EMFILE`, `ENFILE`, …) are logged and retried after a second, and only a
+  listener whose descriptor is gone (`EBADF`) returns. The seam is a private `Accept` trait, so
+  `http::tests::an_accept_error_does_not_stop_the_listener` fault-injects one `EMFILE` and then
+  serves a real request, and an `EBADF` listener ends the loop.
+- **`serve_with` takes the two listener limits as arguments** and `serve` passes
+  `HEADER_READ_TIMEOUT` and `MAX_CONNECTIONS` (N7). The unit checks still drive `serve_http`
+  with small values; the new integration check `the_shipped_listener_uses_the_m7_limits` goes
+  through `serve` itself, holds every permit, refuses the next connection and sees a silent
+  socket closed after the shipped ten seconds — so a `serve` that passed an hour and no cap
+  fails it.
+- That check is the slowest in the suite (~11 s: it waits out the shipped ten-second header
+  deadline). That is the price of witnessing the shipped value instead of a parameter.
+
+The red receipts for these guards (`accept-error-fatal`, `serve-cap-unbounded`,
+`serve-timeout-unbounded`, and the earlier `header-timeout`/`connection-cap`) are recorded by the
+tools crate's driver, because that round mutates both crates and owns the table:
+`crates/castellan-tools/receipts/`. The driver runs this crate's gate with
+`CASTELLAN_GATE_DIR` pointed at a per-run directory, so it never syncs over
+`~/castellan-work/api`.

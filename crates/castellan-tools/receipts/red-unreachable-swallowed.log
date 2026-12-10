@@ -4,7 +4,7 @@ check=a_dead_api_server_fails_the_tool_call
 red.py: /Users/rpw/castellan-work/a6/castellan-tools/red.py
 mode=tests
 + date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version && pg_ctl --version
-Wed Dec  9 23:33:57 UTC 2026
+Thu Dec 10 01:37:05 UTC 2026
 26.6.2
 arm64
 rustc 1.100.0 (0ef1bc386 2026-11-09)
@@ -22,44 +22,44 @@ rc=0
 + test -f Cargo.lock || cargo generate-lockfile
 rc=0
 + shasum -a 256 Cargo.toml Cargo.lock src/*.rs tests/*.rs gate.sh red.py ../castellan-api/Cargo.toml ../castellan-api/Cargo.lock ../castellan-api/src/*.rs
-8f64ae2f1fe4aa0cfe4fbfc743808d8b7827597fcf907a812cba6d6aa8eab95e  Cargo.toml
+0fdcd6a9529d47f343ca624dd200b7388a95ec3fb9f356f788e116ba53b012ac  Cargo.toml
 d9976415f76e711be6702aa0846537474d42c7b7c501987928de28c66fe92326  Cargo.lock
-3ac1c07abb3aad8f192063178e2a20458e905aef3302dc9ead00eb9d8fb7fac3  src/main.rs
-c3894c61fa79dc3a89b987f196091ad3399adcc6e15583c134b7049aada6a6d8  src/tools.rs
-6d7f530249ade68de4847ab813c42f94861ec55cb655451e8eb99ec3ed2d2517  tests/mcp.rs
+828d5ccf7cac0351a4ac5e9a994b02d5c1295f254b5c87f86453ed129d52d421  src/main.rs
+dab0fe4d0217a71b8513c960d58b82d249b189d0e3a2c163541d3bc97ffc35d1  src/tools.rs
+954579d0a06fc7b6652ac286b8cce1869607fdf12d2b50a8b4e2b5ff33c37b95  tests/mcp.rs
 f15a393b7eff80e415b08aac65bc64988ded6cfdb69462e6732a0df97c0e4b6f  gate.sh
-80291e7162d54dc59fa40e6d61da1e8fef9f586b6c0eb710a77f36004ea95fa9  red.py
+98b7aa8910d9871cef69088e86243a30513734de048976b0826c88b552634245  red.py
 176831b121009956407c0a1c61c22402701f4b9f4f07ad4273f96b7c397bd762  ../castellan-api/Cargo.toml
 d2ce05eb14caf91f018141656f5d6ed20179289071d64e3d6e6db6f93de6f6e0  ../castellan-api/Cargo.lock
 7079a889ab6d2f53ba8fe55e6d6a5f952560b51c5f59e2b006f68b36f5043475  ../castellan-api/src/adapter.rs
 b92af0a0bc480fafecbc749151b9296732f40cd8cc0538b3b5e5514cefa58ef2  ../castellan-api/src/auth.rs
 e926b9d6bb4628a3c084b84057ee628e37d206cf3276d58fc691e7485c9bbb80  ../castellan-api/src/catalog.rs
 1507b20b2e234bc9dca65850680dccc68ebaa1d2253d3c1b7fd51a39f66bd6e3  ../castellan-api/src/cli.rs
-b7dfb075beeb46a2652fb364a80cfb56e07b80f61c1761ab673c680f23f9fac0  ../castellan-api/src/http.rs
+2dd6a1b3ff3603a43d7e89dc7011c1c87a31d439741220974ed71ffff86abfc9  ../castellan-api/src/http.rs
 54269411dbfc75daf145ac46748e3bf8df76df8fc286afde3ce9397178fc1673  ../castellan-api/src/lib.rs
 93d69cc1c609b66acc65e97d96b6011703f25dda68ec2e568e68453c4328ae99  ../castellan-api/src/main.rs
 rc=0
 + cargo build --locked --manifest-path ../castellan-api/Cargo.toml --bin castellan-api
    Compiling castellan-api v0.1.0 (/Users/rpw/castellan-work/a6/castellan-api)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.59s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.64s
 rc=0
-throwaway Postgres 49953 created in a run-owned directory
+throwaway Postgres 56543 created in a run-owned directory
 filter=a_dead_api_server_fails_the_tool_call (a filter that matches nothing exits 0: read the counts)
 + cargo test --locked --no-fail-fast -- --nocapture a_dead_api_server_fails_the_tool_call
    Compiling castellan-tools v0.1.0 (/Users/rpw/castellan-work/a6/castellan-tools)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.49s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.57s
      Running unittests src/main.rs (target/debug/build/castellan-tools/94d74f7967bf4933/out/castellan_tools-94d74f7967bf4933)
 
 running 0 tests
 
-test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
 
-     Running tests/mcp.rs (target/debug/build/castellan-tools/340be9ee5755c1d3/out/mcp-340be9ee5755c1d3)
+     Running tests/mcp.rs (target/debug/build/castellan-tools/673877a91f85042a/out/mcp-673877a91f85042a)
 
 running 1 test
 
-thread 'a_dead_api_server_fails_the_tool_call' (72868060) panicked at tests/mcp.rs:566:5:
-a dead API answered a result: {"detail":"error sending request for url (http://127.0.0.1:1/v1/sandboxes/sb-dead)","error":"api_unreachable"}
+thread 'a_dead_api_server_fails_the_tool_call' (73218380) panicked at tests/mcp.rs:838:5:
+a dead API answered a result: {"detail":"error sending request for url (http://127.0.0.1:1/v1/sandboxes/sb-dead)","error":"api_unreachable","kind":"connect"}
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 test a_dead_api_server_fails_the_tool_call ... FAILED
 
@@ -68,7 +68,7 @@ failures:
 failures:
     a_dead_api_server_fails_the_tool_call
 
-test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.49s
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 23 filtered out; finished in 0.51s
 
 error: test failed, to rerun pass `--test mcp`
 error: 1 target failed:
