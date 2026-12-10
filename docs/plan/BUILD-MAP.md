@@ -152,7 +152,22 @@ Standing caps and holds unchanged: no cluster/SDN/host-firewall changes, no akas
 
 ### D4 evidence (measurement on lift)
 
-(appended below when the measurement runs)
+Measurement 2026-12-10 23:50-23:54 WIB (`d3_run.sh 60 3`, all three members in the same three windows; raw output [d3_run_d4.out](preflight/d3_run_d4.out)):
+
+| Member | Window means (WAL fsync) | Rule (a) <= 10 ms | fxk3s run-queue |
+|---|---|---|---|
+| fxk3s-01 (tc01) | 11.55, 21.74, 12.27 ms | **FAIL** (3/3) | 0.56-1.45 |
+| fxk3s-02 (tc02) | 7.46, 5.73, 5.52 ms | pass | 0.42-1.45 |
+| fxk3s-03 (akasha) | 47.48, 8.13, 13.85 ms | **FAIL** (2/3) | 0.20-0.42 |
+
+| Other rule | Reading | Result |
+|---|---|---|
+| (b) fxk3s-01 run-queue < 4.0 | 0.56-1.45 | PASS |
+| (c) tc01 memory | `MemAvailable` 10,334,156 kB (9.86 GiB) → **5.86 GiB** after a 4 GiB VM | **FAIL** (floor 6 GiB, short by ~0.14 GiB) |
+| tc01 load / PSI | 2.41 / 2.55 / 3.03; cpu some avg300 12.4; io avg300 2.1 | context |
+| tc01 guests | fxk3s-01 and talos running; fxcompute-01 and template 7000 stopped | unchanged |
+
+**Verdict: D4 measurement FAILED. Rule (a) failed on fxk3s-01 in all three windows and on fxk3s-03 in two of three; rule (c) also fails now (headroom slipped under the 6 GiB floor). STOP, per D4: no VM created, nothing changed, no thresholds relaxed, no host shopping.** Comparing with D3 (2026-12-09): fxk3s-02 improved (was 10.04/8.56/19.53), fxk3s-01 is still 11-22 ms, fxk3s-03 improved but still bursts to 47 ms — the per-operation storage latency is chronic, not transient. The decision back to the owner: accept a lower VM cap or a lower floor, accept the risk at current numbers, or leave the live half parked until the storage cause is fixed.
 
 ## Out of scope for these lanes
 
