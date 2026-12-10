@@ -1,0 +1,21 @@
+fxk3s-01 win=1 start=2026-12-09T10:33:54+00:00 wal_fsync n=298 mean_ms=14.65 rq_mean_max=0.98 0 load=1.05
+fxk3s-01 win=2 start=2026-12-09T10:34:54+00:00 wal_fsync n=277 mean_ms=21.72 rq_mean_max=0.80 0 load=1.61
+fxk3s-01 win=3 start=2026-12-09T10:35:54+00:00 wal_fsync n=296 mean_ms=13.21 rq_mean_max=1.33 0 load=1.49
+fxk3s-02 win=1 start=2026-12-09T10:33:54+00:00 wal_fsync n=323 mean_ms=10.04 rq_mean_max=0.84 0 load=0.99
+fxk3s-02 win=2 start=2026-12-09T10:34:53+00:00 wal_fsync n=301 mean_ms=8.56 rq_mean_max=1.22 0 load=1.20
+fxk3s-02 win=3 start=2026-12-09T10:35:52+00:00 wal_fsync n=311 mean_ms=19.53 rq_mean_max=1.25 0 load=1.21
+fxk3s-03 win=1 start=2026-12-09T10:33:53+00:00 wal_fsync n=262 mean_ms=30.24 rq_mean_max=0.17 0 load=0.38
+fxk3s-03 win=2 start=2026-12-09T10:34:53+00:00 wal_fsync n=278 mean_ms=25.03 rq_mean_max=0.30 0 load=0.70
+fxk3s-03 win=3 start=2026-12-09T10:35:52+00:00 wal_fsync n=211 mean_ms=68.71 rq_mean_max=0.38 0 load=0.61
+2026-12-09T17:32:55+07:00
+MemTotal:       40960536 kB
+MemAvailable:   10818452 kB
+SwapTotal:      18628736 kB
+SwapFree:       13733484 kB
+some avg10=13.02 avg60=13.91 avg300=14.03 total=993630535172
+some avg10=1.09 avg60=2.09 avg300=1.99 total=257712846578
+3.23 3.00 3.56 2/866 3122446
+      3001 fxk3s-01             running    8192              64.00 3153      
+      6969 talos                running    16384             48.00 4984      
+      6970 fxcompute-01         stopped    16384             96.00 0         
+      7000 castellan-linux-template stopped    1024               8.00 0         
