@@ -1,8 +1,10 @@
-//! Castellan control plane, slice A4a: Postgres catalog, HTTP API, token auth, tenant scoping.
+//! Castellan control plane: Postgres catalog, HTTP API, token auth, tenant scoping,
+//! approvals, leases and TTL (slices A4a and A4b, offline half).
 //!
 //! Runs entirely offline against [`adapter::FakeAdapter`]; no microVM, no live host, no
-//! snapshot storage. Approvals, leases/TTL and replay are A4b: this crate defines their
-//! rows and refuses an agent principal, nothing more.
+//! snapshot storage. Create **and** branch consume a human-issued approval and take a lease;
+//! every guest-facing route reads that lease before it touches the backend, so an expired or
+//! revoked lease withdraws access at once and the sweep destroys the guest on the next pass.
 
 pub mod adapter;
 pub mod auth;
@@ -26,6 +28,10 @@ pub const LIST_CAP: i64 = 200;
 pub const LIST_DEFAULT: i64 = 50;
 /// Ceiling on an agent token's life. An agent credential always expires.
 pub const AGENT_TOKEN_MAX_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+/// Ceiling on an approval's `max_ttl_seconds` and on a widen: 30 days. A grant that no
+/// request could ever need is a grant that outlives its reason, and it keeps `now + ttl`
+/// well inside `i64` (the gate still uses checked arithmetic).
+pub const APPROVAL_MAX_TTL_SECONDS: i64 = 30 * 24 * 60 * 60;
 
 /// Sandbox lifecycle states, exactly the vocabulary of docs/concept.md §3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -112,6 +118,10 @@ pub enum Error {
     BadRequest(&'static str),
     TooLarge(&'static str),
     Unavailable(&'static str),
+    /// The clock cannot be read. Distinct from a dead catalog: every security-relevant
+    /// decision (token expiry, the gate, the lease guard, the sweeps) fails closed on it, and
+    /// an operator has to be able to tell a broken clock from a broken database.
+    Clock(String),
     /// The backend reported its own deadline. A 504, never a 501: the feature exists.
     Deadline(&'static str),
     Adapter(String),
@@ -134,6 +144,7 @@ impl Error {
             | Error::Unavailable(c)
             | Error::Deadline(c)
             | Error::AdapterStatus(c) => c,
+            Error::Clock(_) => "clock_unavailable",
             Error::NotFound => "not_found",
             Error::Adapter(_) => "adapter_failure",
         }
@@ -152,6 +163,7 @@ impl fmt::Display for Error {
             Error::BadRequest(c) => write!(f, "bad request: {c}"),
             Error::TooLarge(c) => write!(f, "too large: {c}"),
             Error::Unavailable(c) => write!(f, "unavailable: {c}"),
+            Error::Clock(m) => write!(f, "clock unavailable: {m}"),
             Error::Deadline(c) => write!(f, "deadline exceeded: {c}"),
             Error::Adapter(m) => write!(f, "adapter failure: {m}"),
             Error::AdapterStatus(c) => write!(f, "adapter failure: {c}"),
@@ -188,7 +200,9 @@ pub fn clock_ms() -> Result<i64> {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
-        .map_err(|_| Error::Db("system clock is before the unix epoch".into()))
+        // The message says what an operator has to check; the code (`clock_unavailable`) is
+        // distinct from a catalog failure on purpose.
+        .map_err(|_| Error::Clock("system clock is before the unix epoch".into()))
 }
 
 /// Random bytes from the OS. Tokens and ids only: this is not a general RNG.

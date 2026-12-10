@@ -104,6 +104,9 @@ STEPS = {
                 "cargo clippy --locked --all-targets -- -D warnings"],
     "fmt": ["cargo fmt"],
     "tests": [tests],
+    # A compile-only pass over every target: the fast loop for a fix round, since `gate`
+    # rebuilds for clippy and again for the tests.
+    "check": ["cargo check --locked --all-targets"],
     "gate": ["cargo fmt --check",
              "cargo clippy --locked --all-targets -- -D warnings",
              tests,

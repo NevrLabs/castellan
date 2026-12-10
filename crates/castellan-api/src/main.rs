@@ -90,9 +90,8 @@ async fn serve(args: &[String]) -> Result<()> {
     http::loopback_only(addr)?;
     // Fails closed: a foreign or unknown schema version aborts here, before any listener.
     let db = Db::open(&database_url()?).await?;
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .map_err(|e| Error::Db(e.to_string()))?;
+    // `http::bind` repeats the loopback rule and owns the call site a check exercises.
+    let listener = http::bind(addr).await?;
     let addr = listener
         .local_addr()
         .map_err(|e| Error::Db(e.to_string()))?;
@@ -107,14 +106,19 @@ fn usage() {
         "castellan-api serve [--bind <loopback addr>]\n\
          castellan-api bootstrap <tenant name> [human name]\n\
          env: CASTELLAN_DATABASE_URL, CASTELLAN_API_URL, CASTELLAN_TOKEN\n\n\
-         sandbox create <image> [--kind ephemeral] [--key k]\n\
+         sandbox create <image> --approval <id> [--ttl seconds] [--kind ephemeral]\n\
+         \x20             [--resource-class c] [--key k]\n\
          sandbox list | show <id> | destroy <id> | start <id>\n\
          sandbox exec <id> -- <cmd>...\n\
          sandbox put <id> <local> <remote>\n\
          sandbox get <id> <remote> [--out file]\n\
          sandbox snapshot <id> <name> [--key k]\n\
-         sandbox branch <snapshot-id> [--key k]\n\
+         sandbox branch <snapshot-id> --approval <id> [--ttl seconds]\n\
+         \x20             [--resource-class c] [--key k]\n\
          token mint <principal-id> [--expires-at ms] | list | revoke <id>\n\
-         approval mint"
+         approval mint <image> --max-ttl s --max-concurrent n --max-lifetime n \n\
+         \x20             --expires-at ms [--resource-class c]\n\
+         approval widen <id> --max-ttl s --max-concurrent n --max-lifetime n --expires-at ms\n\
+         approval revoke <id>"
     );
 }

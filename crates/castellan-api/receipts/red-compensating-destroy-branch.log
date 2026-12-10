@@ -1,6 +1,6 @@
 mode=tests
 + date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version && pg_ctl --version
-Wed Dec  9 11:18:37 UTC 2026
+Wed Dec  9 22:43:03 UTC 2026
 26.6.2
 arm64
 rustc 1.100.0 (0ef1bc386 2026-11-09)
@@ -18,30 +18,31 @@ rc=0
 + test -f Cargo.lock || cargo generate-lockfile
 rc=0
 + shasum -a 256 Cargo.toml Cargo.lock src/*.rs tests/*.rs migrations/*.sql gate.sh red.py
-1df2d602212a3f94bd68abe79e8dfb55d37af7eb39216eeb1b3106f92cc082d3  Cargo.toml
+6005d33c328b080aabf7cf1c3ccb83ab41731f13b196cbbaaa1c866e5acaeed9  Cargo.toml
 beed211e9c018e82a599748701f54d1779bf130efe50de4ae1fcf506b2dadf05  Cargo.lock
-01951db9dd381598e07bcee06a1c138a21dacd2dc1fcd631250562ddeed7a5ea  src/adapter.rs
+7079a889ab6d2f53ba8fe55e6d6a5f952560b51c5f59e2b006f68b36f5043475  src/adapter.rs
 b92af0a0bc480fafecbc749151b9296732f40cd8cc0538b3b5e5514cefa58ef2  src/auth.rs
-2e117ad41e1d5f1f0b4eb702832fa055524e479a7b957f406da356e70da5628e  src/catalog.rs
-44ebe01f71dc1d01748c0c8273e4efe06d307af85b8d6ead19871d8df845dc47  src/cli.rs
-ea1b74700be8d403fbe1dd65410c00ff8415a9a60b1a080d8bdb5c6666549c86  src/http.rs
-098630a92d2eb4d2e20ae1abf2ceb0d08c1cf4d106e8830310042dde18dd18ef  src/lib.rs
-8e63a9ea2ea93b183d8695af798427c90977ca2eb3793b57c0f2b892d40cbd4e  src/main.rs
-44c46a77ee553cdf8cdd494a7f0cfaec37b0bc82d72bdc9640a921a929c09be6  tests/api.rs
+e926b9d6bb4628a3c084b84057ee628e37d206cf3276d58fc691e7485c9bbb80  src/catalog.rs
+1507b20b2e234bc9dca65850680dccc68ebaa1d2253d3c1b7fd51a39f66bd6e3  src/cli.rs
+3df391b95cb8539127db62d13e8b2d0238733c6991b6d1692d0bd5cbb9a6d31f  src/http.rs
+54269411dbfc75daf145ac46748e3bf8df76df8fc286afde3ce9397178fc1673  src/lib.rs
+93d69cc1c609b66acc65e97d96b6011703f25dda68ec2e568e68453c4328ae99  src/main.rs
+1349df01197c09d3bb63ecb54d69bc38adb62b5c5999ae00cd6917c4e14391ae  tests/api.rs
 c374d5434a24f0404020f058d078dbc921dd14e1327ba1233900420e2adcafb7  migrations/0001_catalog.sql
-2e430a615a5b88fefac9a4ddc0987016f47b648417f85bdbc27956eb8ebbfcfe  gate.sh
-e46e70e8b23a8ae3a1e4facb76b5745e979d732ed1400881e2e865784d02a531  red.py
+93ea786c76cf990f5a240fdb72f9c17174885ab30599e97d093713788ee1e74f  migrations/0002_approvals_leases.sql
+7866e304d0be3f9f0fa5d9922b338a2630dec949441994d3b158027580527340  gate.sh
+2ea34f5bb8408bd1df2405fc29f4fc40179234692d02b684e3cca5a90ad9d75e  red.py
 rc=0
-throwaway Postgres 54044 created in a run-owned directory
-filter=serve_reconciles_before_it_answers (a filter that matches nothing exits 0: read the counts)
-+ cargo test --locked --no-fail-fast -- --nocapture serve_reconciles_before_it_answers
+throwaway Postgres 58469 created in a run-owned directory
+filter=a_guest_the_catalog_refuses_is_destroyed (a filter that matches nothing exits 0: read the counts)
++ cargo test --locked --no-fail-fast -- --nocapture a_guest_the_catalog_refuses_is_destroyed
    Compiling castellan-api v0.1.0 (/Users/rpw/castellan-work/api)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.65s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.16s
      Running unittests src/lib.rs (target/debug/build/castellan-api/5416a27eaa2a6250/out/castellan_api-5416a27eaa2a6250)
 
 running 0 tests
 
-test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 23 filtered out; finished in 0.00s
 
      Running unittests src/main.rs (target/debug/build/castellan-api/f82521de57e31880/out/castellan_api-f82521de57e31880)
 
@@ -52,18 +53,20 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
      Running tests/api.rs (target/debug/build/castellan-api/c57cc29afb6ef0e4/out/api-c57cc29afb6ef0e4)
 
 running 1 test
+castellan-api: database error: db error
+castellan-api: database error: db error
 
-thread 'serve_reconciles_before_it_answers' (70528277) panicked at tests/api.rs:1399:6:
-serve did not reconcile an interrupted capture before serving: Elapsed(())
+thread 'a_guest_the_catalog_refuses_is_destroyed' (72519066) panicked at tests/api.rs:4025:5:
+the booted branch was left behind
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
-test serve_reconciles_before_it_answers ... FAILED
+test a_guest_the_catalog_refuses_is_destroyed ... FAILED
 
 failures:
 
 failures:
-    serve_reconciles_before_it_answers
+    a_guest_the_catalog_refuses_is_destroyed
 
-test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 54 filtered out; finished in 10.11s
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 101 filtered out; finished in 0.16s
 
 error: test failed, to rerun pass `--test api`
    Doc-tests castellan_api

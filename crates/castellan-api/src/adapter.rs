@@ -23,14 +23,21 @@
 //! - `create`/`branch`: an `Err` leaves **nothing running**. A `Created` is a **booted**
 //!   guest: it is running but has not executed anything. `fence_ok: false` means that same
 //!   guest failed the attestation, so it is running and unowned — the caller destroys it
-//!   (§9: failed fence stops the isolate).
+//!   (§9: failed fence stops the isolate). Both carry the **resource class the approval
+//!   gated**: a backend that cannot honour it returns `Failed("resource_class_unsupported")`
+//!   and boots nothing, because a size chosen after the gate is a size the approval never saw.
 //! - The adapter has no `ready` state. A catalog row is `ready` before the first exec and
 //!   `running` after it, but **both name a booted guest**: §3's `Creating -> Ready` is
 //!   "restored, fence verified", and `Ready -> Running` is the first exec, not a boot. So a
 //!   caller that needs a stopped guest — a capture, or a start — reasons about the guest,
 //!   not the row: `stop` is required for a `ready` row as well as a `running` one, and
 //!   `start` must not be issued for either.
-//! - `stop`/`start`: an `Err` leaves the isolate as it was.
+//! - `stop`/`start`: `stop` on a stopped guest and `start` on a running guest are **no-ops**,
+//!   not errors: a route can issue either around a lost race or a reconcile, and idempotence
+//!   is the safe answer. Any other `stop`/`start` `Err` leaves the isolate as it was.
+//! - `exec`/`put`/`get` run only on a **running** guest; against a stopped one they return
+//!   `Failed("guest_stopped")`. They never boot it — the first exec moves the catalog row
+//!   from `ready` to `running`, not the backend's power state.
 //! - `snapshot` is a **stopped-only** capture. The caller stops the isolate first — for a
 //!   `ready` row too — and starts it again afterwards only if the row was `running` (§5.4:
 //!   v1 produces the `stopped` level only; the level is therefore not in [`Capture`] — a
@@ -59,6 +66,9 @@ pub struct CreateSpec {
     pub sandbox_id: String,
     pub image: String,
     pub kind: String,
+    /// The resource class the approval gated. The backend must honour it or refuse: a size
+    /// decided after the gate is a size the approval never saw.
+    pub resource_class: String,
 }
 
 /// What a create or a branch produced: a **booted** guest. `fence_ok` is the node's
@@ -88,6 +98,8 @@ pub struct BranchSpec {
     pub tenant: String,
     pub sandbox_id: String,
     pub snapshot_id: String,
+    /// The class the branch's own approval gated, not the parent's: a branch is a create.
+    pub resource_class: String,
 }
 
 /// What a snapshot captured: the size of the committed generation.
@@ -159,9 +171,17 @@ pub struct FakeAdapter {
     fence: BTreeSet<&'static str>,
     /// Operations that report `DeadlineExceeded` instead of a result.
     timeout: BTreeSet<&'static str>,
+    /// Operations that panic inside the backend call, as a broken adapter would.
+    panic: BTreeSet<&'static str>,
     /// Every call this backend served, as `op:id`, in order: the only way a check can see
     /// that the handler stopped before it captured and started after it.
     calls: Mutex<Vec<String>>,
+    /// Every exec limit the API handed the backend: the caller's clamp is otherwise
+    /// unobservable through an in-memory fake.
+    limits: Mutex<Vec<usize>>,
+    /// Every resource class a create or branch handed the backend, in call order: the gate's
+    /// class is otherwise invisible past the catalog row.
+    classes: Mutex<Vec<String>>,
     delay: Duration,
 }
 
@@ -192,6 +212,13 @@ impl FakeAdapter {
         self
     }
 
+    /// Operations that panic in the backend call. A real adapter bug must not take the
+    /// control plane with it: the sweep pass reports the row and lives on.
+    pub fn panicking(mut self, ops: &[&'static str]) -> Self {
+        self.panic.extend(ops.iter().copied());
+        self
+    }
+
     /// Slow every call: proves the deadline can interrupt a blocking adapter call, and
     /// chainable so one fake can be both slow and failing.
     pub fn slow(mut self, delay: Duration) -> Self {
@@ -202,6 +229,29 @@ impl FakeAdapter {
     /// Every call this backend served, as `op:id`, in order.
     pub fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The exec byte caps the API passed, in call order.
+    pub fn limits(&self) -> Vec<usize> {
+        self.limits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// The resource classes the API passed to `create` and `branch`, in call order.
+    pub fn classes(&self) -> Vec<String> {
+        self.classes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn record_class(&self, class: &str) {
+        self.classes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(class.to_string());
     }
 
     /// The isolate is still present: a `destroy` removed it.
@@ -220,6 +270,9 @@ impl FakeAdapter {
     fn gate(&self, op: &'static str) -> AResult<()> {
         if !self.delay.is_zero() {
             std::thread::sleep(self.delay);
+        }
+        if self.panic.contains(op) {
+            panic!("injected adapter panic in {op}");
         }
         if self.timeout.contains(op) {
             return Err(AdapterError::DeadlineExceeded);
@@ -253,6 +306,7 @@ impl FakeAdapter {
 impl Adapter for FakeAdapter {
     fn create(&self, spec: &CreateSpec) -> AResult<Created> {
         self.call("create", &spec.sandbox_id)?;
+        self.record_class(&spec.resource_class);
         // A booted guest, not a cold row: §3's `Creating -> Ready` is "restored, fence
         // verified". The catalog calls it `ready` until the first exec, but it is running,
         // so a capture without a stop must be refused.
@@ -270,10 +324,17 @@ impl Adapter for FakeAdapter {
 
     fn exec(&self, spec: &ExecSpec) -> AResult<ExecOutput> {
         self.call("exec", &spec.sandbox_id)?;
+        self.limits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(spec.limit);
         let mut state = self.lock();
         let guest = Self::guest(&mut state, &spec.sandbox_id)?;
-        // Exec starts the guest (§3 `Ready -> Running`), so a later snapshot must stop it.
-        guest.running = true;
+        // Exec does not boot: the catalog's first exec moves `ready` to `running`, and the
+        // guest was already running from `create`. A stopped guest has no process to exec.
+        if !guest.running {
+            return Err(AdapterError::Failed("guest_stopped"));
+        }
         let mut stdout = format!("fake: {}\n", spec.argv.join(" ")).into_bytes();
         let truncated = stdout.len() > spec.limit;
         stdout.truncate(spec.limit);
@@ -288,19 +349,22 @@ impl Adapter for FakeAdapter {
     fn put(&self, _tenant: &str, sandbox_id: &str, path: &str, data: &[u8]) -> AResult<()> {
         self.call("put", sandbox_id)?;
         let mut state = self.lock();
-        Self::guest(&mut state, sandbox_id)?
-            .files
-            .insert(path.to_string(), data.to_vec());
+        let guest = Self::guest(&mut state, sandbox_id)?;
+        if !guest.running {
+            return Err(AdapterError::Failed("guest_stopped"));
+        }
+        guest.files.insert(path.to_string(), data.to_vec());
         Ok(())
     }
 
     fn get(&self, _tenant: &str, sandbox_id: &str, path: &str, limit: usize) -> AResult<Vec<u8>> {
         self.call("get", sandbox_id)?;
         let mut state = self.lock();
-        let data = Self::guest(&mut state, sandbox_id)?
-            .files
-            .get(path)
-            .ok_or(AdapterError::NotFound)?;
+        let guest = Self::guest(&mut state, sandbox_id)?;
+        if !guest.running {
+            return Err(AdapterError::Failed("guest_stopped"));
+        }
+        let data = guest.files.get(path).ok_or(AdapterError::NotFound)?;
         if data.len() > limit {
             return Err(AdapterError::Failed("file_exceeds_limit"));
         }
@@ -310,6 +374,8 @@ impl Adapter for FakeAdapter {
     fn stop(&self, _tenant: &str, sandbox_id: &str) -> AResult<()> {
         self.call("stop", sandbox_id)?;
         let mut state = self.lock();
+        // Already stopped is a no-op, not an error: the trait says so, and a lost race may
+        // issue the stop twice.
         Self::guest(&mut state, sandbox_id)?.running = false;
         Ok(())
     }
@@ -317,6 +383,7 @@ impl Adapter for FakeAdapter {
     fn start(&self, _tenant: &str, sandbox_id: &str) -> AResult<()> {
         self.call("start", sandbox_id)?;
         let mut state = self.lock();
+        // Already running is a no-op, not an error.
         Self::guest(&mut state, sandbox_id)?.running = true;
         Ok(())
     }
@@ -338,6 +405,7 @@ impl Adapter for FakeAdapter {
 
     fn branch(&self, spec: &BranchSpec) -> AResult<Created> {
         self.call("branch", &spec.sandbox_id)?;
+        self.record_class(&spec.resource_class);
         let mut state = self.lock();
         let files = state
             .snapshots
@@ -378,6 +446,7 @@ mod tests {
             sandbox_id: id.into(),
             image: "img".into(),
             kind: "ephemeral".into(),
+            resource_class: "default".into(),
         }
     }
 
@@ -448,6 +517,7 @@ mod tests {
                 tenant: "t1".into(),
                 sandbox_id: "s2".into(),
                 snapshot_id: "snap-1".into(),
+                resource_class: "default".into(),
             })
             .unwrap();
         assert!(made.fence_ok);
@@ -481,5 +551,43 @@ mod tests {
         ));
         a.stop("t1", "s1").unwrap();
         assert!(a.snapshot(&spec).is_ok());
+    }
+
+    /// Q3: a stopped guest has no process, so exec, put and get are refused instead of
+    /// silently booting it. The fake is the trait's executable statement (A1 reads it).
+    #[test]
+    fn a_stopped_guest_refuses_exec_put_and_get() {
+        let a = FakeAdapter::new();
+        a.create(&spec("s1")).unwrap();
+        a.stop("t1", "s1").unwrap();
+        assert!(!a.is_running("s1"));
+        assert!(matches!(
+            a.exec(&exec(crate::EXEC_CAP)),
+            Err(AdapterError::Failed("guest_stopped"))
+        ));
+        assert!(matches!(
+            a.put("t1", "s1", "/w/a", b"x"),
+            Err(AdapterError::Failed("guest_stopped"))
+        ));
+        assert!(matches!(
+            a.get("t1", "s1", "/w/a", 8),
+            Err(AdapterError::Failed("guest_stopped"))
+        ));
+    }
+
+    /// Q3: the trait says a repeated stop or start is a no-op, so a route that races a
+    /// reconcile cannot turn it into an error.
+    #[test]
+    fn stop_and_start_are_idempotent() {
+        let a = FakeAdapter::new();
+        a.create(&spec("s1")).unwrap();
+        a.start("t1", "s1").unwrap();
+        assert!(a.is_running("s1"));
+        a.stop("t1", "s1").unwrap();
+        a.stop("t1", "s1").unwrap();
+        assert!(!a.is_running("s1"));
+        a.start("t1", "s1").unwrap();
+        a.start("t1", "s1").unwrap();
+        assert!(a.is_running("s1"));
     }
 }
