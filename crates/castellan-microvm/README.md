@@ -15,36 +15,77 @@ Assignments: [BUILD-MAP](../../docs/plan/BUILD-MAP.md) A1 and the A1 live-half i
 |---|---|---|
 | `launch::config_json` | The exact `--config-file` JSON from a typed spec: kernel + rootfs with digests, vCPUs, memory, one vsock, **no** network interface, **one** drive. Paths are emitted chroot-relative, and the vsock socket must be the isolate's own (`/vsock-<id>.sock`, from `vsock_uds`), because that name is how the attestation attributes an accepted socket. | `tests/launch.rs` golden against `fixtures/config.json`; one refusal test per rule (network interface, second vsock, a path outside the chroot, a `..`, a sibling isolate, a non-UTF-8 component, missing or mismatched digest, reserved or `VMADDR_CID_ANY` CID, vCPU and memory bounds, an id that is not a path component, a UDS name that is not the isolate's), plus a test that two isolates' names differ |
 | `jailer::invocation` | argv/env for `jailer`: uid and gid from the isolate range, `--cgroup-version 2` with an allowlisted, bounded cgroup set, `--parent-cgroup castellan` (so the cgroup is `/castellan/<id>`), `--chroot-base-dir`, `--new-pid-ns`, `--netns` (required), no `--daemonize`, an empty environment, and `--no-api --config-file <in-chroot path>` forwarded after `--`. The config argument is derived from the same `LaunchSpec` the launch crate wrote, and the cgroup bounds from that same spec's vCPU and memory numbers. | `tests/jailer.rs`: a hand-written golden `fixtures/jailer.invocation.json`, plus one refusal per rule (root/system/host/out-of-range id in both uid and gid, missing netns, relative path, missing/unknown/duplicate cgroup key, a value carrying `=`, a key that is a path, non-zero swap, a non-digit value, `memory.max` below the machine / above the ceiling, `cpu.max` quota above the vCPUs / period out of range, `pids.max` out of range, a chroot file that is missing/duplicated/extra/not a regular file/hard-linked/on another filesystem/group-writable/setuid/not owned by the isolate uid/in another group, a parent that is not a directory/is writable/owned by the isolate, a plan checked against another isolate's ids, `--no-api` absent or duplicated, `--no-seccomp`/`--seccomp-filter`/`--api-sock`/`--daemonize`, a host config path, a bad jail id, `Seccomp::Disabled`), and a direct test that every `--cgroup` argument splits into exactly two parts |
-| `attest::decide` | The lease's fence result over seven captured probes, each bound to the isolate and complete: `fd` (`stat -L` mode and device number per descriptor), `links` (`ip -d -j link` in the isolate netns), `unix` (two `/proc/net/unix` tables: `isolate` and `host`), `peers` (the node's raw `NETLINK_SOCK_DIAG` dump, hex), `status` (every thread's `/proc/<pid>/task/<tid>/status`), `cgroup`, `netns`. `Fenced` only when every probe is bound, whole and clean, and the one accepted socket's peer is **the node's own socket inode**. | `tests/attestation.rs` against `fixtures/attest/`: one clean capture and one negative control per rule, including a tap **named** `fc0`, a link named `lo` that is not the loopback, a loopback at the wrong `ifindex`, every kind (tap, veth, macvtap, macvlan, ipvlan, bridge, vxlan, geneve, wireguard, tun, unknown), an entry with no `linkinfo`, a bridge port with only a slave kind, a malformed and a non-array and an empty link list, an entry with no `ifname`, a tun device and a **deleted** tun node, vhost-net, vhost-vsock, `/dev/tap7`, a directory descriptor and an unknown anonymous inode (the fail-closed arm), a vCPU descriptor with no id / above the machine / repeated, a non-AF_UNIX socket, an extra UDS, a socket in the isolate's table the process does not hold, a second listener, a held socket that is not the listener, a host-side socket on the vsock name the process does not hold, a missing vsock listener, **a missing connection**, **a second process connected to the listener**, **a lone stranger as the only peer**, **a second isolate's connection (which must not refuse this one)**, a dangling peer, a peer on the listener, a peer pairing two held descriptors, a peer that is its own peer, a dump that does not finish, a message of the wrong family, a message that runs past the capture, text instead of a dump, a unix name with a control byte / too long / a repeated inode, root/effective-root/gid-0 ids, a retained capability, `NoNewPrivs: 0`, one vCPU thread with `Seccomp: 0`, one-thread evidence, a repeated thread block, a `Threads:` count that disagrees with the blocks, a duplicate `Uid:`, a supplementary group, a main thread not named `firecracker`, a cgroup line that is garbage or cgroup-v1 or a session scope, a shared, a foreign and a host-recorded network namespace, evidence that is stale, future, pre-configuration, another pid's, another isolate's, a recycled pid's or another probe's, a section **truncated at a line boundary**, a section with no trailer, a trailer that names another probe — plus **all seven probes absent** (seven faults, never `Fenced`) |
+| `attest::decide` | The lease's fence result over seven captured probes, each bound to the isolate and complete: `fd` (`stat -L` mode and device number per descriptor), `links` (`ip -d -j link` in the isolate netns), `unix` (two `/proc/net/unix` tables: `isolate` and `host`), `peers` (the node's full-dump `unix_diag_req` and its raw reply, hex), `status` (every thread's `/proc/<pid>/task/<tid>/status`), `cgroup`, `netns`. `Fenced` only when every probe is bound, whole and clean, and the one accepted socket's peer is **the node's own socket inode**. | `tests/attestation.rs` against `fixtures/attest/`: one clean capture and a negative control for every rule that has a fixture here ("Not covered" lists those without one), including a tap **named** `fc0`, a link named `lo` that is not the loopback, a loopback at the wrong `ifindex`, every kind (tap, veth, macvtap, macvlan, ipvlan, bridge, vxlan, geneve, wireguard, tun, unknown), an entry with no `linkinfo`, a bridge port with only a slave kind, a malformed and a non-array and an empty link list, an entry with no `ifname`, a tun device and a **deleted** tun node, vhost-net, vhost-vsock, `/dev/tap7`, a directory descriptor and an unknown anonymous inode (the fail-closed arm), a vCPU descriptor with no id / above the machine / repeated, a non-AF_UNIX socket, an extra UDS, a socket in the isolate's table the process does not hold, a second listener, a held socket that is not the listener, a host-side socket on the vsock name the process does not hold, a missing vsock listener, **a missing connection**, **a second process connected to the listener**, **a lone stranger as the only peer**, **a second isolate's connection (which must not refuse this one)**, a dangling peer, a peer on the listener, a peer pairing two held descriptors, a peer that is its own peer, a dump that does not finish, a message of the wrong family, a message that runs past the capture, text instead of a dump, a unix name with a control byte / too long / a repeated inode, root/effective-root/gid-0 ids, a retained capability, `NoNewPrivs: 0`, one vCPU thread with `Seccomp: 0`, one-thread evidence, a repeated thread block, a `Threads:` count that disagrees with the blocks, a duplicate `Uid:`, a supplementary group, a main thread not named `firecracker`, a cgroup line that is garbage or cgroup-v1 or a session scope, a shared, a foreign and a host-recorded network namespace, evidence that is stale, future, pre-configuration, another pid's, another isolate's, a recycled pid's or another probe's, a section **truncated at a line boundary**, a section with no trailer, a trailer that names another probe — plus **all seven probes absent** (seven faults, never `Fenced`) |
 | `admit::Admission` | Per-isolate slot plus a hard global cap; saturation is **refused**, never queued. | `tests/admission.rs`: same-isolate refusal, the global cap, a cap of zero, and a burst of 8 callers against a cap of 2 in which exactly 2 are admitted and 6 refused |
 
-Load-bearing claims, precisely: every guard listed above has a test that fails without it **and** a
-mutation in `red-guards.py` — 154 tests across the four test binaries and 133 mutations at this
-revision, counted in `receipts/gate.log` and `receipts/red-guards.log`.
-
-Five mutations are **labelled backups** rather than decisions of their own, and their names say so
-in the receipt (`backup:` prefix): removing the guard leaves the case refused by a named backstop,
-so the named test fails on the fault rather than on the verdict. They are listed here so nobody
-counts them as independent proofs:
+`red-guards.py` is the complete mutation list for this crate, and it refuses to run when a mutation
+names a test that does not exist or its target string is not unique. At this revision there are
+**166 tests** across the four test binaries and **154 mutations**, counted in `receipts/gate.log`
+and `receipts/red-guards.log`. **137** mutations turn the case `Fenced` (or make the refused call
+succeed), which is the proof that the guard is load bearing. The other **17** are **labelled
+backups** (`backup:` prefix): removing the guard leaves the case refused by a named backstop, so the
+named test fails on the fault rather than on the verdict. They are listed here so nobody counts them
+as independent proofs:
 
 | Labelled-backup mutation | What still refuses the case |
 |---|---|
-| the tun device arm (`TunFd`) | the character-device allowlist (`UnknownFd`, `10:200` is not on it) |
-| the deleted-node arm (`DeletedFd`) | the same allowlist (`10:238`/`10:200`) |
-| the peer must be in the host's table | the node-identity check: a peer that is not the node's socket is `ExtraPeer` whatever else it is |
-| an anonymous inode name is one the kernel writes | the fail-closed arm of the same match: an unknown name is `UnknownFd` |
-| a `sock_diag` message fits in the capture | the dump is then unfinished or empty, which is `Malformed`/`Missing` either way |
+| a cgroup value carrying `=` | the key allowlist (`io.max` is `unknown cgroup`) or the value parser (`cpu.max` with `=` is `unbounded cgroup`) |
+| a cgroup key that is a path | the key allowlist (`memory/max` is `unknown cgroup`) |
+| an entry with no kind (`links`) | the single-loopback rule: any second link is `HostLink` even without a kind |
+| a link list that does not parse | an empty array is `Missing("the host link list")` |
+| a tun device, by device number | the character-device allowlist (`UnknownFd`, `10:200` is not on it) |
+| a deleted device node | the same allowlist (`10:238`/`10:200`, or `TunFd` for a deleted tun) |
+| exactly one accepted connection | node identity: the second connector's peer is not the node's inode (`ExtraPeer`) |
+| the expected ids themselves (range, zero) | the per-thread `Uid:`/`Gid:` comparison (`WrongId`) |
+| `max_age` is a bounded window | `bind` refuses every probe as older than the bound (`Unbound`) |
+| `configured_at` is not after `now` | `bind` refuses every probe as predating the marker (`Unbound`) |
+| a `sock_diag` message fits in the capture | the dump is then unfinished and the peer list empty (`Malformed`/`Missing`) |
+| a `sock_diag` attribute fits in its message | the same unfinished-dump and missing-peer faults |
+| a socket is not its own peer | the two-held-ends rule (`ExtraPeer`) |
+| a peer list with no pairs | the accepted-socket peer check (`Missing("the peer of a vsock connection")`) |
+| the process identity in `Expected` is not empty | the header binding refuses every probe as another pid's capture |
+| the node's socket identity in `Expected` is not empty | the node-identity check (`ExtraPeer`) |
+| the machine has at least one vCPU | the vCPU descriptor range check (`UnknownFd`, "vCPU 0 of 0") |
 
-Three tests are positive or golden cases with no mutation of their own: the two goldens
-(`the_golden_config_is_exactly_what_firecracker_reads`,
-`the_golden_invocation_is_exactly_what_the_jailer_is_exec_d_with`) and `a_clean_isolate_is_fenced`;
-`a_body_without_a_header_is_refused` has no mutation because the body parser refuses the same text.
-The golden files are **not** generated by the code under test: `fixtures/config.json` and
-`fixtures/jailer.invocation.json` are hand-written from the Firecracker v1.18 contract — every
-argument was checked against the v1.18 parsers in `src/jailer/src/env.rs` and
-`src/jailer/src/cgroup.rs`, not against the docs. The `fixtures/attest/*/peers` bytes are
-hand-encoded from the kernel's `nlmsghdr`/`unix_diag_msg`/`attr` layouts; the README's "Fixtures are
-synthetic" section states the layout, so a reviewer can decode them without this crate.
+**The rule for demoted reds (N20).** When a new guard would refuse a case before an older one, the
+fixture is rebuilt so the **old** guard decides alone — the jailer identity tests build their plan
+for the same bad ids, the identity-of-expected test uses a status that matches every field it is
+given, and the path-collision test gives the colliding pair one measured digest (and puts the rootfs
+on the socket path), so the name check and the digest check both pass and only the collision
+refuses. Where the demotion is structural — a second accepted connection is refused by node
+identity whatever the accepted-count loop does — the older mutation is labelled `backup:` with the
+demoting guard named above, rather than claiming an independent proof.
+
+Tests outside that table are positive, golden or structural (the two goldens, the clean capture, the
+config-shape, forwarded-path, isolate-root and launch-config checks), or share a parser whose rule is
+mutated above. `red-guards.py` refuses to run if a mutation names a test that does not exist, so a
+renamed test cannot pass a red receipt by running zero cases. The golden files are **not** generated
+by the code under test: `fixtures/config.json` and `fixtures/jailer.invocation.json` are hand-written
+from the Firecracker v1.18 contract — every argument was checked against the v1.18 parsers in
+`src/jailer/src/env.rs` and `src/jailer/src/cgroup.rs`, not against the docs. The
+`fixtures/attest/*/peers` bytes are hand-encoded from the kernel's
+`nlmsghdr`/`unix_diag_msg`/`attr` layouts; the README's "Fixtures are synthetic" section states the
+layout, so a reviewer can decode them without this crate.
+
+## Not covered
+
+These refuse a hostile or truncated capture, but have **no fixture and no mutation**, so the tables
+above do not claim a negative control for them. None of them can turn a bad capture `Fenced`:
+
+- `unix` parsing (`unix_scan`): a table name that is neither `isolate` nor `host`, a table count
+  other than one of each, and a row before any table line.
+- `peers` parsing (`peer_scan`, `socket_pair`): a message after `NLMSG_DONE`, an `NLMSG_ERROR`
+  reply, an unknown message type, and a `UNIX_DIAG_PEER` attribute whose length is not 8. The
+  `NLM_F_MULTI` check also refuses an `NLMSG_ERROR` reply (it carries no `MULTI`) before the error
+  arm can name it; both refuse.
+- `MSG_TRUNC`: a datagram truncated at a kernel boundary loses whole messages before this crate sees
+  them. It fails closed by the model, not by a test — a lost message can only remove the pair that
+  `Missing("the peer of a vsock connection")` requires — and refusing a truncated dump is the
+  capture side's job (L3).
+- Non-UTF-8 socket names cannot be carried in `&str` evidence at all; the node must refuse that
+  capture (L3).
+- Carried but not mutated: the `cgroup-garbage`/`cgroup-v1`, `netns-garbage`, `no-header` and
+  `slave-only` fixtures, and the redundant two-held-ends guard.
 
 ## Evidence format and the completeness trailer
 
@@ -65,8 +106,9 @@ truncates and then counts the truncated body, which is a capture-discipline item
 trailer's own `probe=` must name the section's probe, so a trailer cannot be borrowed.
 
 An **empty body** is written `header\n\ntrailer` — the blank line is required, because
-`header\ntrailer` is `Malformed` (the trailer would be read as the body's only line). `probe=peers`
-is empty only when the dump itself is empty, which is `Missing`.
+`header\ntrailer` is `Malformed` (the trailer would be read as the body's only line). No probe's
+body is legitimately empty: a `peers` body always names its request, and a dump with no messages is
+`Malformed` (unfinished) and `Missing` (the vsock peers).
 
 Times (`at`, `now`, `configured_at`) are `CLOCK_BOOTTIME` seconds, the same clock as
 `start_ticks`'s base, so a wall-clock step cannot move evidence into or out of the window.
@@ -88,7 +130,7 @@ was invisible; and Firecracker never listens on `<uds>_<port>` (for guest-initia
 | the socket inodes the process holds | `/proc/<pid>/fd` (`stat -L` + `readlink`) | the authority for "held" |
 | sockets in the isolate's namespace | `/proc/<pid>/net/unix` | every entry must be held by the process: an accepted guest-initiated connect, or a process that joined the namespace, is refused |
 | sockets in the host's namespace | `/proc/net/unix` | holds the sockets Firecracker **accepted** (created in the connector's namespace), plus the node's client sockets |
-| which sockets are connected to which | the raw `NETLINK_SOCK_DIAG` dump, hex-encoded | each accepted socket must have exactly one peer; that peer must be the node's own socket inode (an `Expected` field, from `fstat` on the node's connected fd), must be in the host's table and must not be held by the process |
+| which sockets are connected to which | the raw `NETLINK_SOCK_DIAG` dump, hex-encoded, with the `unix_diag_req` that asked for it | each accepted socket must have exactly one peer; that peer must be the node's own socket inode (an `Expected` field, from `fstat` on the node's connected fd), must be in the host's table and must not be held by the process |
 | the control channel | concept §9: one channel, no guest-initiated control | exactly one listener on **this isolate's** UDS name, exactly one accepted connection; a second accepted socket is `ExtraPeer` |
 | the UDS name | `launch::vsock_uds(id)` = `/vsock-<id>.sock` | one name per isolate, so a node running two isolates can attribute each accepted socket to its own |
 
@@ -103,12 +145,23 @@ the node dropped its half — is refused by that comparison, not by anything it 
 **Peers come from the wire, not from `ss`.** `ss -xp` prints socket names, and `/proc/net/unix`
 prints them raw, so a name containing a newline can inject a row into text; that is why the `peers`
 probe is the node's `NETLINK_SOCK_DIAG` bytes, hex-encoded, decoded here (`nlmsghdr` →
-`unix_diag_msg` → `UNIX_DIAG_PEER`), and why the `unix` parser bounds the name at `sun_path`,
-refuses control bytes, requires the exact column shape and refuses a repeated inode. Injection into
-the tables can only *append* rows (the name is the last column), and an appended row is malformed, a
-repeat, or an unheld socket — all refused. The capture discipline the decider cannot check is L3's:
-one dump per netns, the netns inode read from `/proc/self/ns/net` after `setns`, and `start`
-re-read after the probes.
+`unix_diag_msg` → `UNIX_DIAG_PEER`). The probe also carries the `unix_diag_req` that asked for the
+dump, because a reply is only evidence if it answers a **full** dump: the request must be
+`SOCK_DIAG_BY_FAMILY` with `NLM_F_DUMP`, `udiag_states == ~0`, `UDIAG_SHOW_PEER`, no inode filter
+and no cookie, every part must carry the request's `nlmsg_seq` and `NLM_F_MULTI`, and `NLMSG_DONE`
+must carry errno 0. A narrowed dump can omit an extra pair, and a failed dump is short (N22).
+
+The `unix` parser bounds the name at `sun_path`, refuses in-line control bytes, requires the exact
+column shape and refuses a repeated inode. Rows are split with `split('\n')`, not `lines()`, so a
+trailing `\r` is not silently stripped before the control-byte check: a name that is
+`/vsock-<id>.sock\r` is `Malformed`, not the isolate's name (N21). A name carrying `\n` cannot stay
+one row: it splits, and the fragment must have the seven-column shape, so it is `Malformed` too
+unless it is blank or a `Num` header line, which the reader skips.
+Injection into the tables can only *append* rows (the name is the last column), and an appended row
+is malformed, a repeat, or an unheld socket — all refused. The capture discipline the decider
+cannot check is L3's: one **host-netns** dump (the isolate's own netns is covered by its `unix`
+table, which refuses an unheld socket there), the netns inode read from `/proc/self/ns/net` after
+`setns`, and `start` re-read after the probes.
 
 Modelling assumptions, and their status:
 
@@ -138,8 +191,10 @@ the path already exists"), so "the chroot must not exist" cannot be the guard. T
    world-writable; every entry is a regular file on the parent's own `st_dev`, with one `st_nlink`, a
    `st_mode` with no setuid/setgid/sticky and no group- or world-write bit, owned by the isolate uid
    and gid; and the names are exactly `vmlinux`, `root.raw` and `config.json`, once each. A writable
-   rootfs hard-linked to a shared image (`nlink > 1`) is refused. `ChrootPlan` has no public fields,
-   so a caller cannot assert a plan it did not scan.
+   rootfs hard-linked to a shared image (`nlink > 1`) is refused. `ChrootPlan` has no public fields
+   and one validating constructor, so every value it holds passed every check once. What it cannot
+   prove is provenance: the values are the caller's statement of what `fstat` returned, and that
+   they came from the node's own `O_NOFOLLOW|O_EXCL` descriptors is **L2's discipline** (N24).
 5. Run the jailer with `--netns <path>` of the pre-created empty namespace (ADR 0009).
 
 ## Cgroups, and the `io.max` correction (N2)
@@ -163,8 +218,10 @@ a node-preset parent cgroup), which is an A8/L7 item and not implemented here.
   is host-level (A1 live item L5).
 - **Path containment is textual.** `..`, sibling isolates and non-UTF-8 components are refused, but
   this crate cannot follow a symlink; `ChrootPlan` records what the node saw with `fstat` and is only
-  constructible by the check that read it, and a symlink or any other non-regular entry there is a
-  refusal. What that check does **not** cover is a bind mount from the *same* filesystem: it is a
+  constructible by a call that ran every check over those observations, and a symlink or any other
+  non-regular entry there is a refusal. What it cannot prove is that the observations came from the
+  node's own descriptors: that is L2's `fstat`-on-`O_NOFOLLOW|O_EXCL` discipline, not this type's
+  (N24). What that check does **not** cover is a bind mount from the *same* filesystem: it is a
   regular file with the parent's `st_dev`, so it passes. The defence for that is the node `fstat`ing
   the very descriptors it created with `O_NOFOLLOW|O_EXCL`, which no bind mount can redirect, and
   that discipline is L2's (BUILD-MAP). Canonical, non-symlink `exec_file` and `chroot_base` are the
@@ -190,6 +247,17 @@ a node-preset parent cgroup), which is an A8/L7 item and not implemented here.
 - **One connection per isolate, and it is the node's.** A second connector is refused rather than
   pooled, and the one accepted socket's peer must be the node's own inode, so a stranger that
   connected first is refused too. Widening that is an A4a/A8 decision.
+- **A hostile socket name is refused, but it costs availability.** Any unprivileged host user can
+  bind a socket whose name injects a row into `/proc/net/unix` (or repeats an inode), and every such
+  row is refused — but the refusal is the fence failing for that isolate, not a false pass. The
+  decider bounds the name, refuses control bytes and requires the exact column shape; the DoS
+  ceiling is the text table itself (N21). Building both tables from `sock_diag` (`UDIAG_SHOW_NAME`
+  carries the name as a length-prefixed attribute) removes it, and is an L3 option.
+- **The isolate id is bounded to 32 characters.** The id appears twice in the host's vsock path
+  (`.../<id>/root/vsock-<id>.sock`), so the id is bounded at create/admission time (`MAX_ID_LEN`) and
+  the real path is checked against `sun_path`'s 108 bytes before the config is written; a longer
+  base gets `vsock socket path too long` rather than an isolate whose connect can never succeed
+  (N23).
 
 ## Fixtures are synthetic
 
@@ -200,18 +268,24 @@ inodes (`anon_inode:kvm-vm`, `kvm-vcpu:<id>`, `[eventfd]`, `[eventpoll]`, `[time
 path is the one `--parent-cgroup castellan` produces, and every UDS name is the isolate's own
 (`/vsock-iso-1.sock`).
 
-The `peers` bodies are the raw bytes of the node's dump, hex, one netlink datagram per line, with
-the socket and its peer inodes as decimal-valued `u32`s inside the wire struct:
+The `peers` bodies are the raw bytes of the node's reply, hex, one netlink datagram per line, with
+the socket and its peer inodes as decimal-valued `u32`s inside the wire struct. The first body line
+is `request <hex>`: the `unix_diag_req` the node sent, so a capture names the question it answers.
 
 | Offset | Field |
 |---|---|
 | 0 | `nlmsg_len` (`u32`, little-endian), 16 + payload |
 | 4 | `nlmsg_type` (`u16`): 20 = `SOCK_DIAG_BY_FAMILY`, 3 = `NLMSG_DONE` |
-| 8, 12 | `nlmsg_seq`, `nlmsg_pid` |
+| 6 | `nlmsg_flags` (`u16`): every dump part carries `NLM_F_MULTI` (2) |
+| 8, 12 | `nlmsg_seq`, `nlmsg_pid` — the seq must equal the request's |
 | 16 | `unix_diag_msg`: `udiag_family` = 1 (`AF_UNIX`), `udiag_type`, `udiag_state`, pad |
 | 20 | `udiag_ino` (`u32`) |
 | 24 | `udiag_cookie[2]` |
 | 32 | attributes: `u16 len`, `u16 type`, payload; `UNIX_DIAG_PEER` (type 2) carries the peer inode |
+
+The request is the same header with type 20 and `NLM_F_REQUEST|NLM_F_DUMP`, then the 24-byte
+`unix_diag_req`: family 1, all states (`0xffffffff`), inode filter 0, `UDIAG_SHOW_PEER` (4), both
+cookies 0. `NLMSG_DONE` is 20 bytes: the 16-byte header plus a zero errno.
 
 So `280000001400020001000000000000000101010041e20100ffffffffffffffff0800020042e20100` is
 `len 0x28, type 20, … family 1, ino 0x1e241 = 123457, peer 0x1e242 = 123458`. No live isolate has
@@ -220,8 +294,9 @@ produced these bytes; the first real capture replaces `ok/` and keeps its captur
 unestablished: the `fd` probe assumes the in-chroot path, as the config does.
 
 One capture is deliberately *not* hypothetical in its shape: `fixtures/attest/two-isolates/` holds
-isolate A's evidence with isolate B's listener, accepted socket and peer pair alongside it, and it
-must still be `Fenced`. That is the regression N11 names, and it fails the moment the UDS name is
+isolate A's evidence with isolate B's **accepted socket, its node-side socket and their pair**
+alongside it — B's listener is correctly absent, because it lives in B's own network namespace — and
+it must still be `Fenced`. That is the regression N11 names, and it fails the moment the UDS name is
 shared again or a foreign pair is treated as this isolate's.
 
 ## What is *not* proven here

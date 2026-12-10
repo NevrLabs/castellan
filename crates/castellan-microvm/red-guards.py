@@ -5,9 +5,11 @@ Run by `gate.sh red` on the builder, inside the shared verification lock. Every 
 single exact string replacement; `--check` verifies each string occurs exactly once without
 building anything (safe to run on the editing host).
 
-A mutation whose name starts with `backup:` removes a guard that a named backstop also covers: the
-case stays refused, but for a different named reason. Those are recorded as backups in the README;
-every other mutation turns the case `Fenced`, which is the proof the guard is load bearing.
+A mutation whose name starts with `backup:` removes a guard that a **named backstop** also covers
+for the same case: the case stays refused, but for a different named reason, so the mutation is a
+backup proof and not an independent one. README's table lists every one with the guard that still
+refuses the case. Every other mutation turns the case `Fenced`, which is the proof the guard is
+load bearing.
 """
 
 import os
@@ -277,7 +279,7 @@ MUTATIONS = [
         60,
     ),
     (
-        "A1 jailer: a cgroup value carrying `=` is refused (v1.18 CgroupFormat)",
+        "backup: A1 jailer: a cgroup value carrying `=` is refused (v1.18 CgroupFormat)",
         "src/jailer.rs",
         "    if c.key.contains('=') || c.value.contains('=') {",
         "    if false {",
@@ -285,7 +287,7 @@ MUTATIONS = [
         60,
     ),
     (
-        "A1 jailer: a cgroup key that is a path is refused",
+        "backup: A1 jailer: a cgroup key that is a path is refused",
         "src/jailer.rs",
         '    if c.key.contains(\'/\') || c.key == "." || c.key == ".." {',
         "    if false {",
@@ -478,7 +480,7 @@ MUTATIONS = [
         60,
     ),
     (
-        "A1 jailer: the jail id is [A-Za-z0-9-]{1,64}",
+        "A1 jailer: the jail id is [A-Za-z0-9-]{1,32}",
         "src/jailer.rs",
         "id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')",
         "id.bytes().all(|_| true)",
@@ -553,7 +555,7 @@ MUTATIONS = [
         60,
     ),
     (
-        "A1 attestation: an entry with no kind is malformed",
+        "backup: A1 attestation: an entry with no kind is malformed",
         "src/attest.rs",
         '            None => faults.push(Fault::Malformed("an ip -d -j link entry with no kind")),',
         "            None => {}",
@@ -561,7 +563,7 @@ MUTATIONS = [
         60,
     ),
     (
-        "A1 attestation: a link list that does not parse is malformed",
+        "backup: A1 attestation: a link list that does not parse is malformed",
         "src/attest.rs",
         "    let Ok(value) = serde_json::from_str::<Value>(body) else {",
         "    let Ok(value) = Ok::<Value, ()>(Value::Array(Vec::new())) else {",
@@ -675,7 +677,7 @@ MUTATIONS = [
         60,
     ),
     (
-        "A1 attestation: exactly one accepted connection (a second peer refuses)",
+        "backup: A1 attestation: exactly one accepted connection (a second peer refuses)",
         "src/attest.rs",
         "    for extra in accepted.iter().skip(1) {",
         "    for extra in accepted.iter().skip(9) {",
@@ -925,7 +927,7 @@ MUTATIONS = [
         60,
     ),
     (
-        "A1 attestation: the expected ids themselves are checked",
+        "backup: A1 attestation: the expected ids themselves are checked",
         "src/attest.rs",
         "    if e.uid == 0 || e.uid < FIRST_ISOLATE_ID || e.uid > LAST_ISOLATE_ID {",
         "    if false {",
@@ -941,7 +943,7 @@ MUTATIONS = [
         60,
     ),
     (
-        "A1 attestation: max_age is a bounded window",
+        "backup: A1 attestation: max_age is a bounded window",
         "src/attest.rs",
         "    if e.max_age == 0 || e.max_age > MAX_AGE_SECS {",
         "    if false {",
@@ -949,7 +951,7 @@ MUTATIONS = [
         60,
     ),
     (
-        "A1 attestation: configured_at may not be after now",
+        "backup: A1 attestation: configured_at may not be after now",
         "src/attest.rs",
         "    if e.configured_at > e.now {",
         "    if false {",
@@ -1012,7 +1014,7 @@ MUTATIONS = [
         60,
     ),
     (
-        "backup: A1 attestation: the peer of an accepted socket is in the host's table",
+        "A1 attestation: the peer of an accepted socket is in the host's table",
         "src/attest.rs",
         "                let unknown = in_host(*peer).is_none() || held.contains(peer);",
         "                let unknown = false;",
@@ -1036,7 +1038,7 @@ MUTATIONS = [
         60,
     ),
     (
-        "backup: A1 attestation: an anonymous inode name is one the kernel writes",
+        "A1 attestation: an anonymous inode name is one the kernel writes",
         "src/attest.rs",
         "        _ => return Some(unknown()),",
         "        _ => return None,",
@@ -1112,7 +1114,7 @@ MUTATIONS = [
         60,
     ),
     (
-        "A1 attestation: a socket is not its own peer",
+        "backup: A1 attestation: a socket is not its own peer",
         "src/attest.rs",
         "                    if a == b {",
         "                    if false {",
@@ -1120,7 +1122,7 @@ MUTATIONS = [
         60,
     ),
     (
-        "A1 attestation: a peer list with no pairs is missing, not empty",
+        "backup: A1 attestation: a peer list with no pairs is missing, not empty",
         "src/attest.rs",
         """    if pairs.is_empty() {
         faults.push(Fault::Missing(label("peers")));
@@ -1138,7 +1140,7 @@ MUTATIONS = [
         60,
     ),
     (
-        "A1 attestation: the process identity in the expectation is not empty",
+        "backup: A1 attestation: the process identity in the expectation is not empty",
         "src/attest.rs",
         "    if e.pid == 0 || e.start_ticks == 0 {",
         "    if false {",
@@ -1154,7 +1156,7 @@ MUTATIONS = [
         60,
     ),
     (
-        "A1 attestation: the node's socket identity in the expectation is not empty",
+        "backup: A1 attestation: the node's socket identity in the expectation is not empty",
         "src/attest.rs",
         "    if e.node_socket_inode == 0 {",
         "    if false {",
@@ -1162,7 +1164,7 @@ MUTATIONS = [
         60,
     ),
     (
-        "A1 attestation: the machine has at least one vCPU",
+        "backup: A1 attestation: the machine has at least one vCPU",
         "src/attest.rs",
         "    if e.vcpus == 0 {",
         "    if false {",
@@ -1191,6 +1193,219 @@ MUTATIONS = [
         "    if spec.chroot.owner() != wanted {",
         "    if false {",
         [("jailer", "a_plan_for_another_isolate_is_refused")],
+        60,
+    ),
+    # ---- attestation: capture binding, byte-level rows and the peer-on-listener guard (N19-N22) ----
+    (
+        "A1 attestation: a peers capture is bound to its full-dump request",
+        "src/attest.rs",
+        """    let seq = match full_dump_request(&request) {
+        Ok(seq) => seq,
+        Err(fault) => return (pairs, vec![fault]),
+    };""",
+        "    let seq = full_dump_request(&request).unwrap_or(1);",
+        [
+            ("attestation", "a_narrowed_sock_diag_request_is_malformed"),
+            ("attestation", "a_request_that_is_not_a_dump_is_malformed"),
+        ],
+        60,
+    ),
+    (
+        "A1 attestation: a peers capture names the request it answers",
+        "src/attest.rs",
+        """    let request_hex = match request_line.trim().strip_prefix("request ") {
+        Some(hex) => hex,
+        None => return (pairs, vec![Fault::Malformed("a sock_diag request")]),
+    };""",
+        "    let request_hex = request_line.trim().strip_prefix(\"request \").unwrap_or(request_line.trim());",
+        [(
+            "attestation",
+            "a_peer_capture_that_does_not_name_its_request_is_malformed",
+        )],
+        60,
+    ),
+    # One mutation per request condition (N26), each refused by that condition alone.
+    (
+        "A1 attestation: the request asks for every socket state",
+        "src/attest.rs",
+        "        || le_u32(request, 20) != u32::MAX",
+        "        || false",
+        [("attestation", "a_narrowed_sock_diag_request_is_malformed")],
+        60,
+    ),
+    (
+        "A1 attestation: the request is a full dump",
+        "src/attest.rs",
+        "    if le_u16(request, 6) & NLM_F_DUMP != NLM_F_DUMP {",
+        "    if false {",
+        [("attestation", "a_request_that_is_not_a_dump_is_malformed")],
+        60,
+    ),
+    (
+        "A1 attestation: the request is the unix family",
+        "src/attest.rs",
+        "    if request[NLMSG_HEADER] != AF_UNIX",
+        "    if false",
+        [("attestation", "a_request_narrowed_by_one_field_is_malformed")],
+        60,
+    ),
+    (
+        "A1 attestation: the request has no inode filter",
+        "src/attest.rs",
+        "        || le_u32(request, 24) != 0",
+        "        || false",
+        [("attestation", "a_request_narrowed_by_one_field_is_malformed")],
+        60,
+    ),
+    (
+        "A1 attestation: the request asks for peer inodes",
+        "src/attest.rs",
+        "        || (le_u32(request, 28) & UDIAG_SHOW_PEER) == 0",
+        "        || false",
+        [("attestation", "a_request_narrowed_by_one_field_is_malformed")],
+        60,
+    ),
+    (
+        "A1 attestation: the request carries no first cookie",
+        "src/attest.rs",
+        "        || le_u32(request, 32) != 0",
+        "        || false",
+        [("attestation", "a_request_narrowed_by_one_field_is_malformed")],
+        60,
+    ),
+    (
+        "A1 attestation: the request carries no second cookie",
+        "src/attest.rs",
+        "        || le_u32(request, 36) != 0",
+        "        || false",
+        [("attestation", "a_request_narrowed_by_one_field_is_malformed")],
+        60,
+    ),
+    (
+        "A1 attestation: the request's message type",
+        "src/attest.rs",
+        "        || le_u16(request, 4) != SOCK_DIAG_BY_FAMILY",
+        "        || false",
+        [("attestation", "a_request_that_is_not_the_full_dump_shape_is_malformed")],
+        60,
+    ),
+    (
+        "A1 attestation: the request's nlmsg_len matches its bytes",
+        "src/attest.rs",
+        "        || le_u32(request, 0) as usize != request.len()",
+        "        || false",
+        [("attestation", "a_request_that_is_not_the_full_dump_shape_is_malformed")],
+        60,
+    ),
+    (
+        "A1 attestation: the request is exactly header plus unix_diag_req",
+        "src/attest.rs",
+        "    if request.len() != NLMSG_HEADER + UNIX_DIAG_REQ_LEN",
+        "    if false",
+        [("attestation", "a_request_that_is_not_the_full_dump_shape_is_malformed")],
+        60,
+    ),
+    (
+        "A1 attestation: a sock_diag reply belongs to the request's sequence",
+        "src/attest.rs",
+        "        if le_u32(header, 8) != seq {",
+        "        if false {",
+        [(
+            "attestation",
+            "a_sock_diag_message_from_another_request_is_malformed",
+        )],
+        60,
+    ),
+    (
+        "A1 attestation: a sock_diag dump part is marked NLM_F_MULTI",
+        "src/attest.rs",
+        "        if flags & NLM_F_MULTI == 0 {",
+        "        if false {",
+        [(
+            "attestation",
+            "a_sock_diag_answer_that_is_not_part_of_a_dump_is_malformed",
+        )],
+        60,
+    ),
+    (
+        "A1 attestation: the end-of-dump errno is zero",
+        "src/attest.rs",
+        "                    Some(errno) if le_u32(errno, 0) == 0 => {}",
+        "                    Some(_) => {}",
+        [(
+            "attestation",
+            "a_sock_diag_dump_that_ended_with_an_error_is_malformed",
+        )],
+        60,
+    ),
+    (
+        "A1 attestation: a row keeps every byte a line reader would strip",
+        "src/attest.rs",
+        "    for line in body.split('\\n') {",
+        "    for line in body.lines() {",
+        [(
+            "attestation",
+            "a_unix_name_with_a_trailing_carriage_return_is_malformed",
+        )],
+        60,
+    ),
+    (
+        "A1 attestation: every unix row has the table's seven-column shape",
+        "src/attest.rs",
+        """        let Some((cols, name)) = split_fields(line, 7) else {
+            faults.push(Fault::Malformed("a unix socket line"));
+            continue;
+        };""",
+        """        let Some((cols, name)) = split_fields(line, 7) else {
+            continue;
+        };""",
+        [(
+            "attestation",
+            "a_unix_row_injected_through_a_newline_is_malformed",
+        )],
+        60,
+    ),
+    (
+        "A1 attestation: a unix row's columns are the kernel's own",
+        "src/attest.rs",
+        """        let Some((inode, flags)) = unix_columns(&cols) else {
+            faults.push(Fault::Malformed("a unix socket line"));
+            continue;
+        };""",
+        """        let Some((inode, flags)) = unix_columns(&cols) else {
+            continue;
+        };""",
+        [(
+            "attestation",
+            "a_unix_row_that_does_not_have_the_column_shape_is_malformed",
+        )],
+        60,
+    ),
+    (
+        "A1 attestation: an edge into a held socket is the accepted connection",
+        "src/attest.rs",
+        "        if !accepted.contains(&held_end) {",
+        "        if false {",
+        [("attestation", "a_peer_on_the_listener_is_refused")],
+        60,
+    ),
+    (
+        "A1 launch: an id is short enough for the twice-embedded socket path",
+        "src/jailer.rs",
+        "        && id.len() <= MAX_ID_LEN",
+        "        && true",
+        [
+            ("launch", "an_id_that_is_not_a_path_component_is_refused"),
+            ("jailer", "an_invalid_jail_id_is_refused"),
+        ],
+        60,
+    ),
+    (
+        "A1 launch: a socket path that does not fit sun_path is refused",
+        "src/launch.rs",
+        "    if bytes >= SUN_PATH_MAX {",
+        "    if false {",
+        [("launch", "a_socket_path_that_cannot_be_bound_is_refused")],
         60,
     ),
     # ---- admission ----

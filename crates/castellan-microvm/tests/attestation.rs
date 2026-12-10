@@ -19,6 +19,10 @@ const CONFIGURED: u64 = 1_765_300_050;
 const PROBE_AT: u64 = 1_765_300_100;
 /// The inode of the node's own connected socket in `fixtures/attest/ok/unix`.
 const NODE_SOCKET: u64 = 123_458;
+/// The full-dump request every `peers` body answers: `NLM_F_REQUEST|NLM_F_DUMP`, all states, no
+/// inode filter, `UDIAG_SHOW_PEER`, seq 1.
+const REQUEST: &str =
+    "2800000014000103010000000000000001000000ffffffff00000000040000000000000000000000";
 
 struct Captured {
     fd: String,
@@ -109,6 +113,19 @@ fn faults(case: &str) -> Vec<Fault> {
 #[track_caller]
 fn refused_for(case: &str, want: Fault) {
     let found = faults(case);
+    assert!(
+        found.contains(&want),
+        "{case} must be refused for {want:?}, got {found:?}"
+    );
+}
+
+/// As [`refused_for`], for a case whose expectation is not the default one.
+#[track_caller]
+fn refused_for_with(case: &str, expect: &Expected<'_>, want: Fault) {
+    let found = match verdict_with(case, expect) {
+        Verdict::Fenced => panic!("{case} must be refused, not fenced"),
+        Verdict::Refused(found) => found,
+    };
     assert!(
         found.contains(&want),
         "{case} must be refused for {want:?}, got {found:?}"
@@ -437,7 +454,11 @@ fn a_sock_diag_dump_that_does_not_finish_is_malformed() {
     let mut captured = Captured::load("ok");
     let one_socket =
         "280000001400020001000000000000000101010041e20100ffffffffffffffff0800020042e20100";
-    captured.peers = probe("peers", one_socket, PROBE_AT);
+    captured.peers = probe(
+        "peers",
+        &format!("request {REQUEST}\n{one_socket}"),
+        PROBE_AT,
+    );
     assert!(
         matches!(decide(&captured.evidence(), &expected()), Verdict::Refused(f)
             if f.contains(&Fault::Malformed("an unfinished sock_diag dump")))
@@ -449,10 +470,95 @@ fn a_peer_list_in_text_is_not_a_sock_diag_dump() {
     // The old `peer <inode> <peer>` text is refused rather than parsed: text is what a socket
     // name can inject into, and the dump is read from the wire bytes only.
     let mut captured = Captured::load("ok");
-    captured.peers = probe("peers", "peer 123457 123458", PROBE_AT);
+    captured.peers = probe(
+        "peers",
+        &format!("request {REQUEST}\npeer 123457 123458"),
+        PROBE_AT,
+    );
     assert!(
         matches!(decide(&captured.evidence(), &expected()), Verdict::Refused(f)
             if f.contains(&Fault::Malformed("the sock_diag dump")))
+    );
+}
+
+#[test]
+fn a_narrowed_sock_diag_request_is_malformed() {
+    // N22: a dump filtered to listening sockets only can omit a connected extra pair. The reply
+    // still looks clean, so only the request the capture names can refuse it.
+    refused_for(
+        "peers-narrow",
+        Fault::Malformed("a narrowed sock_diag request"),
+    );
+}
+
+#[test]
+fn a_request_that_is_not_a_dump_is_malformed() {
+    // Without `NLM_F_DUMP` the reply is whatever the kernel decided to answer, not the table.
+    refused_for(
+        "peers-no-dump",
+        Fault::Malformed("a sock_diag request that is not a full dump"),
+    );
+}
+
+#[test]
+fn a_peer_capture_that_does_not_name_its_request_is_malformed() {
+    // N22: the capture must name the question it answers. The fixture is `ok`'s request bytes
+    // without the `request ` marker, so only this check refuses it (N26).
+    refused_for("peers-no-request", Fault::Malformed("a sock_diag request"));
+}
+
+#[test]
+fn a_request_narrowed_by_one_field_is_malformed() {
+    // N26: one fixture per request field, each `ok`'s dump under a single changed byte, so that
+    // field alone refuses the capture. A narrowed request can omit a pair the full dump shows.
+    for case in [
+        "peers-request-show",
+        "peers-request-family",
+        "peers-request-ino",
+        "peers-request-cookie-0",
+        "peers-request-cookie-1",
+    ] {
+        refused_for(case, Fault::Malformed("a narrowed sock_diag request"));
+    }
+}
+
+#[test]
+fn a_request_that_is_not_the_full_dump_shape_is_malformed() {
+    // N26: the header's length, `nlmsg_len` and type are checked before any field is read.
+    for case in [
+        "peers-request-type",
+        "peers-request-nlmsg-len",
+        "peers-request-long",
+    ] {
+        refused_for(case, Fault::Malformed("a sock_diag request"));
+    }
+}
+
+#[test]
+fn a_sock_diag_message_from_another_request_is_malformed() {
+    // A message whose seq is not the request's belongs to another dump.
+    refused_for(
+        "peers-seq",
+        Fault::Malformed("a sock_diag message from another request"),
+    );
+}
+
+#[test]
+fn a_sock_diag_answer_that_is_not_part_of_a_dump_is_malformed() {
+    // N22: a multi-part dump sets `NLM_F_MULTI` on every part; a single answer is not the table.
+    refused_for(
+        "peers-multi",
+        Fault::Malformed("a sock_diag message that is not part of a dump"),
+    );
+}
+
+#[test]
+fn a_sock_diag_dump_that_ended_with_an_error_is_malformed() {
+    // N22: `NLMSG_DONE` carries an errno; a failed dump is short, and a short dump is not
+    // evidence that no extra peer exists.
+    refused_for(
+        "peers-done-error",
+        Fault::Malformed("the end of the sock_diag dump"),
     );
 }
 
@@ -518,6 +624,31 @@ fn a_unix_name_with_a_control_byte_is_malformed() {
         "unix-control",
         Fault::Malformed("a unix socket name with a control byte"),
     );
+}
+
+#[test]
+fn a_unix_name_with_a_trailing_carriage_return_is_malformed() {
+    // N21: `str::lines` strips a trailing `\\r`, so a listener named `/vsock-iso-1.sock\\r`
+    // would otherwise read as the isolate's own name and be fenced. The byte-level check refuses
+    // it before any line is split.
+    refused_for(
+        "unix-cr",
+        Fault::Malformed("a unix socket name with a control byte"),
+    );
+}
+
+#[test]
+fn a_unix_row_injected_through_a_newline_is_malformed() {
+    // N21: a name carrying `\n` splits into a row and a tail. The tail is not a seven-column row,
+    // so the section is malformed rather than read as a shorter table.
+    refused_for("unix-newline", Fault::Malformed("a unix socket line"));
+}
+
+#[test]
+fn a_unix_row_that_does_not_have_the_column_shape_is_malformed() {
+    // N19: a `Flags` column that is not hex is not a row the kernel printed. A row that is
+    // skipped rather than refused would silently drop a socket out of the table.
+    refused_for("unix-columns", Fault::Malformed("a unix socket line"));
 }
 
 #[test]
@@ -725,8 +856,14 @@ fn evidence_from_another_network_namespace_is_refused() {
 
 #[test]
 fn evidence_older_than_the_bound_is_refused() {
-    refused_for(
+    // The capture is inside the window's start (`at` is after `configured_at`) and outside its
+    // age, so the age guard is the only one that can refuse it (N19: the old fixture also
+    // predated `configured_at`, which made this a different fault).
+    let mut e = expected();
+    e.now = 1_765_300_400;
+    refused_for_with(
         "stale",
+        &e,
         Fault::Unbound {
             probe: "fd",
             why: "it is older than the bound".into(),

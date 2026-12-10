@@ -5,9 +5,10 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 use castellan_microvm::Refusal;
+use castellan_microvm::jailer::MAX_ID_LEN;
 use castellan_microvm::launch::{
-    Artefact, LaunchSpec, NetworkIface, Observed, Sha256, Vsock, config_json, in_chroot,
-    parse_config, vsock_uds,
+    Artefact, LaunchSpec, NetworkIface, Observed, SUN_PATH_MAX, Sha256, Vsock, config_json,
+    in_chroot, parse_config, vsock_uds,
 };
 
 /// The real pins from concept §8 row A0. `tests/launch.rs` never reads the files.
@@ -153,13 +154,20 @@ fn the_any_cid_is_refused() {
 
 #[test]
 fn a_path_collision_is_refused() {
-    // The vsock socket may not land on the config file...
+    // The socket-path case runs first: the name check and the digests both pass, so only the
+    // collision is left to refuse. The kernel-path case follows with both artefacts measured
+    // under one digest for the same reason. A spec with a digest left over from the other path
+    // would be refused by `check_digests` once the collision guard is removed, which is how this
+    // red stayed label-only (review 4 N20, delta check N25).
     let mut s = spec();
-    s.vsocks[0].uds = PathBuf::from(format!("{ROOT}/config.json"));
-    assert_eq!(refused(config_json(&s, &observed())), "path collision");
-    // ...and two artefacts on one path is one file, not two.
+    s.rootfs.path = s.vsocks[0].uds.clone();
+    let obs = Observed::new()
+        .with(kernel(), Sha256::parse(KERNEL_SHA).unwrap())
+        .with(s.rootfs.path.clone(), Sha256::parse(ROOT_SHA).unwrap());
+    assert_eq!(refused(config_json(&s, &obs)), "path collision");
     let mut s = spec();
     s.rootfs.path = kernel();
+    s.rootfs.sha256 = s.kernel.sha256;
     assert_eq!(refused(config_json(&s, &observed())), "path collision");
 }
 
@@ -262,14 +270,53 @@ fn a_shared_vsock_socket_name_is_refused() {
 
 #[test]
 fn an_id_that_is_not_a_path_component_is_refused() {
-    // The socket name is derived from the id, so the id is bounded before it is used.
-    for id in ["", "iso/1", "iso 1", ".."] {
+    // The socket name is derived from the id, so the id is bounded before it is used. Every
+    // other path is built for the same id, so the name check cannot refuse first and hide the
+    // id guard (review 4 N20/N23).
+    for id in [
+        "",
+        "iso/1",
+        "iso 1",
+        "..",
+        "x".repeat(MAX_ID_LEN + 1).as_str(),
+    ] {
         let mut s = spec();
         s.id = id.to_string();
+        let root = s.isolate_root().unwrap();
+        s.kernel.path = root.join("vmlinux");
+        s.rootfs.path = root.join("root.raw");
+        s.vsocks[0].uds = root.join(format!("vsock-{id}.sock"));
+        let obs = Observed::new()
+            .with(s.kernel.path.clone(), Sha256::parse(KERNEL_SHA).unwrap())
+            .with(s.rootfs.path.clone(), Sha256::parse(ROOT_SHA).unwrap());
         assert_eq!(
-            refused(config_json(&s, &observed())),
+            refused(config_json(&s, &obs)),
             "invalid jailer id",
             "id {id:?}"
         );
     }
+}
+
+#[test]
+fn a_socket_path_that_cannot_be_bound_is_refused() {
+    // N23: the id appears twice in the host path, so a too-long id is refused at create...
+    let mut s = spec();
+    s.id = "x".repeat(MAX_ID_LEN + 1);
+    assert_eq!(refused(config_json(&s, &observed())), "invalid jailer id");
+    // ...and a short id under a long base still cannot be bound, which Firecracker's short
+    // in-chroot name would hide.
+    let mut s = spec();
+    s.chroot_base = PathBuf::from(format!("/{}/firecracker", "b".repeat(80)));
+    let root = s.isolate_root().unwrap();
+    s.kernel.path = root.join("vmlinux");
+    s.rootfs.path = root.join("root.raw");
+    s.vsocks[0].uds = root.join("vsock-iso-1.sock");
+    assert!(
+        s.vsock_path().unwrap().as_os_str().len() >= SUN_PATH_MAX,
+        "the fixture must actually exceed sun_path"
+    );
+    let obs = Observed::new()
+        .with(s.kernel.path.clone(), Sha256::parse(KERNEL_SHA).unwrap())
+        .with(s.rootfs.path.clone(), Sha256::parse(ROOT_SHA).unwrap());
+    assert_eq!(refused(config_json(&s, &obs)), "vsock socket path too long");
 }

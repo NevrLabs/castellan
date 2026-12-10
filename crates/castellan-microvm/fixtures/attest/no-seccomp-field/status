@@ -8,7 +8,7 @@ CapEff:	0000000000000000
 CapPrm:	0000000000000000
 CapAmb:	0000000000000000
 NoNewPrivs:	1
-Threads:	2
+Threads:	3
 thread 4243
 Name:	fc_vcpu 0
 Uid:	1000001	1000001	1000001	1000001
@@ -19,4 +19,14 @@ CapPrm:	0000000000000000
 CapAmb:	0000000000000000
 NoNewPrivs:	1
 Seccomp:	2
-# end probe=status lines=20 bytes=423
+thread 4244
+Name:	fc_vcpu 1
+Uid:	1000001	1000001	1000001	1000001
+Gid:	1000001	1000001	1000001	1000001
+Groups:	
+CapEff:	0000000000000000
+CapPrm:	0000000000000000
+CapAmb:	0000000000000000
+NoNewPrivs:	1
+Seccomp:	2
+# end probe=status lines=30 bytes=634

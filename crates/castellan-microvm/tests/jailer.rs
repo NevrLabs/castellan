@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use castellan_microvm::Refusal;
 use castellan_microvm::jailer::{
     CGROUP_PARENT, Cgroup, ChrootEntry, ChrootPlan, EntryKind, HostIds, Invocation, JailerSpec,
-    ParentDir, PlanOwner, Seccomp, cgroup_path, check_cgroup_args, check_guest_args, invocation,
-    isolate_root, valid_id,
+    MAX_ID_LEN, ParentDir, PlanOwner, Seccomp, cgroup_path, check_cgroup_args, check_guest_args,
+    invocation, isolate_root, valid_id,
 };
 use castellan_microvm::launch::{Artefact, LaunchSpec, MAX_MEM_MIB, Sha256, Vsock};
 
@@ -131,6 +131,30 @@ fn spec_with(chroot: ChrootPlan) -> JailerSpec {
         netns: Some(PathBuf::from("/var/run/netns/castellan-iso-1")),
         seccomp: Seccomp::Builtin,
         chroot,
+    }
+}
+
+/// A spec whose plan was built for exactly these ids, so the identity guard is the only one that
+/// can refuse it. Without this, the N15 owner check refuses a plan built for `UID` first and the
+/// identity test passes for the wrong reason (review 4 N20).
+fn spec_for(uid: u32, gid: u32, host: HostIds) -> JailerSpec {
+    let owner = PlanOwner {
+        uid,
+        gid,
+        host_uid: host.uid,
+    };
+    let chroot = plan_with(&owner, parent(), entries(uid, gid)).expect("the clean plan");
+    let mut spec = spec_with(chroot);
+    spec.uid = uid;
+    spec.gid = gid;
+    spec.host = host;
+    spec
+}
+
+fn host_ids() -> HostIds {
+    HostIds {
+        uid: 1000,
+        gid: 1000,
     }
 }
 
@@ -273,49 +297,53 @@ fn a_cgroup_key_that_is_a_path_is_refused() {
 
 #[test]
 fn a_root_uid_or_gid_is_refused() {
-    // The plan is clean and belongs to the isolate; only the identity guard can refuse this.
-    let mut s = spec();
-    s.uid = 0;
-    s.gid = 0;
-    assert_eq!(refused(invocation(&s, &launch())), "privileged id");
-    let mut s = spec();
-    s.gid = 0;
-    assert_eq!(refused(invocation(&s, &launch())), "privileged id");
+    // The plan is built for the same ids, so the identity guard is the only one that can refuse.
+    assert_eq!(
+        refused(invocation(&spec_for(0, 0, host_ids()), &launch())),
+        "privileged id"
+    );
+    assert_eq!(
+        refused(invocation(&spec_for(UID, 0, host_ids()), &launch())),
+        "privileged id"
+    );
 }
 
 #[test]
 fn a_system_uid_is_refused() {
     // 65534 is shared by every nobody on the node; 1 is daemon.
     for id in [1, 999, 65_534] {
-        let mut s = spec();
-        s.uid = id;
-        s.gid = id;
-        assert_eq!(refused(invocation(&s, &launch())), "privileged id", "{id}");
+        assert_eq!(
+            refused(invocation(&spec_for(id, id, host_ids()), &launch())),
+            "privileged id",
+            "{id}"
+        );
     }
 }
 
 #[test]
 fn the_hosts_own_uid_is_refused() {
-    let mut s = spec();
-    s.host.uid = UID;
-    assert_eq!(refused(invocation(&s, &launch())), "node's own id");
-    let mut s = spec();
-    s.host.gid = UID;
-    assert_eq!(refused(invocation(&s, &launch())), "node's own id");
+    let mut host = host_ids();
+    host.uid = UID;
+    assert_eq!(
+        refused(invocation(&spec_for(UID, UID, host), &launch())),
+        "node's own id"
+    );
+    let mut host = host_ids();
+    host.gid = UID;
+    assert_eq!(
+        refused(invocation(&spec_for(UID, UID, host), &launch())),
+        "node's own id"
+    );
 }
 
 #[test]
 fn an_id_outside_the_isolate_range_is_refused() {
-    let mut s = spec();
-    s.uid = 2_000_001;
     assert_eq!(
-        refused(invocation(&s, &launch())),
+        refused(invocation(&spec_for(2_000_001, UID, host_ids()), &launch())),
         "isolate id out of range"
     );
-    let mut s = spec();
-    s.gid = 2_000_001;
     assert_eq!(
-        refused(invocation(&s, &launch())),
+        refused(invocation(&spec_for(UID, 2_000_001, host_ids()), &launch())),
         "isolate id out of range"
     );
 }
@@ -757,7 +785,7 @@ fn a_host_config_path_is_refused() {
 
 #[test]
 fn an_invalid_jail_id_is_refused() {
-    let long = "x".repeat(65);
+    let long = "x".repeat(MAX_ID_LEN + 1);
     for id in ["", "iso/1", "iso 1", long.as_str()] {
         assert!(!valid_id(id), "{id:?} must not be a jail id");
         let mut l = launch();
@@ -769,6 +797,10 @@ fn an_invalid_jail_id_is_refused() {
         );
     }
     assert!(valid_id("iso-1"));
+    assert!(
+        valid_id(&"x".repeat(MAX_ID_LEN)),
+        "the bound itself is allowed"
+    );
 }
 
 #[test]

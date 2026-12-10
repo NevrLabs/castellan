@@ -49,7 +49,7 @@
 //! | `fd` | `<fd> <st_mode octal> <major:minor or -> <readlink target>`, one line per descriptor |
 //! | `links` | `ip -d -j link` run **inside the isolate's netns**, verbatim |
 //! | `unix` | two `/proc/net/unix` tables: `table isolate` then `table host` |
-//! | `peers` | the node's `NETLINK_SOCK_DIAG` dump, hex-encoded: raw netlink bytes, never `ss` text |
+//! | `peers` | `request <hex>` (the `unix_diag_req` the node sent), then the `NETLINK_SOCK_DIAG` reply, hex: raw netlink bytes, never `ss` text |
 //! | `status` | `thread <tid>` then `/proc/<pid>/task/<tid>/status`, for **every** thread |
 //! | `cgroup` | `/proc/<pid>/cgroup`, verbatim |
 //! | `netns` | `pid net:[<inode>]` and `host net:[<inode>]` |
@@ -94,18 +94,29 @@
 //! this isolate's UDS name is another isolate's channel, and cannot be this isolate's peer.
 //!
 //! The `unix` tables are `/proc/net/unix` text, whose socket names are printed raw. A name that
-//! carried a newline or another control byte would be a fabricated table row, so the parser
-//! refuses control bytes, bounds the name at `sun_path`, requires the exact column shape, and
-//! refuses a repeated inode in one table. Injection can only *add* rows (a name is the last column,
-//! so it cannot rewrite an earlier one), and an added row either fails the shape, repeats an inode,
-//! or is an unheld socket — which the model already refuses. The `peers` probe does not go through
-//! text at all: it is the raw `NETLINK_SOCK_DIAG` dump, so no socket name can reach it.
+//! carried a control byte would be a fabricated column or row, so every row is split with
+//! `split('\n')` rather than `lines()`: nothing is stripped before the check, so a trailing `\r`
+//! reaches the byte-level control-byte test instead of vanishing (a reader that stripped it would
+//! make `/vsock-<id>.sock\r` read as the isolate's own name). `\n` cannot appear inside a name:
+//! it splits the row, and every `\n`-separated line must have the exact seven-column row shape, so
+//! the fragment after an injected newline is `Malformed` unless it is blank or a `Num` header
+//! line, which the reader skips (and a fabricated row is refused by the model as unheld or
+//! repeated). Injection can only *add* rows (a name is the
+//! last column, so it cannot rewrite an earlier one). A *non-UTF-8* name cannot be carried in
+//! `&str` evidence at all: the node must refuse the capture, which is L3's discipline. The
+//! `peers` probe does not go through text at all: it is the raw `NETLINK_SOCK_DIAG` dump, so no
+//! socket name can reach it.
+//!
+//! The capture discipline the decider cannot check is L3's: one **host-netns** dump (the
+//! isolate's own netns is covered by the `unix` table, which refuses an unheld socket there), the
+//! netns inode read from `/proc/self/ns/net` after `setns`, and `start` re-read after the probes.
 
 use std::fmt;
 
 use serde_json::Value;
 
 use crate::jailer::{FIRST_ISOLATE_ID, LAST_ISOLATE_ID};
+use crate::launch::SUN_PATH_MAX;
 
 /// Every probe, in the order faults are reported.
 pub const PROBES: [&str; 7] = ["fd", "links", "unix", "peers", "status", "cgroup", "netns"];
@@ -143,8 +154,6 @@ const ANON_INODES: [&str; 4] = [
 const KVM_VCPU_PREFIX: &str = "anon_inode:kvm-vcpu:";
 /// `SO_ACCEPTCON` in `/proc/net/unix`'s `Flags` column.
 const UNIX_LISTENING: u32 = 0x1_0000;
-/// `sun_path` is 108 bytes; a longer "name" is not one the kernel can print.
-const SUN_PATH_MAX: usize = 108;
 
 /// What the decider demands of the evidence before it reads any body.
 #[derive(Debug, Clone)]
@@ -733,7 +742,11 @@ fn unix_scan(body: &str) -> (Tables, Vec<Fault>) {
     let mut faults = Vec::new();
     let mut current: Option<Which> = None;
     let (mut isolate_tables, mut host_tables) = (0, 0);
-    for line in body.lines() {
+    // `split`, not `lines`: `lines` strips a trailing `\r` before the name is checked, which
+    // would make `/vsock-<id>.sock\r` read as the isolate's own name. Every byte of a row now
+    // reaches `is_control`, so a name carrying `\r` or any other in-line control byte is refused
+    // before it is attributed to a socket (N21).
+    for line in body.split('\n') {
         if line.trim().is_empty() {
             continue;
         }
@@ -849,18 +862,38 @@ fn is_control(b: u8) -> bool {
     b < b' ' || b == 0x7f
 }
 
-/// `probe=peers`: the bytes of the node's `NETLINK_SOCK_DIAG` dump of the **host** netns, hex. A
-/// `unix_diag_msg` per socket carries its inode and, once connected, a `UNIX_DIAG_PEER` attribute;
-/// the dump ends with `NLMSG_DONE`. Both ends of a pair report it, so the pairs are reduced to one
-/// canonical `(low, high)` each — the same fact twice is not two peers.
+/// `probe=peers`: `request <hex>` (the node's `unix_diag_req`), then the bytes of its reply, hex.
+/// The first line binds the capture to the question it answers: a narrowed request (one state, an
+/// inode filter, no `UDIAG_SHOW_PEER`) is refused even when its reply looks clean, every message
+/// must carry the request's `nlmsg_seq` and `NLM_F_MULTI`, and `NLMSG_DONE` must carry errno 0.
+///
+/// A `unix_diag_msg` per socket carries its inode and, once connected, a `UNIX_DIAG_PEER`
+/// attribute; the dump ends with `NLMSG_DONE`. Both ends of a pair report it, so the pairs are
+/// reduced to one canonical `(low, high)` each — the same fact twice is not two peers.
 ///
 /// This is the wire format, not `ss` text: a socket *name* can never reach it, so a hostile name
-/// cannot fabricate a peer. A dump that does not finish, a message that is not a family-1 dump, or
-/// a short attribute is `Malformed`.
+/// cannot fabricate a peer. A dump that does not finish, a message after the end, a message that
+/// is not part of a dump, or a short attribute is `Malformed`.
 fn peer_scan(body: &str) -> (Vec<(u64, u64)>, Vec<Fault>) {
     let mut faults = Vec::new();
     let mut pairs: Vec<(u64, u64)> = Vec::new();
-    let Some(bytes) = hex_bytes(body) else {
+    let (request_line, dump) = match body.split_once('\n') {
+        Some(parts) => parts,
+        None => return (pairs, vec![Fault::Malformed("a sock_diag request")]),
+    };
+    let request_hex = match request_line.trim().strip_prefix("request ") {
+        Some(hex) => hex,
+        None => return (pairs, vec![Fault::Malformed("a sock_diag request")]),
+    };
+    let request = match hex_bytes(request_hex) {
+        Some(bytes) => bytes,
+        None => return (pairs, vec![Fault::Malformed("a sock_diag request")]),
+    };
+    let seq = match full_dump_request(&request) {
+        Ok(seq) => seq,
+        Err(fault) => return (pairs, vec![fault]),
+    };
+    let Some(bytes) = hex_bytes(dump) else {
         return (pairs, vec![Fault::Malformed("the sock_diag dump")]);
     };
     let mut at = 0;
@@ -872,6 +905,7 @@ fn peer_scan(body: &str) -> (Vec<(u64, u64)>, Vec<Fault>) {
         };
         let len = le_u32(header, 0) as usize;
         let kind = le_u16(header, 4);
+        let flags = le_u16(header, 6);
         if ended {
             faults.push(Fault::Malformed("a sock_diag message after the dump ended"));
             break;
@@ -882,8 +916,27 @@ fn peer_scan(body: &str) -> (Vec<(u64, u64)>, Vec<Fault>) {
             break;
         };
         at += align4(len);
+        // A reply is only this capture's if it is the same request's multipart dump.
+        if le_u32(header, 8) != seq {
+            faults.push(Fault::Malformed("a sock_diag message from another request"));
+            break;
+        }
+        if flags & NLM_F_MULTI == 0 {
+            faults.push(Fault::Malformed(
+                "a sock_diag message that is not part of a dump",
+            ));
+            break;
+        }
         match kind {
-            NLMSG_DONE => ended = true,
+            NLMSG_DONE => {
+                ended = true;
+                // `netlink_dump_done` writes an `int` errno; a non-zero one is a failed dump,
+                // whose short reply would otherwise read as "no extra peers".
+                match message.get(0..4) {
+                    Some(errno) if le_u32(errno, 0) == 0 => {}
+                    _ => faults.push(Fault::Malformed("the end of the sock_diag dump")),
+                }
+            }
             NLMSG_ERROR => faults.push(Fault::Malformed("a sock_diag error")),
             SOCK_DIAG_BY_FAMILY => match socket_pair(message) {
                 Err(fault) => faults.push(fault),
@@ -918,6 +971,41 @@ const NLMSG_DONE: u16 = 3;
 const SOCK_DIAG_BY_FAMILY: u16 = 20;
 const AF_UNIX: u8 = 1;
 const UNIX_DIAG_PEER: u16 = 2;
+/// `nlmsg_flags`: a dump part is `NLM_F_MULTI`; the request carries `NLM_F_ROOT|NLM_F_MATCH`.
+const NLM_F_MULTI: u16 = 0x2;
+const NLM_F_DUMP: u16 = 0x300;
+/// `udiag_show`: the request must ask for peer inodes, or a missing pair is by request.
+const UDIAG_SHOW_PEER: u32 = 0x4;
+/// `struct unix_diag_req`: family, protocol, pad, states, ino, show, cookie[2].
+const UNIX_DIAG_REQ_LEN: usize = 24;
+
+/// The request a peers capture must answer, and its `nlmsg_seq`. A dump narrowed by state, by an
+/// inode filter or by `udiag_show` can omit an extra pair, so it is not evidence of absence.
+fn full_dump_request(request: &[u8]) -> Result<u32, Fault> {
+    let bad = || Fault::Malformed("a sock_diag request");
+    if request.len() != NLMSG_HEADER + UNIX_DIAG_REQ_LEN
+        || le_u32(request, 0) as usize != request.len()
+        || le_u16(request, 4) != SOCK_DIAG_BY_FAMILY
+    {
+        return Err(bad());
+    }
+    if le_u16(request, 6) & NLM_F_DUMP != NLM_F_DUMP {
+        return Err(Fault::Malformed(
+            "a sock_diag request that is not a full dump",
+        ));
+    }
+    // `unix_diag_req` starts at 16: family, protocol, pad, states, ino, show, cookie[2].
+    if request[NLMSG_HEADER] != AF_UNIX
+        || le_u32(request, 20) != u32::MAX
+        || le_u32(request, 24) != 0
+        || (le_u32(request, 28) & UDIAG_SHOW_PEER) == 0
+        || le_u32(request, 32) != 0
+        || le_u32(request, 36) != 0
+    {
+        return Err(Fault::Malformed("a narrowed sock_diag request"));
+    }
+    Ok(le_u32(request, 8))
+}
 
 /// One `unix_diag_msg` and its attributes: `(inode, peer inode)` when the socket is connected.
 fn socket_pair(message: &[u8]) -> Result<Option<(u64, u64)>, Fault> {
