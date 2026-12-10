@@ -1,6 +1,6 @@
 mode=gate
 + date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version 2>/dev/null; zig version 2>/dev/null; true
-Wed Dec  9 06:18:40 UTC 2026
+Wed Dec  9 18:57:37 UTC 2026
 26.6.2
 arm64
 rustc 1.100.0 (0ef1bc386 2026-11-09)
@@ -17,7 +17,7 @@ rc=0
 + shasum -a 256 Cargo.toml Cargo.lock src/*.rs src/bin/*.rs tests/*.rs gate.sh red-guards.py
 365b14f98fd90dc0e13ffd46cd3cea990c9532fb3cf823029ec5bbdfd7b447d6  Cargo.toml
 7321b0746ef59924a2d65bb3c2d9840ca51dba46e594d22a51ef4cabe6cfeff1  Cargo.lock
-ca14ec846305d509810dacbe0de2b4f8ee79d06889c61ea3d9af6f4a6d7171c7  src/client.rs
+4662998b0db516af358310d791bba27bf4f8ee488d3142299dec4d53e9fa9b32  src/client.rs
 62fa868d648a8b6d1e87092c651bb527df0198d738382564c0b0653e61d50208  src/exec.rs
 7b6b57afd66a112b40c4a805433acedc08cbc2db7c14a40df8d8664a9f770c79  src/lib.rs
 8ee91a05bb8dc18efcbcdef3288a7f3dbd9b9cba3b39af05bfa2a4a793532a8b  src/proto.rs
@@ -26,27 +26,29 @@ fbd3bf0f68708cec957c4662164789cf2cba88ae3cefb7dd0a9a689812db2e29  src/vsock.rs
 16975c5df9d55dca557ade9c13d2ebbfd45c4d49078f3ecb0ca291c0374879e1  src/bin/castellan-agent.rs
 7b7aa846d603b1700c72a0660718d5462cc1186fbec5af540fe7180657f7778c  tests/channel.rs
 4599292ce48620f886727214dbecdba4b082d7751a98e9d4dca557267d95e5b7  tests/escapes.rs
-74f4fc5297c42fd4773e5d33b4b42611d167dd5830185f49998f3376dd7b7443  tests/guards.rs
+66756e0585d8dacedaa3cefc48af9ec077896c436d66a483ad09def02b2f290b  tests/guards.rs
 02c2ffce8ba78f29f2c1a514553a873775b3b34a4abac476e84b44a240008689  tests/hostile_guest.rs
 0135f7920258ea348f252315365b5655b6a5aa46857f4f4249355f8101179407  tests/spin.rs
-f6e61d4c96c8c068056d73bc2fddb5a305c518d79d8e18f30d12e8fe991280c6  gate.sh
-fdaf9d51d1c5ddbeeb68150bea62c1e8e0c3b31a80bcf34e1723b3bef93da009  red-guards.py
+b9738cd3d722d8bc6c9830eaad8136d09603cc31ad0d2df9ef5d81fdc7760c67  gate.sh
+25368533a04e7ead2eefbe7ba9bd84c63d02827b2df7536d67e0ca1f199710ad  red-guards.py
+rc=0
++ find . -path ./target -prune -o -name '*.rs' -print0 | xargs -0 touch
 rc=0
 + cargo fmt --check
 rc=0
 + cargo clippy --locked --all-targets -- -D warnings
     Checking castellan-guest v0.1.0 (/Users/rpw/castellan-work/guest)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.59s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.22s
 rc=0
 + cargo test --locked --no-fail-fast -- --nocapture
    Compiling castellan-guest v0.1.0 (/Users/rpw/castellan-work/guest)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.78s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.91s
      Running unittests src/lib.rs (target/debug/build/castellan-guest/e17903be93249cad/out/castellan_guest-e17903be93249cad)
 
 running 4 tests
-test proto::tests::frames_roundtrip ... ok
 test proto::tests::a_length_past_the_frame_is_refused_not_allocated_from ... ok
 test proto::tests::decoding_refuses_every_short_form ... ok
+test proto::tests::frames_roundtrip ... ok
 test proto::tests::typed_messages_roundtrip ... ok
 
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
@@ -60,15 +62,15 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
      Running tests/channel.rs (target/debug/build/castellan-guest/4b7b26be3ed9f891/out/channel-4b7b26be3ed9f891)
 
 running 12 tests
-test a_truncated_frame_is_refused ... ok
 test an_oversize_frame_is_refused_before_it_is_read ... ok
+test a_truncated_frame_is_refused ... ok
 test a_non_empty_payload_on_a_hook_is_refused ... ok
 test a_hook_refusal_reaches_the_node ... ok
 test hooks_run_in_the_order_the_node_asked_for ... ok
 test a_short_put_is_refused_and_leaves_no_file ... ok
 test an_unknown_op_is_refused_and_the_connection_survives ... ok
-test exec_output_overflow_is_truncated_with_an_explicit_flag ... ok
 test exec_streams_stdout_with_env_and_cwd ... ok
+test exec_output_overflow_is_truncated_with_an_explicit_flag ... ok
 test a_duplicate_request_id_is_refused ... ok
 test put_and_get_round_trip_byte_identically ... ok
 test deadline_kills_the_child_and_its_grandchild ... ok
@@ -78,58 +80,61 @@ test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fin
      Running tests/escapes.rs (target/debug/build/castellan-guest/60e9412efd0fbda2/out/escapes-60e9412efd0fbda2)
 
 running 2 tests
-test a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed ... ok
 test the_client_can_still_exec_after_an_escape ... ok
+test a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed ... ok
 
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.02s
 
      Running tests/guards.rs (target/debug/build/castellan-guest/30eefd2cd58bc246/out/guards-30eefd2cd58bc246)
 
-running 42 tests
+running 45 tests
 test a_framing_fault_is_reported_under_reserved_id_zero ... ok
 test a_peer_refusal_does_not_poison_the_client ... ok
 test a_quiesce_action_outside_the_wire_enum_is_refused ... ok
+test a_put_with_no_room_for_a_temp_name_is_refused ... ok
+test a_put_with_more_bytes_than_declared_is_refused ... ok
+test a_refused_put_that_keeps_streaming_is_cut_off ... ok
+test a_put_frame_for_another_request_is_refused ... ok
+test a_put_that_breaks_mid_stream_leaves_no_temp_file ... ok
 test a_stderr_truncation_flag_that_contradicts_the_totals_is_refused ... ok
-test a_truncation_flag_that_contradicts_the_totals_is_refused ... ok
 test a_wrong_id_on_a_response_refuses_and_poisons_the_client ... ok
 test an_empty_chunk_flood_is_refused_immediately ... ok
-test a_put_with_more_bytes_than_declared_is_refused ... ok
-test a_put_that_breaks_mid_stream_leaves_no_temp_file ... ok
-test a_put_with_no_room_for_a_temp_name_is_refused ... ok
-test a_put_frame_for_another_request_is_refused ... ok
-test an_exit_stderr_total_smaller_than_the_bytes_that_arrived_is_refused ... ok
+test a_truncation_flag_that_contradicts_the_totals_is_refused ... ok
 test an_error_code_above_u16_max_is_carried_whole ... ok
+test an_exit_stderr_total_smaller_than_the_bytes_that_arrived_is_refused ... ok
 test an_env_key_with_an_equals_sign_is_refused ... ok
 test an_exit_total_smaller_than_the_bytes_that_arrived_is_refused ... ok
 test an_exit_with_both_a_code_and_a_signal_is_refused ... ok
 test an_unexpected_response_kind_is_refused ... ok
-test a_refused_put_that_keeps_streaming_is_cut_off ... ok
+test an_unwired_hook_refuses_with_unimplemented ... ok
 test chunk_decoders_refuse_trailing_bytes ... ok
 test a_refused_put_never_touches_an_existing_file ... ok
-test an_unwired_hook_refuses_with_unimplemented ... ok
 test get_refuses_a_chunk_for_another_request ... ok
+test an_unexpected_frame_during_put_is_refused ... ok
+test a_put_writes_exactly_the_mode_it_was_given_not_a_umasked_one ... ok
+test get_refuses_a_symlink_instead_of_following_it ... ok
+test get_refuses_a_fifo_instead_of_blocking_forever ... ok
 test get_refuses_a_total_that_disagrees_with_the_bytes_that_arrived ... ok
 test get_refuses_an_empty_file_chunk ... ok
 test get_refuses_an_unexpected_response_kind ... ok
 test get_refuses_more_than_its_max ... ok
 test get_refuses_more_than_limits_max_file_even_when_the_caller_asks_for_more ... ok
 test over_cap_output_is_refused_at_once_not_drained_to_the_end ... ok
-test an_unexpected_frame_during_put_is_refused ... ok
-test a_put_writes_exactly_the_mode_it_was_given_not_a_umasked_one ... ok
-test get_refuses_a_symlink_instead_of_following_it ... ok
 test put_refuses_an_ok_for_another_request ... ok
 test put_refuses_an_unexpected_response_kind ... ok
-test get_refuses_a_fifo_instead_of_blocking_forever ... ok
-test the_node_enforces_its_own_output_cap_over_the_requested_one ... ok
-test the_callback_never_sees_a_byte_past_the_cap ... ok
 test exec_clears_the_agent_environment ... ok
+test the_callback_never_sees_a_byte_past_the_cap ... ok
+test the_node_enforces_its_own_output_cap_over_the_requested_one ... ok
+test a_flag_cleared_behind_the_client_does_not_lose_the_write_bound ... ok
+test the_client_restores_the_flags_the_socket_arrived_with ... ok
 test an_endless_file_chunk_stream_is_bounded_by_frames ... ok
 test an_endless_chunk_stream_is_bounded_by_frames ... ok
+test a_put_that_times_out_shuts_the_socket_so_the_guest_serve_returns ... ok
 test a_peer_that_stops_sending_hits_the_deadline ... ok
 test a_guest_that_reads_a_put_slowly_hits_the_operation_deadline ... ok
 test a_guest_that_trickles_a_frame_hits_the_operation_deadline ... ok
 
-test result: ok. 42 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.64s
+test result: ok. 45 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.62s
 
      Running tests/hostile_guest.rs (target/debug/build/castellan-guest/706c56e3a96bb79c/out/hostile_guest-706c56e3a96bb79c)
 
@@ -154,7 +159,7 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 rc=0
 + cargo zigbuild --locked --release --target x86_64-unknown-linux-musl
    Compiling castellan-guest v0.1.0 (/Users/rpw/castellan-work/guest)
-    Finished `release` profile [optimized] target(s) in 0.88s
+    Finished `release` profile [optimized] target(s) in 0.90s
 rc=0
 cross=x86_64-unknown-linux-musl ok
 exit=0

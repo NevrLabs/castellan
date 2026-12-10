@@ -2,11 +2,13 @@
 //!
 //! Bounds are the client's own, not the guest's: a cap the guest claims to honour is not a cap.
 //!
-//! Every operation runs under one absolute wall-clock deadline over a non-blocking transport:
-//! each read and each write first polls for at most the time left, so a peer that trickles a byte
-//! just inside each call cannot stretch an operation without limit. Every operation is also
-//! bounded in bytes and frames. The first fault that is not a peer refusal poisons the client:
-//! framing cannot be resynchronised, so a poisoned connection is never reused.
+//! Every operation runs under one absolute wall-clock deadline. Each read and each write
+//! polls for at most the time left and then does exactly one `recv`/`send` carrying
+//! `MSG_DONTWAIT`, so a peer that trickles a byte just inside each call cannot stretch an
+//! operation without limit, and the bound holds whatever file flags the caller's socket has.
+//! Every operation is also bounded in bytes and frames. The first fault that is not a peer
+//! refusal poisons the client and shuts the socket down: framing cannot be resynchronised, so a
+//! poisoned connection is never reused, and the guest is not left blocked mid-request.
 
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
@@ -43,11 +45,12 @@ impl Default for Limits {
 /// Most chunk frames one operation may receive before the peer is refused.
 const MAX_CHUNKS: usize = 1 << 16;
 
-/// The transport must expose its descriptor so the client can wait on it with a deadline.
-///
-/// Socket timeouts (`SO_RCVTIMEO`/`SO_SNDTIMEO`) bound one syscall at best — on macOS a blocking
-/// write kept alive by a reader that drains one byte at a time outlives its timeout — so the
-/// client makes the socket non-blocking and polls with the time left instead.
+/// The transport must expose its descriptor so the client can wait on it with a deadline and do
+/// its own `recv`/`send`. It must be a socket. `O_NONBLOCK` belongs to the open file description
+/// and every `try_clone` shares it, so the client **sets** it while it works (see
+/// [`Client::ready`]) — it does not rely on the caller having set it — and [`Client::into_inner`]
+/// restores the flags the socket arrived with. Every call also carries `MSG_DONTWAIT`, which is
+/// what keeps the bound when a clone clears the flag behind the client.
 pub trait Transport: Read + Write {
     fn as_raw_fd(&self) -> RawFd;
 }
@@ -111,11 +114,27 @@ impl<S: Transport> Read for Bounded<'_, S> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         loop {
             self.wait(libc::POLLIN)?;
-            match self.stream.read(buf) {
-                // Readiness is not a promise (and the socket is non-blocking): wait again.
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
-                r => return r,
+            // One `MSG_DONTWAIT` receive: non-blocking for this call alone, whatever the file
+            // flags say, so no clone of the socket can turn it into an unbounded block.
+            let n = unsafe {
+                libc::recv(
+                    self.stream.as_raw_fd(),
+                    buf.as_mut_ptr().cast(),
+                    buf.len(),
+                    libc::MSG_DONTWAIT,
+                )
+            };
+            if n >= 0 {
+                return Ok(n as usize);
             }
+            let e = io::Error::last_os_error();
+            if matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            ) {
+                continue;
+            }
+            return Err(e);
         }
     }
 }
@@ -124,10 +143,27 @@ impl<S: Transport> Write for Bounded<'_, S> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         loop {
             self.wait(libc::POLLOUT)?;
-            match self.stream.write(buf) {
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
-                r => return r,
+            // Same for the send, and `MSG_NOSIGNAL` keeps a peer that has gone away an EPIPE
+            // rather than a SIGPIPE.
+            let n = unsafe {
+                libc::send(
+                    self.stream.as_raw_fd(),
+                    buf.as_ptr().cast(),
+                    buf.len(),
+                    libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+                )
+            };
+            if n >= 0 {
+                return Ok(n as usize);
             }
+            let e = io::Error::last_os_error();
+            if matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            ) {
+                continue;
+            }
+            return Err(e);
         }
     }
 
@@ -137,18 +173,28 @@ impl<S: Transport> Write for Bounded<'_, S> {
     }
 }
 
-/// Make the socket non-blocking so no single read or write can outlive the deadline.
-fn set_nonblocking(fd: RawFd) -> io::Result<()> {
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if flags < 0 {
+fn flags(fd: RawFd) -> io::Result<i32> {
+    let f = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if f < 0 {
         return Err(io::Error::last_os_error());
     }
-    if flags & libc::O_NONBLOCK == 0
-        && unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
-    {
+    Ok(f)
+}
+
+fn set_flags(fd: RawFd, flags: i32) -> io::Result<()> {
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, flags) } < 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// Close the client's half after a fault: the guest serves one connection at a time, so a client
+/// that gives up must close its half, or the agent stays blocked mid-put with its temp file open.
+/// A failure to shut down is ignored: the connection is already unusable.
+fn close_half(fd: RawFd) {
+    unsafe {
+        libc::shutdown(fd, libc::SHUT_RDWR);
+    }
 }
 
 /// A per-syscall timeout surfacing as an I/O error is the operation deadline, not a fault.
@@ -187,7 +233,8 @@ pub struct Client<S: Transport> {
     limits: Limits,
     next: u64,
     poisoned: bool,
-    nonblocking: bool,
+    /// The file flags the socket arrived with, so `into_inner` can put them back.
+    orig_flags: Option<i32>,
 }
 
 fn exec_budget(deadline_ms: u32, grace: Duration) -> Duration {
@@ -196,22 +243,17 @@ fn exec_budget(deadline_ms: u32, grace: Duration) -> Duration {
 
 impl<S: Transport> Client<S> {
     pub fn new(stream: S) -> Self {
-        Client {
-            stream,
-            limits: Limits::default(),
-            next: 0,
-            poisoned: false,
-            nonblocking: false,
-        }
+        Self::with_limits(stream, Limits::default())
     }
 
     pub fn with_limits(stream: S, limits: Limits) -> Self {
+        let orig_flags = flags(stream.as_raw_fd()).ok();
         Client {
             stream,
             limits,
             next: 0,
             poisoned: false,
-            nonblocking: false,
+            orig_flags,
         }
     }
 
@@ -220,9 +262,30 @@ impl<S: Transport> Client<S> {
         self.poisoned
     }
 
-    /// Consume the stream and hand back the underlying transport.
+    /// Consume the stream and hand back the underlying transport, with the file flags it came
+    /// with. The client sets `O_NONBLOCK` for itself while it works (see [`Client::ready`]),
+    /// so leaving it set would surprise the next user of this socket.
     pub fn into_inner(self) -> S {
+        if let Some(orig) = self.orig_flags {
+            let _ = set_flags(self.stream.as_raw_fd(), orig);
+        }
         self.stream
+    }
+
+    /// Keep the deadline bound independent of the caller's flags.
+    ///
+    /// `O_NONBLOCK` belongs to the open file description, so every `try_clone` shares it and a
+    /// caller that clears it would restore blocking I/O behind our back. Every send and receive
+    /// also carries `MSG_DONTWAIT`; that is the whole bound on Linux, but macOS ignores it for an
+    /// AF_UNIX send (`probe-msg-dontwait.py`, `receipts/msg-dontwait-macos.log`), so the flag is
+    /// re-asserted here as the review's stated fallback.
+    fn ready(&mut self) -> Result<(), ProtoError> {
+        let fd = self.stream.as_raw_fd();
+        match flags(fd) {
+            Ok(f) if f & libc::O_NONBLOCK != 0 => Ok(()),
+            Ok(f) => set_flags(fd, f | libc::O_NONBLOCK).map_err(|e| self.fault(ProtoError::Io(e))),
+            Err(e) => Err(self.fault(ProtoError::Io(e))),
+        }
     }
 
     fn id(&mut self) -> u64 {
@@ -239,26 +302,14 @@ impl<S: Transport> Client<S> {
         }
     }
 
-    /// Any fault except a peer's own refusal breaks framing; the connection is never reused.
+    /// Any fault except a peer's own refusal breaks framing; the connection is never reused, and
+    /// its half is closed so the guest is not left waiting for bytes that will never come.
     fn fault(&mut self, e: ProtoError) -> ProtoError {
         if !matches!(e, ProtoError::Remote { .. }) {
             self.poisoned = true;
+            close_half(self.stream.as_raw_fd());
         }
         e
-    }
-
-    /// Put the transport in non-blocking mode once; a failure removes the only deadline bound.
-    fn ready(&mut self) -> Result<(), ProtoError> {
-        if self.nonblocking {
-            return Ok(());
-        }
-        match set_nonblocking(self.stream.as_raw_fd()) {
-            Ok(()) => {
-                self.nonblocking = true;
-                Ok(())
-            }
-            Err(e) => Err(self.fault(ProtoError::Io(e))),
-        }
     }
 
     fn write_frame(

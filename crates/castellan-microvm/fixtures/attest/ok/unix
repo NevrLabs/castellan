@@ -1,0 +1,9 @@
+# evidence isolate=iso-1 pid=4242 start=123456 netns=4026532200 at=1765300100 probe=unix
+table isolate
+Num       RefCount Protocol Flags    Type St Inode Path
+0000000000000000: 00000002 00000000 00010000 0001 01 123456 /vsock-iso-1.sock
+table host
+Num       RefCount Protocol Flags    Type St Inode Path
+0000000000000000: 00000003 00000000 00000000 0001 03 123457 /vsock-iso-1.sock
+0000000000000000: 00000002 00000000 00000000 0001 01 123458
+# end probe=unix lines=7 bytes=352

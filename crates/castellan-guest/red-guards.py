@@ -105,10 +105,24 @@ MUTATIONS = [
         60,
     ),
     (
+        "[linux] m7 MSG_DONTWAIT alone bounds a send whose O_NONBLOCK was cleared",
+        "src/client.rs",
+        "                    libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,",
+        "                    libc::MSG_NOSIGNAL,",
+        [("guards", "a_send_after_the_flag_is_cleared_still_holds_the_deadline")],
+        60,
+    ),
+    (
         "m1 a protocol fault poisons the client",
         "src/client.rs",
-        "        if !matches!(e, ProtoError::Remote { .. }) {\n            self.poisoned = true;\n        }",
-        "        if !matches!(e, ProtoError::Remote { .. }) {\n            self.poisoned = false;\n        }",
+        "        if !matches!(e, ProtoError::Remote { .. }) {\n"
+        "            self.poisoned = true;\n"
+        "            close_half(self.stream.as_raw_fd());\n"
+        "        }",
+        "        if !matches!(e, ProtoError::Remote { .. }) {\n"
+        "            self.poisoned = false;\n"
+        "            close_half(self.stream.as_raw_fd());\n"
+        "        }",
         [("guards", "a_wrong_id_on_a_response_refuses_and_poisons_the_client")],
         60,
     ),
@@ -384,6 +398,44 @@ MUTATIONS = [
         45,
     ),
     (
+        "O8 (N11) the client closes its half when it fails, so the guest's serve returns",
+        "src/client.rs",
+        "            self.poisoned = true;\n"
+        "            close_half(self.stream.as_raw_fd());",
+        "            self.poisoned = true;",
+        [
+            (
+                "guards",
+                "a_put_that_times_out_shuts_the_socket_so_the_guest_serve_returns",
+            )
+        ],
+        90,
+    ),
+    (
+        "O8 (N12) the client re-asserts O_NONBLOCK, so a cleared flag cannot lose the bound",
+        "src/client.rs",
+        "            Ok(f) => set_flags(fd, f | libc::O_NONBLOCK).map_err(|e| self.fault(ProtoError::Io(e))),",
+        "            Ok(f) => {\n"
+        "                let _ = f;\n"
+        "                Ok(())\n"
+        "            }",
+        [(
+            "guards",
+            "a_flag_cleared_behind_the_client_does_not_lose_the_write_bound",
+        )],
+        90,
+    ),
+    (
+        "O8 (N12) into_inner hands the socket back with the flags it arrived with",
+        "src/client.rs",
+        "        if let Some(orig) = self.orig_flags {\n"
+        "            let _ = set_flags(self.stream.as_raw_fd(), orig);\n"
+        "        }",
+        "        // mutated: the socket goes back non-blocking",
+        [("guards", "the_client_restores_the_flags_the_socket_arrived_with")],
+        60,
+    ),
+    (
         "N5 the escape test's descriptor assertion is load-bearing (injected leak)",
         "src/exec.rs",
         "    Ok(Outcome {\n        code: status.code(),",
@@ -441,9 +493,28 @@ def run(binary, test, timeout):
         return 124, "killed after %ds" % timeout
 
 
+def panicked(out):
+    """The assertion that failed, not just 'test failed' (A0 review N15)."""
+    lines = out.splitlines()
+    for i, line in enumerate(lines):
+        if "panicked at" in line:
+            return "\n".join(lines[i : i + 2])
+    return ""
+
+
 def main():
     if "--check" in sys.argv:
         sys.exit(check())
+
+    # A Linux-only mutation names a `cfg(target_os = "linux")` test that does not exist on the
+    # macOS gate host; run it on A1 live item L1 instead of reporting a false STILL GREEN.
+    global MUTATIONS
+    if not sys.platform.startswith("linux"):
+        skipped = [m for m in MUTATIONS if m[0].startswith("[linux]")]
+        MUTATIONS = [m for m in MUTATIONS if not m[0].startswith("[linux]")]
+        if skipped:
+            print("skipping %d Linux-only mutations on %s (A1 live item L1)"
+                  % (len(skipped), sys.platform), flush=True)
 
     print("building the test binaries", flush=True)
     rc, out = run("guards", "no_such_test_just_build", 600)
@@ -485,7 +556,11 @@ def main():
                     print("INVALID (does not compile) %s::%s\n%s" % (binary, test, tail), flush=True)
                     failures.append((name, test, "compile error"))
                 else:
-                    print("RED %s::%s rc=%d (as required)\n%s" % (binary, test, rc, tail), flush=True)
+                    print(
+                        "RED %s::%s rc=%d (as required)\n%s"
+                        % (binary, test, rc, panicked(out) or tail),
+                        flush=True,
+                    )
         finally:
             open(full, "w", encoding="utf-8").write(original)
 
