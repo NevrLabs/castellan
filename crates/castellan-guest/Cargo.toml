@@ -1,0 +1,22 @@
+[package]
+name = "castellan-guest"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+license = "Apache-2.0 OR MIT"
+description = "Castellan guest agent and node-side channel: bounded exec, file transfer, identity-reset and quiesce hooks (slice A0, offline half)"
+
+[lib]
+name = "castellan_guest"
+path = "src/lib.rs"
+
+[[bin]]
+name = "castellan-agent"
+path = "src/bin/castellan-agent.rs"
+
+[dependencies]
+libc = "=0.2.191"
+
+[profile.release]
+strip = true

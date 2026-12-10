@@ -1,0 +1,330 @@
+//! Whole path in one process: guest `serve` on one end of a socketpair, node `Client` on the
+//! other. No VM, no root, no network — this is the offline half of A0.
+
+use std::io::Write;
+use std::net::Shutdown;
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+
+use castellan_guest::client::Client;
+use castellan_guest::proto::{self, ErrorMsg, ExecExit, ExecReq, ProtoError, QuiesceAction};
+use castellan_guest::server::{GuestHooks, Policy, Refusal, serve};
+
+#[derive(Default)]
+struct Fake {
+    calls: Mutex<Vec<String>>,
+}
+
+impl GuestHooks for Fake {
+    fn reset_identity(&self) -> Result<(), Refusal> {
+        self.calls.lock().unwrap().push("reset".into());
+        Ok(())
+    }
+    fn quiesce(&self, action: QuiesceAction) -> Result<(), Refusal> {
+        self.calls.lock().unwrap().push(format!("{action:?}"));
+        Ok(())
+    }
+}
+
+/// Serve one connection on the far end of a socketpair; return the near end.
+fn pair(hooks: Arc<Fake>) -> (UnixStream, JoinHandle<()>) {
+    let (near, far) = UnixStream::pair().unwrap();
+    let srv = thread::spawn(move || {
+        let mut far = far;
+        let _ = serve(&mut far, &*hooks, &Policy::default());
+    });
+    (near, srv)
+}
+
+fn sh(script: &str) -> Vec<String> {
+    vec!["/bin/sh".into(), "-c".into(), script.into()]
+}
+
+fn tmpdir(tag: &str) -> std::path::PathBuf {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let d = std::env::temp_dir().join(format!(
+        "castellan-guest-{}-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed),
+        tag
+    ));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn read_exit(s: &mut UnixStream) -> ExecExit {
+    loop {
+        let f = proto::read_frame(s, proto::MAX_FRAME).unwrap();
+        match f.kind {
+            proto::EXEC_CHUNK => {}
+            proto::EXEC_EXIT => return ExecExit::decode(&f.payload).unwrap(),
+            other => panic!("unexpected frame 0x{other:02x}"),
+        }
+    }
+}
+
+fn read_error(s: &mut UnixStream) -> ErrorMsg {
+    let f = proto::read_frame(s, proto::MAX_FRAME).unwrap();
+    assert_eq!(f.kind, proto::ERROR, "expected a refusal");
+    ErrorMsg::decode(&f.payload).unwrap()
+}
+
+#[test]
+fn exec_streams_stdout_with_env_and_cwd() {
+    let (peer, srv) = pair(Arc::new(Fake::default()));
+    let dir = tmpdir("echo");
+    let cwd = std::fs::canonicalize(&dir).unwrap();
+    let mut c = Client::new(peer);
+    let out = c
+        .exec(&ExecReq {
+            argv: sh(r#"printf '%s:%s' "$FOO" "$PWD""#),
+            env: vec![("FOO".into(), "bar".into())],
+            cwd: Some(cwd.to_string_lossy().into_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(out.code, Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!("bar:{}", cwd.display())
+    );
+    assert!(out.stderr.is_empty());
+    assert!(!out.stdout_truncated && !out.stderr_truncated);
+    assert_eq!(out.stdout_total, out.stdout.len() as u64);
+    drop(c);
+    srv.join().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn exec_output_overflow_is_truncated_with_an_explicit_flag() {
+    let (peer, srv) = pair(Arc::new(Fake::default()));
+    let mut c = Client::new(peer);
+    let out = c
+        .exec(&ExecReq {
+            argv: sh("head -c 200000 /dev/zero"),
+            stdout_cap: 4096,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        out.stdout_truncated,
+        "overflow must be reported, not hidden"
+    );
+    assert_eq!(out.stdout.len(), 4096, "kept bytes are the cap");
+    assert_eq!(out.stdout_total, 200_000, "total is the whole stream");
+    assert_eq!(out.code, Some(0), "the child still ran to completion");
+    drop(c);
+    srv.join().unwrap();
+}
+
+#[test]
+fn deadline_kills_the_child_and_its_grandchild() {
+    let (peer, srv) = pair(Arc::new(Fake::default()));
+    let dir = tmpdir("deadline");
+    let (child_pid, grandchild_pid) = (dir.join("child"), dir.join("grandchild"));
+    let script = format!(
+        "sh -c 'sleep 300 & echo $! > {g}; sleep 300' & echo $! > {c}; wait",
+        g = grandchild_pid.display(),
+        c = child_pid.display()
+    );
+    let mut c = Client::new(peer);
+    let started = std::time::Instant::now();
+    let out = c
+        .exec(&ExecReq {
+            argv: sh(&script),
+            deadline_ms: 1500,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(out.timed_out, "deadline must be reported");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    let read_pid = |p: &std::path::Path| -> i32 {
+        std::fs::read_to_string(p)
+            .unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    for pid in [read_pid(&child_pid), read_pid(&grandchild_pid)] {
+        // Reaped and gone, not a zombie: the numeric pid no longer exists at all.
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "pid {pid} survived");
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH),
+            "pid {pid} is not gone"
+        );
+    }
+    drop(c);
+    srv.join().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_oversize_frame_is_refused_before_it_is_read() {
+    let (mut peer, srv) = pair(Arc::new(Fake::default()));
+    peer.write_all(&(proto::MAX_FRAME as u32 + 1).to_be_bytes())
+        .unwrap();
+    let err = read_error(&mut peer);
+    assert_eq!(err.code, proto::code::OVERSIZE, "{}", err.message);
+    srv.join().unwrap();
+}
+
+#[test]
+fn a_truncated_frame_is_refused() {
+    let (mut peer, srv) = pair(Arc::new(Fake::default()));
+    peer.write_all(&200u32.to_be_bytes()).unwrap();
+    peer.write_all(b"abcde").unwrap();
+    peer.shutdown(Shutdown::Write).unwrap();
+    let err = read_error(&mut peer);
+    assert_eq!(err.code, proto::code::BAD_FRAME, "{}", err.message);
+    srv.join().unwrap();
+}
+
+#[test]
+fn an_unknown_op_is_refused_and_the_connection_survives() {
+    let (mut peer, srv) = pair(Arc::new(Fake::default()));
+    proto::write_frame(&mut peer, 1, 0x33, b"").unwrap();
+    let err = read_error(&mut peer);
+    assert_eq!(err.code, proto::code::UNKNOWN_OP, "{}", err.message);
+
+    let req = ExecReq {
+        argv: sh("printf ok"),
+        ..Default::default()
+    };
+    proto::write_frame(&mut peer, 2, proto::EXEC, &req.encode().unwrap()).unwrap();
+    assert_eq!(read_exit(&mut peer).code, Some(0));
+    drop(peer);
+    srv.join().unwrap();
+}
+
+#[test]
+fn a_duplicate_request_id_is_refused() {
+    let (mut peer, srv) = pair(Arc::new(Fake::default()));
+    let req = ExecReq {
+        argv: sh("printf ok"),
+        ..Default::default()
+    };
+    let payload = req.encode().unwrap();
+    proto::write_frame(&mut peer, 1, proto::EXEC, &payload).unwrap();
+    assert_eq!(read_exit(&mut peer).code, Some(0));
+
+    for _ in 0..2 {
+        proto::write_frame(&mut peer, 1, proto::EXEC, &payload).unwrap();
+        let err = read_error(&mut peer);
+        assert_eq!(err.code, proto::code::DUPLICATE, "{}", err.message);
+    }
+
+    proto::write_frame(&mut peer, 2, proto::EXEC, &payload).unwrap();
+    assert_eq!(read_exit(&mut peer).code, Some(0));
+    drop(peer);
+    srv.join().unwrap();
+}
+
+#[test]
+fn a_non_empty_payload_on_a_hook_is_refused() {
+    let (mut peer, srv) = pair(Arc::new(Fake::default()));
+    proto::write_frame(&mut peer, 1, proto::RESET_IDENTITY, b"extra").unwrap();
+    let err = read_error(&mut peer);
+    assert_eq!(err.code, proto::code::BAD_ARG, "{}", err.message);
+    drop(peer);
+    srv.join().unwrap();
+}
+
+#[test]
+fn put_and_get_round_trip_byte_identically() {
+    let (peer, srv) = pair(Arc::new(Fake::default()));
+    let dir = tmpdir("files");
+    let mut c = Client::new(peer);
+
+    let big: Vec<u8> = (0..2 * 1024 * 1024 + 7).map(|i| (i % 251) as u8).collect();
+    for (name, data, mode) in [
+        ("empty.bin", &b""[..], 0o644u32),
+        ("one.bin", &b"x"[..], 0o600),
+        ("big.bin", &big[..], 0o644),
+    ] {
+        let path = dir.join(name);
+        let p = path.to_str().unwrap();
+        assert_eq!(c.put(p, mode, data).unwrap(), data.len() as u64, "{name}");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().mode() & 0o777,
+            mode,
+            "{name} mode"
+        );
+        let back = c.get(p, 64 << 20).unwrap();
+        assert_eq!(back, data, "{name} bytes");
+    }
+
+    let missing = c
+        .get(dir.join("nope").to_str().unwrap(), 1 << 20)
+        .unwrap_err();
+    assert_eq!(missing.code(), proto::code::IO, "{missing}");
+    drop(c);
+    srv.join().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_short_put_is_refused_and_leaves_no_file() {
+    let (mut peer, srv) = pair(Arc::new(Fake::default()));
+    let dir = tmpdir("short");
+    let path = dir.join("short.bin");
+    let begin = proto::PutBegin {
+        path: path.to_str().unwrap().into(),
+        mode: 0o644,
+        len: 10,
+    };
+    proto::write_frame(&mut peer, 1, proto::PUT_BEGIN, &begin.encode().unwrap()).unwrap();
+    let mut chunk = proto::Enc::new();
+    chunk.bytes(b"only4", 64).unwrap();
+    proto::write_frame(&mut peer, 1, proto::PUT_DATA, &chunk.finish()).unwrap();
+    proto::write_frame(&mut peer, 1, proto::PUT_END, b"").unwrap();
+    let err = read_error(&mut peer);
+    assert_eq!(err.code, proto::code::BAD_ARG, "{}", err.message);
+    assert!(!path.exists(), "a refused put must not leave a file");
+    drop(peer);
+    srv.join().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn hooks_run_in_the_order_the_node_asked_for() {
+    let hooks = Arc::new(Fake::default());
+    let (peer, srv) = pair(hooks.clone());
+    let mut c = Client::new(peer);
+    c.reset_identity().unwrap();
+    c.quiesce(QuiesceAction::Freeze).unwrap();
+    c.quiesce(QuiesceAction::Thaw).unwrap();
+    assert_eq!(
+        *hooks.calls.lock().unwrap(),
+        vec!["reset".to_string(), "Freeze".into(), "Thaw".into()]
+    );
+    drop(c);
+    srv.join().unwrap();
+}
+
+#[test]
+fn a_hook_refusal_reaches_the_node() {
+    struct Refuses;
+    impl GuestHooks for Refuses {
+        fn reset_identity(&self) -> Result<(), Refusal> {
+            Err(Refusal::new(proto::code::IO, "no identity file"))
+        }
+        fn quiesce(&self, _: QuiesceAction) -> Result<(), Refusal> {
+            Ok(())
+        }
+    }
+    let (near, far) = UnixStream::pair().unwrap();
+    let srv = thread::spawn(move || {
+        let mut far = far;
+        let _ = serve(&mut far, &Refuses, &Policy::default());
+    });
+    let mut c = Client::new(near);
+    let err = c.reset_identity().unwrap_err();
+    assert!(matches!(err, ProtoError::Remote { code, .. } if code == proto::code::IO));
+    drop(c);
+    srv.join().unwrap();
+}

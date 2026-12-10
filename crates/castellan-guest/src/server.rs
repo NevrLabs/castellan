@@ -1,0 +1,445 @@
+//! Guest side: serve one connection, one request at a time, refusing anything off-spec.
+
+use std::ffi::OsString;
+use std::fs::{File, OpenOptions, Permissions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::exec;
+use crate::proto::{
+    self, Dec, Enc, ErrorMsg, ExecExit, ExecReq, GetReq, Out, ProtoError, PutBegin, QuiesceAction,
+    code,
+};
+
+/// What the guest will accept at all. Every field is a refusal point.
+#[derive(Debug, Clone)]
+pub struct Policy {
+    pub max_frame: usize,
+    pub max_output: u32,
+    pub max_deadline_ms: u32,
+    pub max_put: u64,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Policy {
+            max_frame: proto::MAX_FRAME,
+            max_output: proto::MAX_OUTPUT_CAP,
+            max_deadline_ms: proto::MAX_DEADLINE_MS,
+            max_put: proto::MAX_PUT,
+        }
+    }
+}
+
+impl Policy {
+    fn deadline(&self, ms: u32) -> Duration {
+        Duration::from_millis(u64::from(ms.min(self.max_deadline_ms)))
+    }
+}
+
+/// A hook refusal: a wire code (so "not wired" is distinguishable from "failed") and a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub code: u32,
+    pub message: String,
+}
+
+impl Refusal {
+    pub fn new(code: u32, message: impl Into<String>) -> Self {
+        Refusal {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+/// The two hooks whose real consumers arrive in A3. A fake is all A0 needs.
+pub trait GuestHooks {
+    /// Replace guest-agent credentials, machine-id and/or MAC before any lease (concept §3).
+    fn reset_identity(&self) -> Result<(), Refusal>;
+    /// Freeze or thaw guest filesystem writes for a host-side capture (concept §5.4).
+    fn quiesce(&self, action: QuiesceAction) -> Result<(), Refusal>;
+}
+
+/// The A0 binary's hooks: nothing is wired yet, and each refusal says so with `UNIMPLEMENTED`
+/// rather than pretending a real hook failed. The identity-reset consumer is A3's branch path;
+/// the live half of §8 row A0 therefore has an open item recorded in the README.
+pub struct Unwired;
+
+impl GuestHooks for Unwired {
+    fn reset_identity(&self) -> Result<(), Refusal> {
+        Err(Refusal::new(
+            code::UNIMPLEMENTED,
+            "identity reset is not wired in A0 (first consumer: A3)",
+        ))
+    }
+
+    fn quiesce(&self, action: QuiesceAction) -> Result<(), Refusal> {
+        Err(Refusal::new(
+            code::UNIMPLEMENTED,
+            format!("quiesce {action:?} is not wired in A0 (first consumer: A3)"),
+        ))
+    }
+}
+
+/// Serve requests on one connection until the peer goes away or the stream stops framing.
+///
+/// Request ids must strictly increase. One request is in flight at a time, so a repeated id is
+/// either a replay or a bug, and both are refused without touching the host.
+pub fn serve<S: Read + Write, H: GuestHooks>(
+    s: &mut S,
+    hooks: &H,
+    policy: &Policy,
+) -> Result<(), ProtoError> {
+    let mut last = 0u64;
+    loop {
+        let frame = match proto::read_frame(s, policy.max_frame) {
+            Ok(f) => f,
+            Err(e) => {
+                // A frame that cannot be parsed cannot be resynchronised either: refuse and
+                // close, rather than guess where the next frame starts. Id 0 means "cannot be
+                // attributed": the fault may belong to no request at all.
+                let _ = send_error(s, 0, e.code(), &e.to_string());
+                return Err(e);
+            }
+        };
+        if frame.id == 0 || frame.id <= last {
+            send_error(
+                s,
+                frame.id,
+                code::DUPLICATE,
+                "request id is not strictly increasing",
+            )?;
+            continue;
+        }
+        last = frame.id;
+        match frame.kind {
+            proto::EXEC => match ExecReq::decode(&frame.payload) {
+                Ok(req) => run_exec(s, frame.id, req, policy)?,
+                Err(e) => send_error(s, frame.id, e.code(), &e.to_string())?,
+            },
+            proto::PUT_BEGIN => match PutBegin::decode(&frame.payload) {
+                Ok(b) => run_put(s, frame.id, b, policy)?,
+                Err(e) => send_error(s, frame.id, e.code(), &e.to_string())?,
+            },
+            proto::GET => match GetReq::decode(&frame.payload) {
+                Ok(g) => run_get(s, frame.id, g)?,
+                Err(e) => send_error(s, frame.id, e.code(), &e.to_string())?,
+            },
+            proto::RESET_IDENTITY => {
+                if let Err(e) = Dec::new(&frame.payload).end() {
+                    send_error(s, frame.id, e.code(), &e.to_string())?;
+                } else {
+                    run_hook(s, frame.id, hooks.reset_identity())?;
+                }
+            }
+            proto::QUIESCE => match decode_quiesce(&frame.payload) {
+                Ok(action) => run_hook(s, frame.id, hooks.quiesce(action))?,
+                Err(e) => send_error(s, frame.id, e.code(), &e.to_string())?,
+            },
+            _ => send_error(s, frame.id, code::UNKNOWN_OP, "unknown op")?,
+        }
+    }
+}
+
+fn decode_quiesce(payload: &[u8]) -> Result<QuiesceAction, ProtoError> {
+    let mut d = Dec::new(payload);
+    let action = QuiesceAction::from_u8(d.u8()?)?;
+    d.end()?;
+    Ok(action)
+}
+
+fn send_error<W: Write>(w: &mut W, id: u64, code: u32, message: &str) -> Result<(), ProtoError> {
+    let msg = ErrorMsg {
+        code,
+        message: message.to_owned(),
+    };
+    proto::write_frame(w, id, proto::ERROR, &msg.encode())
+}
+
+fn send_ok<W: Write>(w: &mut W, id: u64, value: u64) -> Result<(), ProtoError> {
+    let mut e = Enc::new();
+    e.u64(value);
+    proto::write_frame(w, id, proto::OK, &e.finish())
+}
+
+fn run_hook<S: Write>(s: &mut S, id: u64, result: Result<(), Refusal>) -> Result<(), ProtoError> {
+    match result {
+        Ok(()) => send_ok(s, id, 0),
+        Err(r) => send_error(s, id, r.code, &r.message),
+    }
+}
+
+fn run_exec<S: Write>(s: &mut S, id: u64, req: ExecReq, policy: &Policy) -> Result<(), ProtoError> {
+    if req.argv.is_empty() || req.deadline_ms == 0 {
+        return send_error(s, id, code::BAD_ARG, "exec needs argv and a deadline");
+    }
+    let spec = exec::Spec {
+        argv: req.argv,
+        env: req.env,
+        cwd: req.cwd,
+        deadline: policy.deadline(req.deadline_ms),
+        stdout_cap: req.stdout_cap.min(policy.max_output) as usize,
+        stderr_cap: req.stderr_cap.min(policy.max_output) as usize,
+    };
+    let mut peer_gone = false;
+    let result = exec::run(&spec, |which: Out, data: &[u8]| {
+        let payload =
+            proto::encode_chunk(which, data).map_err(|e| std::io::Error::other(e.to_string()))?;
+        proto::write_frame(s, id, proto::EXEC_CHUNK, &payload).map_err(|_| {
+            peer_gone = true;
+            std::io::Error::other("peer stopped reading")
+        })
+    });
+    match result {
+        Ok(o) => {
+            let exit = ExecExit {
+                code: o.code,
+                signal: o.signal,
+                timed_out: o.timed_out,
+                drain_uncertain: o.drain_uncertain,
+                stdout_truncated: o.stdout_truncated,
+                stderr_truncated: o.stderr_truncated,
+                stdout_total: o.stdout_total,
+                stderr_total: o.stderr_total,
+            };
+            proto::write_frame(s, id, proto::EXEC_EXIT, &exit.encode())
+        }
+        // The node vanished mid-stream: end the connection, the child is already dead.
+        Err(e) if peer_gone => Err(ProtoError::Io(e)),
+        Err(e) => send_error(s, id, code::IO, &e.to_string()),
+    }
+}
+
+/// `O_EXCL` in the same directory with a name nobody can predict: a refused, interrupted or
+/// crashed put never occupies the final path, and a reconnect cannot collide with a stale temp.
+fn temp_path(path: &Path, id: u64) -> PathBuf {
+    let mut name = OsString::from(".");
+    if let Some(n) = path.file_name() {
+        name.push(n);
+    }
+    name.push(format!(
+        ".castellan-tmp-{}-{id}-{:016x}",
+        std::process::id(),
+        nonce()
+    ));
+    path.with_file_name(name)
+}
+
+fn nonce() -> u64 {
+    let mut b = [0u8; 8];
+    if let Ok(mut f) = File::open("/dev/urandom") {
+        if f.read_exact(&mut b).is_ok() {
+            return u64::from_ne_bytes(b);
+        }
+    }
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
+}
+
+/// A temp file that removes itself on every exit path until it is renamed into place.
+struct TempFile {
+    path: PathBuf,
+    file: Option<File>,
+    armed: bool,
+}
+
+impl TempFile {
+    fn create(target: &Path, id: u64, mode: u32) -> io::Result<Self> {
+        let path = temp_path(target, id);
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        // Armed before the chmod: a failed chmod must still remove the file it just created.
+        let temp = TempFile {
+            path,
+            file: Some(file),
+            armed: true,
+        };
+        // chmod, not the create mode: `mode` is exact and is not reduced by the agent's umask.
+        if let Some(f) = temp.file.as_ref() {
+            f.set_permissions(Permissions::from_mode(mode & 0o777))?;
+        }
+        Ok(temp)
+    }
+
+    fn file_mut(&mut self) -> Option<&mut File> {
+        self.file.as_mut()
+    }
+
+    /// Sync, then rename into place; the parent directory is synced so the rename survives.
+    ///
+    /// A failure to open or sync the directory after a successful rename is deliberately not an
+    /// error in A0: the bytes are already at the final path and the node gets `OK`. A3's
+    /// snapshot path decides whether an unproven-durable rename must fail instead.
+    fn commit(mut self, target: &Path) -> io::Result<()> {
+        if let Some(f) = self.file.take() {
+            f.sync_all()?;
+        }
+        std::fs::rename(&self.path, target)?;
+        self.armed = false;
+        if let Some(dir) = target.parent() {
+            if let Ok(d) = File::open(dir) {
+                let _ = d.sync_all();
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        if self.armed {
+            self.file.take();
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// The temp name is the target name plus a suffix, so a target at the name-length limit has no
+/// room for a temp file in the same directory. Refused as a bad argument rather than letting
+/// `O_EXCL` fail with `ENAMETOOLONG` after the node has started streaming.
+fn temp_name_too_long(target: &Path, id: u64) -> bool {
+    const NAME_MAX_255: usize = 255;
+    temp_path(target, id)
+        .file_name()
+        .is_some_and(|n| n.as_encoded_bytes().len() > NAME_MAX_255)
+}
+
+fn run_put<S: Read + Write>(
+    s: &mut S,
+    id: u64,
+    begin: PutBegin,
+    policy: &Policy,
+) -> Result<(), ProtoError> {
+    let declared = begin.len;
+    let target = Path::new(&begin.path);
+    let mut failure: Option<(u32, String)> = None;
+    let mut temp: Option<TempFile> = None;
+    if begin.path.is_empty() || declared > policy.max_put || target.file_name().is_none() {
+        failure = Some((code::BAD_ARG, "unusable path or size".to_owned()));
+    } else if temp_name_too_long(target, id) {
+        failure = Some((
+            code::BAD_ARG,
+            "target name leaves no room for a temp file".to_owned(),
+        ));
+    } else {
+        match TempFile::create(target, id, begin.mode) {
+            Ok(t) => temp = Some(t),
+            Err(e) => failure = Some((code::IO, format!("{}: {e}", begin.path))),
+        }
+    }
+
+    // The stream is consumed to PUT_END even after a refusal: a node stuck in a write that
+    // nobody reads is a hang, and a hang is worse than an error.
+    let (mut written, mut drained_bytes, mut drained_frames) = (0u64, 0u64, 0u64);
+    loop {
+        let frame = proto::read_frame(s, policy.max_frame)?;
+        if frame.id != id {
+            // Remove the temp file before the refusal leaves: a caller that reads the error
+            // must never find a leftover.
+            temp.take();
+            let _ = send_error(
+                s,
+                frame.id,
+                code::BAD_FRAME,
+                "frame does not belong to the open put",
+            );
+            return Err(ProtoError::BadFrame("mismatched id during put"));
+        }
+        match frame.kind {
+            proto::PUT_DATA => {
+                let data = proto::decode_file_chunk(&frame.payload)?;
+                let len = data.len() as u64;
+                if let Some((c, m)) = &failure {
+                    drained_bytes = drained_bytes.saturating_add(len);
+                    drained_frames += 1;
+                    if drained_bytes > declared || drained_frames > declared.saturating_add(2) {
+                        temp.take();
+                        let _ = send_error(s, id, *c, m);
+                        return Err(ProtoError::BadFrame("put kept streaming past its refusal"));
+                    }
+                } else if written.saturating_add(len) > declared {
+                    failure = Some((code::TOO_LARGE, "more bytes than declared".to_owned()));
+                } else if let Some(f) = temp.as_mut().and_then(|t| t.file_mut()) {
+                    match f.write_all(data) {
+                        Ok(()) => written += len,
+                        Err(e) => failure = Some((code::IO, e.to_string())),
+                    }
+                }
+            }
+            proto::PUT_END => break,
+            _ => {
+                temp.take();
+                let _ = send_error(s, id, code::BAD_FRAME, "unexpected frame during put");
+                return Err(ProtoError::BadFrame("unexpected frame during put"));
+            }
+        }
+    }
+    if let Some((c, m)) = failure {
+        // Removed before the refusal, as on every other exit path.
+        temp.take();
+        return send_error(s, id, c, &m);
+    }
+    if written != declared {
+        temp.take();
+        return send_error(
+            s,
+            id,
+            code::BAD_ARG,
+            &format!("short put: {written} of {declared} bytes"),
+        );
+    }
+    if let Some(t) = temp {
+        if let Err(e) = t.commit(target) {
+            return send_error(s, id, code::IO, &e.to_string());
+        }
+    }
+    send_ok(s, id, written)
+}
+
+fn run_get<S: Write>(s: &mut S, id: u64, get: GetReq) -> Result<(), ProtoError> {
+    let path = Path::new(&get.path);
+    // Open first, stat the descriptor: a check-then-open follows the path twice, and a guest
+    // workload can swap in a FIFO (which blocks `open` forever) or a growing file.
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+    {
+        Ok(f) => f,
+        Err(e) => return send_error(s, id, code::IO, &format!("{}: {e}", get.path)),
+    };
+    let meta = match file.metadata() {
+        Ok(m) => m,
+        Err(e) => return send_error(s, id, code::IO, &format!("{}: {e}", get.path)),
+    };
+    if !meta.file_type().is_file() {
+        return send_error(s, id, code::BAD_ARG, "not a regular file");
+    }
+    // At most the size the descriptor reported: a file that keeps growing cannot stream forever.
+    let mut reader = file.take(meta.len());
+    let mut buf = vec![0u8; proto::CHUNK];
+    let mut total = 0u64;
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) => return send_error(s, id, code::IO, &format!("{}: {e}", get.path)),
+        };
+        total += n as u64;
+        let payload = proto::encode_file_chunk(&buf[..n])?;
+        if proto::write_frame(s, id, proto::FILE_CHUNK, &payload).is_err() {
+            return Err(ProtoError::Io(std::io::Error::other(
+                "peer stopped reading",
+            )));
+        }
+    }
+    send_ok(s, id, total)
+}

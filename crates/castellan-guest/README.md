@@ -1,0 +1,161 @@
+# castellan-guest — slice A0, offline half
+
+The guest agent that will run inside every Castellan isolate, and the node-side client that talks
+to it over one byte stream (AF_VSOCK on Linux; any `Read + Write` in tests). Contract:
+[`docs/concept.md`](../../docs/concept.md) §3 (object model), §4.2 (backend), §6 (adapters), §7.1
+(bounded exec), §8 row A0, §9 (hostile guest). Port inventory row S4 — bounded child I/O only.
+
+**This is the offline half.** No microVM is booted, no rootfs is assembled, and nothing here has
+run on Linux yet. What runs today is the whole protocol, in one process, over a socketpair.
+
+## Layout
+
+| File | What it is |
+|---|---|
+| `src/proto.rs` | Frame codec and message types. Every length checked before it is used. |
+| `src/exec.rs` | Bounded child I/O: one process group, one deadline, capped streams, kill then reap. |
+| `src/server.rs` | Guest side: one request at a time, strict ids, refusals instead of guesses. |
+| `src/client.rs` | Node side: its own bounds, never the guest's. |
+| `src/vsock.rs` | `AF_VSOCK` listener. Linux only; compiled by the cross build, not yet executed. |
+| `src/bin/castellan-agent.rs` | The binary the image ships. |
+
+## Wire format
+
+```text
+frame = len:u32 (= 9 + payload.len(), big-endian) | id:u64 | kind:u8 | payload
+```
+
+| kind | direction | meaning |
+|---|---|---|
+| `0x01` EXEC | node → guest | argv, env, cwd, deadline, stdout/stderr caps |
+| `0x02` PUT_BEGIN / `0x03` PUT_DATA / `0x04` PUT_END | node → guest | one file, streamed |
+| `0x05` GET | node → guest | one file back |
+| `0x06` RESET_IDENTITY | node → guest | identity-reset hook |
+| `0x07` QUIESCE | node → guest | `1` freeze, `2` thaw |
+| `0x81` EXEC_CHUNK / `0x82` EXEC_EXIT | guest → node | streamed output, then the outcome |
+| `0x83` FILE_CHUNK / `0x84` OK / `0x85` ERROR | guest → node | file data, acknowledgement, refusal |
+
+Rules that are enforced, not documented:
+
+- `MAX_FRAME` is 1 MiB and is checked against the 4-byte header **before** the body is allocated.
+  A peer claiming 4 GiB is refused with `OVERSIZE`; `tests/hostile_guest.rs` proves this with a
+  counting global allocator in both directions.
+- A frame shorter than its own header, a frame cut off by EOF, an unknown kind, a non-strict
+  payload (trailing bytes, a boolean that is not 0/1, a length running past the body) is refused.
+  Nothing in the decoder indexes, unwraps or divides by a peer-supplied value.
+- Request ids must strictly increase. 0 is reserved for a fault that cannot be attributed. A
+  repeat is `DUPLICATE`; nothing is executed twice.
+- A refusal is an `ERROR` frame with a code and a bounded message. A frame that cannot be parsed
+  cannot be resynchronised either, so the connection closes after the refusal.
+
+## Bounds
+
+| Bound | Value | Where |
+|---|---|---|
+| Frame body | 1 MiB | both directions |
+| stdout / stderr cap | `min(request, node max_output)` | guest honours its request; **node enforces its own** before the streaming callback |
+| exec deadline | request value, clamped to 1 h, plus a fixed grace | guest: process group killed at the deadline; node: reads stop at the deadline |
+| per-operation budget | exec: `deadline + grace`; get/put/hooks: fixed | node: one absolute deadline; the socket is non-blocking and every read and write polls for at most the time left, so a peer that trickles a byte just inside each call cannot stretch the operation |
+| output frames per operation | 65536 | node: an empty or tiny chunk cannot spin the loop for ever |
+| put size | declared length ≤ 16 GiB, enforced byte for byte; node also clamps to `Limits.max_file` | guest and node |
+| get size | `min(caller's max, node max_file)` | node: `Limits.max_file` is a real bound |
+| error message | 200 characters | guest |
+
+Overflow is **reported, not hidden**: `ExecExit.stdout_truncated` is set and `stdout_total` still
+counts every byte the child produced, because the reader keeps draining after the cap (a capped
+reader that stops reading kills a child with a full pipe). A node-side overflow is an error
+instead — the node does not accept a guest's word about its own output. The node checks the
+guest's totals and flags against the bytes that actually arrived (`total >= kept`,
+`truncated == (total > kept)`, never both `code` and `signal`).
+
+Every node operation is bounded in wall-clock time by one absolute deadline over a non-blocking
+transport. A socket timeout bounds one syscall at best — a peer that drains one byte at a time can
+keep a single write alive past its timeout — so the client polls for at most the time left before
+every read and every write. A peer that trickles a byte just inside each call therefore gains
+nothing. When the deadline expires the client returns `Timeout` and refuses all later calls. The
+first fault that is not a peer refusal **poisons** the client: framing cannot be resynchronised, so
+the connection is dropped rather than reused.
+
+## Escapes and hangs
+
+- Both child pipes are read with `poll` on the calling thread. There are no reader threads for a
+  descendant to pin. A pipe that has reached EOF is removed from the poll set (its `pollfd.fd` is
+  set to `-1`), because a closed pipe reports `POLLHUP` on every call and would otherwise spin the
+  loop at 100 % CPU until the other pipe closes.
+- After the deadline the group is `SIGKILL`ed, then the drain runs for at most 1 s. When it
+  expires the result says `drain_uncertain` and both pipe descriptors are closed, so nothing from
+  the exec outlives `run`.
+- A descendant that calls `setsid`/`setpgid` leaves the process group. On Linux the guest walks
+  `/proc` once, after `drive` returns, and kills every descendant of the leader that it can still
+  attribute; the leader is not yet reaped, so its process-group id is still anchored. The walk is
+  depth-limited to 4 and runs before the group kill.
+- **Limit of that sweep (open item for A1):** on Linux a child is reparented when its parent
+  *exits*, not when it is reaped, so an escapee whose intermediate parent has already exited has
+  `ppid = 1` and is never attributed, however slowly it daemonised. A `daemon(3)` double fork and
+  `setsid cmd &` followed by a normal leader exit are both outside the sweep. There is also a
+  pid-reuse window between reading `/proc` and signalling. The real fix is one cgroup v2 per exec
+  killed with `cgroup.kill`, and a Linux test case where the leader exits first; both are A1 entry
+  criteria. The bounded drain and the dropped pipe descriptors still stop the escape from leaking
+  an agent descriptor or thread.
+- **PID 1 question (open item for A1):** if `castellan-agent` is PID 1 in the A2 image, every
+  orphan reparents to it and nothing in the agent reaps pids it did not spawn, so zombies
+  accumulate. Either the image runs a minimal init or the agent grows an orphan reaper; A1 decides.
+- If a child cannot be reaped inside the grace (uninterruptible sleep), it is handed to a
+  background thread that `wait()`s for it, so it never becomes a zombie; the exec reports the
+  failure.
+- The agent sets a 5 s socket write timeout on each connection, so a node that stops reading
+  cannot hold a child past its deadline. If that timeout cannot be set the connection is dropped,
+  not served unbounded.
+
+## Filesystem residuals
+
+- `put` writes to a random temp name in the target directory, then renames. The temp suffix is
+  about 60 bytes, so a target name with no room left for it is refused with `BAD_ARG` before the
+  stream starts, rather than failing with `ENAMETOOLONG`.
+- After the rename the parent directory is synced, but a failure to open or sync it is not an
+  error: the bytes are already at the final path and the node gets `OK`. A3's snapshot path decides
+  whether an unproven-durable rename must fail instead.
+- Guest-side reads have no idle deadline: the node is the trusted side, and an idle bound belongs
+  to the mux/transport layer (A1). The guest's response writes are bounded per write by the 5 s
+  timeout; a node that reads very slowly can therefore still stretch a single response, which is
+  open item O1 for A1.
+
+
+## Hooks
+
+`GuestHooks` is the seam for A3. `reset_identity` and `quiesce(Freeze | Thaw)` are defined here,
+served over the wire, and unit-tested with fakes that record the order they were called in. A
+refusal carries a wire code, so "not wired" (`UNIMPLEMENTED`) is distinguishable from "failed"
+(`IO`). The binary ships `Unwired`, which refuses both hooks with `UNIMPLEMENTED`; identity
+reset's first real consumer is the branch path (A3), quiesce's is `fs-quiesced` capture.
+
+**Open item for the live half:** concept §8 row A0 says the identity-reset hook runs inside the
+microVM. With `Unwired` it cannot, so that line is not true until A3 (or a minimal machine-id
+reset) is wired. It is recorded here because this branch may not edit `docs/plan/BUILD-MAP.md`.
+
+## Gate
+
+Builds and tests run on the MacBook under the shared verification lock, never on the editing host:
+
+```bash
+rsync -a --delete --exclude target --exclude receipts \
+    crates/castellan-guest/ macbook:castellan-work/guest/
+ssh macbook 'bash -s -- gate' < crates/castellan-guest/gate.sh \
+    > crates/castellan-guest/receipts/gate.log 2>&1
+```
+
+`gate` = `fmt --check`, `clippy --all-targets -D warnings`, the tests, then
+`cargo zigbuild --target x86_64-unknown-linux-musl` (aarch64 is the fallback). A skipped cross
+build **fails** the gate. `dev` skips clippy and formats; `red` runs `red-guards.py`, which
+removes one guard at a time and shows the test that names it fail. Receipts: `receipts/gate.log`,
+`receipts/red.log` (the original stub-first run) and `receipts/red-guards.log` (one mutation per
+guard).
+
+## Not in this slice
+
+Live microVM boot and rootfs assembly (owner-approved live work for A0, not this branch); the
+AF_VSOCK path has never accepted a real connection, and the peer-CID refusal
+(`VMADDR_CID_HOST`) is unverified against Firecracker. No PTY; no cgroup per exec (the `/proc`
+sweep is the fallback); no filesystem freeze. The accepted connection has no idle read bound —
+the node is the trusted side, and an idle bound belongs to the mux/transport layer (A1).
+
