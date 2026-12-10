@@ -154,20 +154,21 @@ fn the_any_cid_is_refused() {
 
 #[test]
 fn a_path_collision_is_refused() {
-    // Both inputs are isolatable: each collides while still being a valid name, so the collision
-    // guard is the only one that refuses. A `vsock = config.json` spec would be refused by the
-    // name check too, which would hide a collision regression (review 4 N20).
-    let mut s = spec();
-    s.rootfs.path = kernel();
-    assert_eq!(refused(config_json(&s, &observed())), "path collision");
-    // The rootfs may not take the socket's path either: the name check passes, only the
-    // collision is between them.
+    // The socket-path case runs first: the name check and the digests both pass, so only the
+    // collision is left to refuse. The kernel-path case follows with both artefacts measured
+    // under one digest for the same reason. A spec with a digest left over from the other path
+    // would be refused by `check_digests` once the collision guard is removed, which is how this
+    // red stayed label-only (review 4 N20, delta check N25).
     let mut s = spec();
     s.rootfs.path = s.vsocks[0].uds.clone();
     let obs = Observed::new()
         .with(kernel(), Sha256::parse(KERNEL_SHA).unwrap())
         .with(s.rootfs.path.clone(), Sha256::parse(ROOT_SHA).unwrap());
     assert_eq!(refused(config_json(&s, &obs)), "path collision");
+    let mut s = spec();
+    s.rootfs.path = kernel();
+    s.rootfs.sha256 = s.kernel.sha256;
+    assert_eq!(refused(config_json(&s, &observed())), "path collision");
 }
 
 #[test]

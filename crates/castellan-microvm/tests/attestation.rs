@@ -501,9 +501,37 @@ fn a_request_that_is_not_a_dump_is_malformed() {
 }
 
 #[test]
-fn a_peer_capture_without_its_request_is_malformed() {
-    // N22: the capture must name the question it answers; a bare dump cannot be bound.
+fn a_peer_capture_that_does_not_name_its_request_is_malformed() {
+    // N22: the capture must name the question it answers. The fixture is `ok`'s request bytes
+    // without the `request ` marker, so only this check refuses it (N26).
     refused_for("peers-no-request", Fault::Malformed("a sock_diag request"));
+}
+
+#[test]
+fn a_request_narrowed_by_one_field_is_malformed() {
+    // N26: one fixture per request field, each `ok`'s dump under a single changed byte, so that
+    // field alone refuses the capture. A narrowed request can omit a pair the full dump shows.
+    for case in [
+        "peers-request-show",
+        "peers-request-family",
+        "peers-request-ino",
+        "peers-request-cookie-0",
+        "peers-request-cookie-1",
+    ] {
+        refused_for(case, Fault::Malformed("a narrowed sock_diag request"));
+    }
+}
+
+#[test]
+fn a_request_that_is_not_the_full_dump_shape_is_malformed() {
+    // N26: the header's length, `nlmsg_len` and type are checked before any field is read.
+    for case in [
+        "peers-request-type",
+        "peers-request-nlmsg-len",
+        "peers-request-long",
+    ] {
+        refused_for(case, Fault::Malformed("a sock_diag request"));
+    }
 }
 
 #[test]

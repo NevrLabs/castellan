@@ -24,7 +24,9 @@ MODE=${1:-gate} exec python3 - <<'EOF'
 import fcntl, os, signal, subprocess, sys
 
 MODE = os.environ["MODE"]
-W = os.path.expanduser("~/castellan-work/microvm")
+# CASTELLAN_GATE_DIR selects the synced tree, so concurrent lanes cannot overwrite each other's
+# rsync. It must be a sibling of the shared `castellan-guest` checkout (N7).
+W = os.environ.get("CASTELLAN_GATE_DIR") or os.path.expanduser("~/castellan-work/microvm")
 LOCK = "test -f Cargo.lock || cargo generate-lockfile"
 TEST = "cargo test --locked --no-fail-fast -- --nocapture"
 # The guest crate's pinned kernel is x86_64; aarch64 is the fallback if zig lacks that target.

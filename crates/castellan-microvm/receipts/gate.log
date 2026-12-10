@@ -1,6 +1,6 @@
 mode=gate
 + date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version 2>/dev/null; zig version 2>/dev/null; true
-Thu Dec 10 02:52:53 UTC 2026
+Thu Dec 10 06:15:20 UTC 2026
 26.6.2
 arm64
 rustc 1.100.0 (0ef1bc386 2026-11-09)
@@ -18,16 +18,16 @@ rc=0
 7cffba2260011ef87bbb42ea4c3b5ad5467b195f4abf2885f41177a4cc524d56  Cargo.toml
 c5f98038ef7d437f78a52e7caf0054ff60c8a82bcde773a46b6e75e6ab9cb1fd  Cargo.lock
 84acd3e8e0fcf8e03d2aba48b9ec9203221ef55447a1d36335361ce0a6a2f530  src/admit.rs
-b93212fa18d221e74bc61e903c21e39e31276a36298ae15a1b0053df1be6cfab  src/attest.rs
+f50555b2cf257d393a5854ea9a1eaa35cd96d85f4e4789b2bd6c045499ed1e10  src/attest.rs
 c3c6df23c38dcb55649e19f8f4d009975aad2bee381453050fbd41c42dd6a654  src/jailer.rs
 20821117c627e691acf24ef60779585005e3f85c06d37cff2bb4ff2aa95bef5a  src/launch.rs
 6def75cdc04a5848fb20487b3d71ccab5647c752d2eb52d43f006817ce92aec0  src/lib.rs
 948aab9725b32d17f483732bad92d0732d368f2766e4426da4fcd8f74ce2f26f  tests/admission.rs
-12c44d99249ac8342e9023a0321ad915b10e9fd71dfbc3357324409913a3a094  tests/attestation.rs
+11ef36e3c25340dbf43563f041a7f2c038ce8a84e77ff68f598f5f2c4c8a8295  tests/attestation.rs
 0e7a2f972a135fc9d213bb4ab6429173c195df974867f9a3d6b043e2fb971012  tests/jailer.rs
-7e6b9d08b46f8d6b90d6b29cbdacaf99f3edbb0449c98f2c81e21b4649aca82e  tests/launch.rs
-d093cf4f6141872b77cc871c613e8745bf866e71cf9a6751b58de2a274828c8b  gate.sh
-2c36103c0ffc2513d0e8cb36e7b44311ea33aa5b037ade7266631074a9cd2e35  red-guards.py
+2a8152532bc46e3b871cf4662bc69c7c5e0ecd872d58bb73297ed7c14ccace13  tests/launch.rs
+8492e2b9ccbc7c689c5e611452cf6a14d80da92da3e41a7b2185183f588a9fa8  gate.sh
+b4456d3c21605f3bd3718edb3656df91829d51fefb8b32609ad84e5071969b33  red-guards.py
 6d6ad7a47d3d5c70fa023e952447c3bf281c36761a1ff3cbfb925dd2c434f6d0  fixtures/config.json
 d91b33feb7fc4c4007c0cc8b98c3286421afd8850e22834639c6b681113c87b4  fixtures/jailer.invocation.json
 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  fixtures/attest/absent/cgroup
@@ -114,8 +114,16 @@ b23249d2bb4e492ae13669f839e105634c4fe1a432651755e2343ecc1cb23a66  fixtures/attes
 065d82bd610443945a109ae53816c6f71beadaba78dfcff63d1f4bd24d1ed7c5  fixtures/attest/peers-multi/peers
 1a44edc996ee2b816d7a1f20529ecdf6c03de602ff1a1de770cc68cba4c9721a  fixtures/attest/peers-narrow/peers
 4a5ded3ea2e7f02d86a99357c3933704b92275690e7d71ea335c9cfbc100ae0c  fixtures/attest/peers-no-dump/peers
-ab5ddb53dccb8c69f01674a096099364a0b44d13034b54a44e21fffb1fbea8f2  fixtures/attest/peers-no-request/peers
+f10e280191cf5cab2116fc7306ad1ab6413862eca9ca6a7861e9cb6dac4e8807  fixtures/attest/peers-no-request/peers
 a5ff70fa8800bfadc569c25a08e28fadebae2ba654184dc806bbc4f17e714b58  fixtures/attest/peers-past/peers
+98eff60345f70cb430bc936b9384a9901cade027f130efa4e4562cb9b25c0b0a  fixtures/attest/peers-request-cookie-0/peers
+cb2786810216260fb725f8a95324e6141a0af92961cb0dfcf23f11d539153314  fixtures/attest/peers-request-cookie-1/peers
+8f6ba35b870bba779fc50785549fe836a786ca6946cc76d98eaad82d8aeea669  fixtures/attest/peers-request-family/peers
+f1ca59e3056aafd1102a77782323a185ab7353ec16c99fb10890219ad58dce6a  fixtures/attest/peers-request-ino/peers
+4bfa3999e8a0adb9f572797aa98f451e54f2690d6729c0fbc54261ed9f79454e  fixtures/attest/peers-request-long/peers
+3d8d5c7b03ffc084d3c5e3e2343851aaa570e9bbef317e0fd4cea4e0cf511ba4  fixtures/attest/peers-request-nlmsg-len/peers
+aad34768b7673b90b37cce9b5eba5f82f3f4769eaec7d99b3847897658416c25  fixtures/attest/peers-request-show/peers
+53bed34071bfdd2ac197e680b77891ab9f8f81ad530f58ed3819d4456886be9f  fixtures/attest/peers-request-type/peers
 bce4f5b479dae508b378c4fb587d252002863a02cc45d4d28a6522482c5aa6b7  fixtures/attest/peers-seq/peers
 ad77b353e5e6aa3f558f066d00409be328c8705978214e45b644589a2ad203fb  fixtures/attest/peers-short/peers
 595d63bd0da7315d43e3ad8fee88b45102c1758416612c15f8f4ff4e4d7db0d5  fixtures/attest/pre-config/fd
@@ -178,14 +186,26 @@ rc=0
 + cargo fmt --check
 rc=0
 + cargo clippy --locked --all-targets -- -D warnings
+   Compiling serde_core v1.0.230
+   Compiling zmij v1.0.23
+   Compiling libc v0.2.191
+   Compiling serde_json v1.0.157
+    Checking memchr v2.8.4
+    Checking itoa v1.0.19
     Checking castellan-guest v0.1.0 (/Users/rpw/castellan-work/castellan-guest)
-    Checking castellan-microvm v0.1.0 (/Users/rpw/castellan-work/microvm)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.29s
+    Checking castellan-microvm v0.1.0 (/Users/rpw/castellan-work/microvm-a1-n25)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.57s
 rc=0
 + cargo test --locked --no-fail-fast -- --nocapture
+   Compiling memchr v2.8.4
+   Compiling itoa v1.0.19
+   Compiling serde_core v1.0.230
+   Compiling zmij v1.0.23
+   Compiling libc v0.2.191
    Compiling castellan-guest v0.1.0 (/Users/rpw/castellan-work/castellan-guest)
-   Compiling castellan-microvm v0.1.0 (/Users/rpw/castellan-work/microvm)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.60s
+   Compiling serde_json v1.0.157
+   Compiling castellan-microvm v0.1.0 (/Users/rpw/castellan-work/microvm-a1-n25)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.82s
      Running unittests src/lib.rs (target/debug/build/castellan-microvm/0948aae9b0829fe1/out/castellan_microvm-0948aae9b0829fe1)
 
 running 0 tests
@@ -195,121 +215,123 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
      Running tests/admission.rs (target/debug/build/castellan-microvm/6e24c0407057424c/out/admission-6e24c0407057424c)
 
 running 4 tests
-test a_cap_of_zero_is_refused ... ok
 test a_second_call_on_the_same_isolate_is_refused ... ok
 test the_global_cap_is_hard ... ok
+test a_cap_of_zero_is_refused ... ok
 test a_burst_of_callers_is_bounded_to_the_cap ... ok
 
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
      Running tests/attestation.rs (target/debug/build/castellan-microvm/dc196273ed29f3f4/out/attestation-dc196273ed29f3f4)
 
-running 88 tests
-test a_deleted_device_node_is_refused ... ok
-test a_bridge_port_is_refused ... ok
-test a_connection_with_two_peers_is_refused ... ok
-test a_foreign_cgroup_is_refused ... ok
-test a_clean_isolate_is_fenced ... ok
-test a_body_without_a_header_is_refused ... ok
+running 90 tests
 test a_duplicate_status_key_is_malformed ... ok
-test a_cgroup_line_that_does_not_parse_is_malformed ... ok
+test a_foreign_cgroup_is_refused ... ok
+test a_deleted_device_node_is_refused ... ok
+test a_bridge_port_without_a_kind_is_refused ... ok
+test a_bridge_port_is_refused ... ok
+test a_body_without_a_header_is_refused ... ok
+test a_connection_with_two_peers_is_refused ... ok
 test a_deleted_tun_node_is_refused ... ok
 test a_held_socket_that_is_not_the_listener_is_refused ... ok
-test a_bridge_port_without_a_kind_is_refused ... ok
+test a_clean_isolate_is_fenced ... ok
+test a_cgroup_line_that_does_not_parse_is_malformed ... ok
+test a_netns_line_that_does_not_parse_is_malformed ... ok
 test a_host_socket_on_the_vsock_name_that_the_process_does_not_hold_is_refused ... ok
-test a_link_named_lo_that_is_not_the_loopback_is_refused ... ok
+test a_peer_capture_that_does_not_name_its_request_is_malformed ... ok
 test a_host_namespace_that_is_not_the_hosts_is_refused ... ok
+test a_main_thread_that_is_not_firecracker_is_refused ... ok
 test a_loopback_that_is_not_ifindex_one_is_refused ... ok
 test a_narrowed_sock_diag_request_is_malformed ... ok
-test a_main_thread_that_is_not_firecracker_is_refused ... ok
-test a_netns_line_that_does_not_parse_is_malformed ... ok
 test a_non_unix_socket_is_refused ... ok
-test a_peer_capture_without_its_request_is_malformed ... ok
-test a_peer_connected_to_itself_is_malformed ... ok
+test a_link_named_lo_that_is_not_the_loopback_is_refused ... ok
 test a_peer_list_in_text_is_not_a_sock_diag_dump ... ok
+test a_peer_connected_to_itself_is_malformed ... ok
 test a_peer_list_with_no_entries_is_refused ... ok
 test a_peer_on_the_listener_is_refused ... ok
-test a_link_list_that_does_not_parse_is_malformed ... ok
-test a_peer_that_is_not_the_node_is_refused ... ok
 test a_peer_that_names_an_unknown_socket_is_refused ... ok
 test a_peer_that_pairs_two_held_descriptors_is_refused ... ok
-test a_probe_captured_for_another_probe_is_refused ... ok
-test a_process_without_a_connection_to_the_listener_is_refused ... ok
 test a_process_without_dev_kvm_is_refused ... ok
+test a_peer_that_is_not_the_node_is_refused ... ok
+test a_process_without_a_connection_to_the_listener_is_refused ... ok
 test a_process_without_the_vsock_listener_is_refused ... ok
+test a_repeated_vcpu_descriptor_is_refused ... ok
+test a_probe_captured_for_another_probe_is_refused ... ok
+test a_link_list_that_does_not_parse_is_malformed ... ok
+test a_root_uid_is_refused ... ok
 test a_repeated_thread_block_is_malformed ... ok
 test a_repeated_socket_inode_is_malformed ... ok
-test a_repeated_vcpu_descriptor_is_refused ... ok
-test a_request_that_is_not_a_dump_is_malformed ... ok
-test a_root_gid_is_refused ... ok
 test a_retained_capability_is_refused ... ok
+test a_root_gid_is_refused ... ok
 test a_second_listener_is_refused ... ok
+test a_request_that_is_not_a_dump_is_malformed ... ok
 test a_second_isolate_on_the_node_is_not_this_isolates_channel ... ok
-test a_second_process_connected_to_the_listener_is_refused ... ok
-test a_section_whose_trailer_names_another_probe_is_malformed ... ok
 test a_shared_network_namespace_is_refused ... ok
 test a_sock_diag_answer_that_is_not_part_of_a_dump_is_malformed ... ok
-test a_root_uid_is_refused ... ok
-test a_section_that_is_truncated_at_a_line_boundary_is_malformed ... ok
-test a_sock_diag_attribute_that_runs_past_its_message_is_malformed ... ok
-test a_sock_diag_dump_that_ended_with_an_error_is_malformed ... ok
 test a_sock_diag_dump_that_does_not_finish_is_malformed ... ok
+test a_sock_diag_dump_that_ended_with_an_error_is_malformed ... ok
+test a_sock_diag_attribute_that_runs_past_its_message_is_malformed ... ok
+test a_section_whose_trailer_names_another_probe_is_malformed ... ok
+test a_section_that_is_truncated_at_a_line_boundary_is_malformed ... ok
+test a_second_process_connected_to_the_listener_is_refused ... ok
 test a_sock_diag_message_from_another_request_is_malformed ... ok
-test a_sock_diag_message_that_is_not_a_unix_family_dump_is_malformed ... ok
+test a_request_that_is_not_the_full_dump_shape_is_malformed ... ok
 test a_sock_diag_message_that_runs_past_the_capture_is_malformed ... ok
-test a_socket_outside_the_vsock_path_is_refused ... ok
+test a_sock_diag_message_that_is_not_a_unix_family_dump_is_malformed ... ok
 test a_socket_in_the_isolates_table_that_it_does_not_hold_is_refused ... ok
-test a_status_line_before_any_thread_is_malformed ... ok
+test a_socket_outside_the_vsock_path_is_refused ... ok
 test a_status_with_one_thread_is_refused ... ok
+test a_status_line_before_any_thread_is_malformed ... ok
+test a_thread_count_that_does_not_match_the_blocks_is_malformed ... ok
 test a_supplementary_group_is_refused ... ok
 test a_tap_named_fc0_is_refused ... ok
-test a_thread_count_that_does_not_match_the_blocks_is_malformed ... ok
-test a_thread_without_a_seccomp_field_is_refused ... ok
-test a_unix_name_that_is_too_long_is_malformed ... ok
 test a_unix_name_with_a_trailing_carriage_return_is_malformed ... ok
+test a_thread_without_a_seccomp_field_is_refused ... ok
 test a_unix_name_with_a_control_byte_is_malformed ... ok
+test a_unix_name_that_is_too_long_is_malformed ... ok
+test a_request_narrowed_by_one_field_is_malformed ... ok
 test a_unix_row_injected_through_a_newline_is_malformed ... ok
-test a_vcpu_descriptor_without_an_id_is_refused ... ok
-test absent_evidence_is_never_fenced ... ok
-test a_vcpu_thread_without_a_seccomp_filter_is_refused ... ok
-test a_vcpu_descriptor_above_the_machine_is_refused ... ok
-test a_unix_row_that_does_not_have_the_column_shape_is_malformed ... ok
-test an_effective_uid_of_zero_is_refused ... ok
-test an_entry_with_no_kind_is_malformed ... ok
 test an_fd_mode_that_does_not_parse_is_malformed ... ok
+test a_unix_row_that_does_not_have_the_column_shape_is_malformed ... ok
+test a_vcpu_thread_without_a_seccomp_filter_is_refused ... ok
+test a_vcpu_descriptor_without_an_id_is_refused ... ok
+test a_vcpu_descriptor_above_the_machine_is_refused ... ok
+test an_entry_with_no_kind_is_malformed ... ok
 test an_isolate_given_the_hosts_namespace_is_refused ... ok
+test absent_evidence_is_never_fenced ... ok
+test an_effective_uid_of_zero_is_refused ... ok
 test an_open_tun_device_is_refused ... ok
-test evidence_captured_before_the_vm_was_configured_is_refused ... ok
 test an_expectation_that_would_disable_a_binding_is_refused ... ok
-test every_unknown_descriptor_type_is_refused ... ok
-test evidence_for_another_isolate_is_refused ... ok
-test evidence_for_another_pid_is_refused ... ok
-test every_other_character_device_is_refused ... ok
 test evidence_from_a_recycled_pid_is_refused ... ok
+test evidence_for_another_isolate_is_refused ... ok
+test evidence_captured_before_the_vm_was_configured_is_refused ... ok
 test evidence_with_a_future_capture_time_is_refused ... ok
+test evidence_for_another_pid_is_refused ... ok
 test evidence_older_than_the_bound_is_refused ... ok
-test evidence_from_another_network_namespace_is_refused ... ok
+test every_unknown_descriptor_type_is_refused ... ok
 test no_new_privs_is_required ... ok
+test evidence_from_another_network_namespace_is_refused ... ok
+test every_other_character_device_is_refused ... ok
 test the_root_cgroup_is_refused ... ok
 test the_expected_ids_themselves_are_checked ... ok
 test every_other_link_kind_is_refused ... ok
 
-test result: ok. 88 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 90 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
 
      Running tests/jailer.rs (target/debug/build/castellan-microvm/cb3fa522457029a1/out/jailer-cb3fa522457029a1)
 
 running 52 tests
-test a_bind_mounted_file_is_refused ... ok
-test a_duplicate_cgroup_key_is_refused ... ok
-test a_chroot_parent_owned_by_a_stranger_is_refused ... ok
+test a_chroot_parent_not_owned_by_the_node_is_refused ... ok
 test a_chroot_file_in_another_group_is_refused ... ok
+test a_chroot_parent_owned_by_a_stranger_is_refused ... ok
+test a_bind_mounted_file_is_refused ... ok
+test a_cgroup_key_that_is_a_path_is_refused ... ok
+test a_cgroup_value_with_an_equals_sign_is_refused ... ok
+test a_chroot_file_not_owned_by_the_isolate_uid_is_refused ... ok
 test a_chroot_parent_that_is_not_a_directory_is_refused ... ok
 test a_cpu_quota_above_the_vcpu_count_is_refused ... ok
-test a_chroot_file_not_owned_by_the_isolate_uid_is_refused ... ok
-test a_cgroup_key_that_is_a_path_is_refused ... ok
-test a_chroot_parent_not_owned_by_the_node_is_refused ... ok
 test a_cpu_period_out_of_range_is_refused ... ok
-test a_cgroup_value_with_an_equals_sign_is_refused ... ok
+test a_duplicate_cgroup_key_is_refused ... ok
 test a_duplicate_chroot_file_is_refused ... ok
 test a_fifo_in_the_chroot_is_refused ... ok
 test a_group_writable_chroot_file_is_refused ... ok
@@ -319,35 +341,35 @@ test a_memory_limit_above_the_ceiling_is_refused ... ok
 test a_memory_limit_below_the_machine_size_is_refused ... ok
 test a_missing_chroot_file_is_refused ... ok
 test a_missing_network_namespace_is_refused ... ok
-test a_missing_required_cgroup_is_refused ... ok
 test a_non_zero_swap_limit_is_refused ... ok
-test a_plan_for_another_isolate_is_refused ... ok
+test a_missing_required_cgroup_is_refused ... ok
 test a_pids_limit_out_of_range_is_refused ... ok
+test a_plan_for_another_isolate_is_refused ... ok
+test a_relative_path_is_refused ... ok
 test a_setuid_chroot_file_is_refused ... ok
 test a_root_uid_or_gid_is_refused ... ok
 test a_symlink_in_the_chroot_is_refused ... ok
-test a_relative_path_is_refused ... ok
-test a_writable_chroot_parent_is_refused ... ok
 test a_system_uid_is_refused ... ok
+test a_writable_chroot_parent_is_refused ... ok
 test an_empty_chroot_plan_is_refused ... ok
-test an_id_outside_the_isolate_range_is_refused ... ok
 test an_extra_file_in_the_chroot_is_refused ... ok
-test an_io_limit_is_refused ... ok
+test an_id_outside_the_isolate_range_is_refused ... ok
 test an_invalid_jail_id_is_refused ... ok
-test an_unbounded_cgroup_is_refused ... ok
+test an_io_limit_is_refused ... ok
 test api_and_seccomp_flags_are_refused ... ok
-test config_file_argument_forms_are_refused ... ok
+test an_unbounded_cgroup_is_refused ... ok
 test an_unknown_cgroup_key_is_refused ... ok
+test config_file_argument_forms_are_refused ... ok
 test guest_args_with_two_no_api_are_refused ... ok
 test guest_args_without_no_api_are_refused ... ok
-test seccomp_cannot_be_turned_off ... ok
 test every_cgroup_argument_is_two_parts ... ok
-test the_cgroup_is_the_one_the_jailer_creates ... ok
+test seccomp_cannot_be_turned_off ... ok
 test the_argv_carries_the_netns_and_no_daemonize ... ok
+test the_cgroup_is_the_one_the_jailer_creates ... ok
 test the_cpu_bound_is_the_machines_vcpus ... ok
 test the_forwarded_config_path_is_the_one_the_jailed_process_sees ... ok
-test the_hosts_own_uid_is_refused ... ok
 test the_isolate_root_follows_the_jailers_own_layout ... ok
+test the_hosts_own_uid_is_refused ... ok
 test the_memory_bound_is_the_machines_ram ... ok
 test two_artefacts_with_one_file_name_are_refused ... ok
 test the_golden_invocation_is_exactly_what_the_jailer_is_exec_d_with ... ok
@@ -360,21 +382,21 @@ running 20 tests
 test a_non_utf8_path_is_refused ... ok
 test a_dot_dot_component_is_never_resolved ... ok
 test a_digest_that_is_not_64_hex_characters_is_refused ... ok
-test a_rootfs_digest_that_does_not_match_the_pin_is_refused ... ok
+test a_shared_vsock_socket_name_is_refused ... ok
+test a_kernel_digest_that_was_never_measured_is_refused ... ok
+test a_reserved_guest_cid_is_refused ... ok
 test a_second_vsock_is_refused ... ok
+test a_rootfs_digest_that_does_not_match_the_pin_is_refused ... ok
 test a_path_collision_is_refused ... ok
 test a_path_outside_the_chroot_is_refused ... ok
-test a_kernel_digest_that_was_never_measured_is_refused ... ok
 test a_sibling_isolates_path_is_refused ... ok
-test a_reserved_guest_cid_is_refused ... ok
-test a_shared_vsock_socket_name_is_refused ... ok
-test a_socket_path_that_cannot_be_bound_is_refused ... ok
 test a_spec_with_a_network_interface_is_refused ... ok
+test a_socket_path_that_cannot_be_bound_is_refused ... ok
 test the_any_cid_is_refused ... ok
 test an_id_that_is_not_a_path_component_is_refused ... ok
 test the_config_carries_no_network_interface_key ... ok
-test the_vsock_socket_is_named_for_its_isolate ... ok
 test zero_vcpus_and_zero_memory_are_refused ... ok
+test the_vsock_socket_is_named_for_its_isolate ... ok
 test the_launch_config_names_a_file_inside_the_chroot ... ok
 test the_golden_config_is_exactly_what_firecracker_reads ... ok
 
@@ -388,9 +410,15 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
 rc=0
 + cargo zigbuild --locked --release --target x86_64-unknown-linux-musl
+   Compiling libc v0.2.191
+   Compiling zmij v1.0.23
+   Compiling serde_core v1.0.230
+   Compiling serde_json v1.0.157
+   Compiling memchr v2.8.4
+   Compiling itoa v1.0.19
    Compiling castellan-guest v0.1.0 (/Users/rpw/castellan-work/castellan-guest)
-   Compiling castellan-microvm v0.1.0 (/Users/rpw/castellan-work/microvm)
-    Finished `release` profile [optimized] target(s) in 1.54s
+   Compiling castellan-microvm v0.1.0 (/Users/rpw/castellan-work/microvm-a1-n25)
+    Finished `release` profile [optimized] target(s) in 7.97s
 rc=0
 cross=x86_64-unknown-linux-musl ok
 exit=0

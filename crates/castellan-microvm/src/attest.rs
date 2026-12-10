@@ -99,8 +99,9 @@
 //! reaches the byte-level control-byte test instead of vanishing (a reader that stripped it would
 //! make `/vsock-<id>.sock\r` read as the isolate's own name). `\n` cannot appear inside a name:
 //! it splits the row, and every `\n`-separated line must have the exact seven-column row shape, so
-//! the fragment after an injected newline is `Malformed` whatever it claims (and a fabricated row
-//! is refused by the model as unheld or repeated). Injection can only *add* rows (a name is the
+//! the fragment after an injected newline is `Malformed` unless it is blank or a `Num` header
+//! line, which the reader skips (and a fabricated row is refused by the model as unheld or
+//! repeated). Injection can only *add* rows (a name is the
 //! last column, so it cannot rewrite an earlier one). A *non-UTF-8* name cannot be carried in
 //! `&str` evidence at all: the node must refuse the capture, which is L3's discipline. The
 //! `peers` probe does not go through text at all: it is the raw `NETLINK_SOCK_DIAG` dump, so no
