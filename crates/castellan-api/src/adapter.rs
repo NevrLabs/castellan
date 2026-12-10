@@ -1,0 +1,485 @@
+//! The adapter boundary: the only thing the control plane asks of a backend.
+//!
+//! A1 replaces [`FakeAdapter`] with the Firecracker microVM adapter. The trait is narrow
+//! and it is the A1 contract, not a convenience: every call names its tenant, every call
+//! returns bytes the caller caps, `create`/`branch` return the fence attestation the node
+//! took from the running process, and `snapshot`/`branch` address a snapshot **by id** so
+//! an isolate with several snapshots is never ambiguous. `branch` reads the snapshot, not
+//! the parent isolate, so a snapshot outlives the isolate it was taken from (§3).
+//!
+//! The calls are blocking on purpose (the node transport is vsock and request/response),
+//! so the API never calls them inline: [`crate::http`] runs each one in `spawn_blocking`
+//! under the request deadline. A hung call therefore pins a blocking thread, not an async
+//! worker, and the deadline still answers the client. A1's exec must kill then reap before
+//! it returns, so a killed call cannot leak a process inside the isolate.
+//!
+//! Contract, because A1 implements this and nothing else checks it:
+//!
+//! - Every method returns within the caller's request deadline. There is no deadline on
+//!   the trait: a call that outlives the request is a blocked thread the API cannot reap,
+//!   so the bound is part of the implementation, not of the caller.
+//! - The adapter serialises calls on one isolate. The API may issue `snapshot` and `exec`
+//!   for the same sandbox from two requests; the backend decides the order.
+//! - `create`/`branch`: an `Err` leaves **nothing running**. A `Created` is a **booted**
+//!   guest: it is running but has not executed anything. `fence_ok: false` means that same
+//!   guest failed the attestation, so it is running and unowned — the caller destroys it
+//!   (§9: failed fence stops the isolate).
+//! - The adapter has no `ready` state. A catalog row is `ready` before the first exec and
+//!   `running` after it, but **both name a booted guest**: §3's `Creating -> Ready` is
+//!   "restored, fence verified", and `Ready -> Running` is the first exec, not a boot. So a
+//!   caller that needs a stopped guest — a capture, or a start — reasons about the guest,
+//!   not the row: `stop` is required for a `ready` row as well as a `running` one, and
+//!   `start` must not be issued for either.
+//! - `stop`/`start`: an `Err` leaves the isolate as it was.
+//! - `snapshot` is a **stopped-only** capture. The caller stops the isolate first — for a
+//!   `ready` row too — and starts it again afterwards only if the row was `running` (§5.4:
+//!   v1 produces the `stopped` level only; the level is therefore not in [`Capture`] — a
+//!   node that later records `fs-quiesced` or `crash` reports it with the generation, not
+//!   through this trait).
+//!
+//! The adapter has its own error type: the backend's failures are not the API's vocabulary.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
+use std::time::Duration;
+
+/// The backend's own failures. Mapped to [`crate::Error`] at the API edge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdapterError {
+    NotFound,
+    Failed(&'static str),
+    DeadlineExceeded,
+}
+
+pub type AResult<T> = std::result::Result<T, AdapterError>;
+
+#[derive(Debug, Clone)]
+pub struct CreateSpec {
+    pub tenant: String,
+    pub sandbox_id: String,
+    pub image: String,
+    pub kind: String,
+}
+
+/// What a create or a branch produced: a **booted** guest. `fence_ok` is the node's
+/// host-side attestation that the isolate is fenced (no NIC, no second vsock peer); a row
+/// may only reach `ready` when it is true. A `ready` row and a `running` row both name this
+/// one booted guest — the first exec does not boot anything.
+#[derive(Debug, Clone, Copy)]
+pub struct Created {
+    pub fence_ok: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct SnapshotSpec {
+    pub tenant: String,
+    pub sandbox_id: String,
+    /// The catalog's snapshot id: the backend stores the generation under this id, so a
+    /// later `branch` names both the snapshot and the isolate it came from.
+    pub snapshot_id: String,
+    pub name: String,
+}
+
+/// What a branch boots: one stored generation under a new sandbox id. There is no image
+/// name here — a snapshot is the bootable artefact, and naming the parent sandbox as an
+/// image was a lie A1 would have had to read.
+#[derive(Debug, Clone)]
+pub struct BranchSpec {
+    pub tenant: String,
+    pub sandbox_id: String,
+    pub snapshot_id: String,
+}
+
+/// What a snapshot captured: the size of the committed generation.
+#[derive(Debug, Clone, Copy)]
+pub struct Capture {
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExecSpec {
+    pub tenant: String,
+    pub sandbox_id: String,
+    pub argv: Vec<String>,
+    /// Hard byte cap per stream, applied before any parse.
+    pub limit: usize,
+    /// The whole call, kill and reap included, must finish inside this.
+    pub deadline: Duration,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExecOutput {
+    /// Bytes, not text: an argv of multi-byte characters must not be able to make the cap
+    /// land inside a character. The HTTP edge decodes.
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub exit_code: i32,
+    pub truncated: bool,
+}
+
+pub trait Adapter: Send + Sync {
+    /// Boots a fresh isolate and returns with it **running**: `ready` (before the first exec)
+    /// and `running` both name a booted guest. `Ok(Created { fence_ok: false })` leaves the
+    /// guest running for the caller to destroy; `Err` leaves nothing running.
+    fn create(&self, spec: &CreateSpec) -> AResult<Created>;
+    fn exec(&self, spec: &ExecSpec) -> AResult<ExecOutput>;
+    fn put(&self, tenant: &str, sandbox_id: &str, path: &str, data: &[u8]) -> AResult<()>;
+    /// Refuses rather than truncating: a caller must know it asked for too much.
+    fn get(&self, tenant: &str, sandbox_id: &str, path: &str, limit: usize) -> AResult<Vec<u8>>;
+    fn stop(&self, tenant: &str, sandbox_id: &str) -> AResult<()>;
+    fn start(&self, tenant: &str, sandbox_id: &str) -> AResult<()>;
+    /// Captures a **stopped** isolate; captures nothing and returns `Failed` if it is
+    /// running, so the caller's stop is a fact and not a wish.
+    fn snapshot(&self, spec: &SnapshotSpec) -> AResult<Capture>;
+    /// Creates an isolate from a stored snapshot, with a fresh identity (A1 resets it).
+    fn branch(&self, spec: &BranchSpec) -> AResult<Created>;
+    fn destroy(&self, tenant: &str, sandbox_id: &str) -> AResult<()>;
+}
+
+struct Guest {
+    files: BTreeMap<String, Vec<u8>>,
+    running: bool,
+}
+
+#[derive(Default)]
+struct State {
+    guests: BTreeMap<String, Guest>,
+    /// Snapshot contents by snapshot id: a branch copies these, so the parent isolate is
+    /// free to be destroyed first.
+    snapshots: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
+}
+
+/// In-memory backend. Ids are globally unique, so the fake ignores the tenant it is given;
+/// a real adapter must not.
+#[derive(Default)]
+pub struct FakeAdapter {
+    state: Mutex<State>,
+    fail: BTreeSet<&'static str>,
+    /// Operations that boot the guest but fail the fence attestation.
+    fence: BTreeSet<&'static str>,
+    /// Operations that report `DeadlineExceeded` instead of a result.
+    timeout: BTreeSet<&'static str>,
+    /// Every call this backend served, as `op:id`, in order: the only way a check can see
+    /// that the handler stopped before it captured and started after it.
+    calls: Mutex<Vec<String>>,
+    delay: Duration,
+}
+
+impl FakeAdapter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Every operation named here fails, so one check can drive one failure path:
+    /// `create`, `exec`, `put`, `get`, `stop`, `start`, `snapshot`, `branch`, `destroy`.
+    /// Modes chain, so one fake can fail two calls:
+    /// `FakeAdapter::new().unfenced(&["create"]).failing(&["destroy"])`.
+    pub fn failing(mut self, ops: &[&'static str]) -> Self {
+        self.fail.extend(ops.iter().copied());
+        self
+    }
+
+    /// `create`/`branch` boot the guest and return `fence_ok: false`, so the caller has a
+    /// live, unowned guest it must destroy (§9 fail closed).
+    pub fn unfenced(mut self, ops: &[&'static str]) -> Self {
+        self.fence.extend(ops.iter().copied());
+        self
+    }
+
+    /// The adapter's own deadline error, which the API must map to 504 and not to 501.
+    pub fn timing_out(mut self, ops: &[&'static str]) -> Self {
+        self.timeout.extend(ops.iter().copied());
+        self
+    }
+
+    /// Slow every call: proves the deadline can interrupt a blocking adapter call, and
+    /// chainable so one fake can be both slow and failing.
+    pub fn slow(mut self, delay: Duration) -> Self {
+        self.delay = delay;
+        self
+    }
+
+    /// Every call this backend served, as `op:id`, in order.
+    pub fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The isolate is still present: a `destroy` removed it.
+    pub fn exists(&self, sandbox_id: &str) -> bool {
+        self.lock().guests.contains_key(sandbox_id)
+    }
+
+    /// The isolate is present and booted, as the backend itself sees it.
+    pub fn is_running(&self, sandbox_id: &str) -> bool {
+        self.lock()
+            .guests
+            .get(sandbox_id)
+            .is_some_and(|g| g.running)
+    }
+
+    fn gate(&self, op: &'static str) -> AResult<()> {
+        if !self.delay.is_zero() {
+            std::thread::sleep(self.delay);
+        }
+        if self.timeout.contains(op) {
+            return Err(AdapterError::DeadlineExceeded);
+        }
+        if self.fail.contains(op) {
+            return Err(AdapterError::Failed("injected"));
+        }
+        Ok(())
+    }
+
+    /// Record the call before it can fail: the API called it either way.
+    fn call(&self, op: &'static str, id: &str) -> AResult<()> {
+        self.calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(format!("{op}:{id}"));
+        self.gate(op)
+    }
+
+    /// A poisoned lock must not take every request down with it: recover the state and
+    /// keep answering. The fake has no invariant a panic can leave half-written.
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn guest<'a>(state: &'a mut State, id: &str) -> AResult<&'a mut Guest> {
+        state.guests.get_mut(id).ok_or(AdapterError::NotFound)
+    }
+}
+
+impl Adapter for FakeAdapter {
+    fn create(&self, spec: &CreateSpec) -> AResult<Created> {
+        self.call("create", &spec.sandbox_id)?;
+        // A booted guest, not a cold row: §3's `Creating -> Ready` is "restored, fence
+        // verified". The catalog calls it `ready` until the first exec, but it is running,
+        // so a capture without a stop must be refused.
+        self.lock().guests.insert(
+            spec.sandbox_id.clone(),
+            Guest {
+                files: BTreeMap::new(),
+                running: true,
+            },
+        );
+        Ok(Created {
+            fence_ok: !self.fence.contains("create"),
+        })
+    }
+
+    fn exec(&self, spec: &ExecSpec) -> AResult<ExecOutput> {
+        self.call("exec", &spec.sandbox_id)?;
+        let mut state = self.lock();
+        let guest = Self::guest(&mut state, &spec.sandbox_id)?;
+        // Exec starts the guest (§3 `Ready -> Running`), so a later snapshot must stop it.
+        guest.running = true;
+        let mut stdout = format!("fake: {}\n", spec.argv.join(" ")).into_bytes();
+        let truncated = stdout.len() > spec.limit;
+        stdout.truncate(spec.limit);
+        Ok(ExecOutput {
+            stdout,
+            stderr: Vec::new(),
+            exit_code: 0,
+            truncated,
+        })
+    }
+
+    fn put(&self, _tenant: &str, sandbox_id: &str, path: &str, data: &[u8]) -> AResult<()> {
+        self.call("put", sandbox_id)?;
+        let mut state = self.lock();
+        Self::guest(&mut state, sandbox_id)?
+            .files
+            .insert(path.to_string(), data.to_vec());
+        Ok(())
+    }
+
+    fn get(&self, _tenant: &str, sandbox_id: &str, path: &str, limit: usize) -> AResult<Vec<u8>> {
+        self.call("get", sandbox_id)?;
+        let mut state = self.lock();
+        let data = Self::guest(&mut state, sandbox_id)?
+            .files
+            .get(path)
+            .ok_or(AdapterError::NotFound)?;
+        if data.len() > limit {
+            return Err(AdapterError::Failed("file_exceeds_limit"));
+        }
+        Ok(data.clone())
+    }
+
+    fn stop(&self, _tenant: &str, sandbox_id: &str) -> AResult<()> {
+        self.call("stop", sandbox_id)?;
+        let mut state = self.lock();
+        Self::guest(&mut state, sandbox_id)?.running = false;
+        Ok(())
+    }
+
+    fn start(&self, _tenant: &str, sandbox_id: &str) -> AResult<()> {
+        self.call("start", sandbox_id)?;
+        let mut state = self.lock();
+        Self::guest(&mut state, sandbox_id)?.running = true;
+        Ok(())
+    }
+
+    fn snapshot(&self, spec: &SnapshotSpec) -> AResult<Capture> {
+        self.call("snapshot", &spec.sandbox_id)?;
+        let mut state = self.lock();
+        let guest = Self::guest(&mut state, &spec.sandbox_id)?;
+        // A running root is not a `stopped` generation: refuse rather than label a live
+        // filesystem as quiesced (§5.4). The caller must stop first.
+        if guest.running {
+            return Err(AdapterError::Failed("guest_running"));
+        }
+        let files = guest.files.clone();
+        let bytes = files.values().map(|v| v.len() as u64).sum();
+        state.snapshots.insert(spec.snapshot_id.clone(), files);
+        Ok(Capture { bytes })
+    }
+
+    fn branch(&self, spec: &BranchSpec) -> AResult<Created> {
+        self.call("branch", &spec.sandbox_id)?;
+        let mut state = self.lock();
+        let files = state
+            .snapshots
+            .get(&spec.snapshot_id)
+            .cloned()
+            .ok_or(AdapterError::NotFound)?;
+        state.guests.insert(
+            spec.sandbox_id.clone(),
+            Guest {
+                files,
+                // A branch boots too: `branch` returns a `Created` (§3), and its row is
+                // `ready` only in the catalog.
+                running: true,
+            },
+        );
+        Ok(Created {
+            fence_ok: !self.fence.contains("branch"),
+        })
+    }
+
+    fn destroy(&self, _tenant: &str, sandbox_id: &str) -> AResult<()> {
+        self.call("destroy", sandbox_id)?;
+        self.lock()
+            .guests
+            .remove(sandbox_id)
+            .map(|_| ())
+            .ok_or(AdapterError::NotFound)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(id: &str) -> CreateSpec {
+        CreateSpec {
+            tenant: "t1".into(),
+            sandbox_id: id.into(),
+            image: "img".into(),
+            kind: "ephemeral".into(),
+        }
+    }
+
+    fn exec(limit: usize) -> ExecSpec {
+        ExecSpec {
+            tenant: "t1".into(),
+            sandbox_id: "s1".into(),
+            argv: vec!["echo".into(), "x".into()],
+            limit,
+            deadline: Duration::from_secs(5),
+        }
+    }
+
+    #[test]
+    fn exec_is_capped_and_files_round_trip() {
+        let a = FakeAdapter::new();
+        a.create(&spec("s1")).unwrap();
+        a.put("t1", "s1", "/w/a.txt", b"hi").unwrap();
+        assert_eq!(a.get("t1", "s1", "/w/a.txt", 8).unwrap(), b"hi");
+        assert!(a.get("t1", "s1", "/w/a.txt", 1).is_err());
+        let out = a.exec(&exec(4)).unwrap();
+        assert!(out.truncated);
+        assert!(out.stdout.len() <= 4);
+    }
+
+    #[test]
+    fn a_cap_inside_a_multi_byte_character_does_not_panic() {
+        let a = FakeAdapter::new();
+        a.create(&spec("s1")).unwrap();
+        let mut e = exec(7);
+        e.argv = vec!["é".repeat(8)];
+        let out = a.exec(&e).unwrap();
+        assert!(out.truncated);
+        assert_eq!(out.stdout.len(), 7);
+        assert!(String::from_utf8_lossy(&out.stdout).len() <= 9);
+    }
+
+    #[test]
+    fn destroy_removes_the_guest() {
+        let a = FakeAdapter::new();
+        a.create(&spec("s1")).unwrap();
+        a.destroy("t1", "s1").unwrap();
+        assert!(matches!(
+            a.exec(&exec(crate::EXEC_CAP)),
+            Err(AdapterError::NotFound)
+        ));
+    }
+
+    #[test]
+    fn a_snapshot_outlives_its_isolate() {
+        let a = FakeAdapter::new();
+        a.create(&spec("s1")).unwrap();
+        a.put("t1", "s1", "/w/a", b"payload").unwrap();
+        // A created guest is booted: the capture needs the stop first (§5.4).
+        a.stop("t1", "s1").unwrap();
+        let cap = a
+            .snapshot(&SnapshotSpec {
+                tenant: "t1".into(),
+                sandbox_id: "s1".into(),
+                snapshot_id: "snap-1".into(),
+                name: "n".into(),
+            })
+            .unwrap();
+        assert_eq!(cap.bytes, 7);
+        a.destroy("t1", "s1").unwrap();
+        let made = a
+            .branch(&BranchSpec {
+                tenant: "t1".into(),
+                sandbox_id: "s2".into(),
+                snapshot_id: "snap-1".into(),
+            })
+            .unwrap();
+        assert!(made.fence_ok);
+        // A branch boots too: its row is `ready` only in the catalog.
+        assert!(a.is_running("s2"));
+        assert_eq!(a.get("t1", "s2", "/w/a", 16).unwrap(), b"payload".to_vec());
+    }
+
+    /// The fake is the contract's only executable statement: `create` boots, so a capture of
+    /// a `ready` row — one that has not exec'd — is refused exactly like a `running` one.
+    #[test]
+    fn a_running_guest_is_not_captured() {
+        let a = FakeAdapter::new();
+        a.create(&spec("s1")).unwrap();
+        assert!(a.is_running("s1"), "create must return a booted guest");
+        let spec = SnapshotSpec {
+            tenant: "t1".into(),
+            sandbox_id: "s1".into(),
+            snapshot_id: "snap-1".into(),
+            name: "n".into(),
+        };
+        assert!(matches!(
+            a.snapshot(&spec),
+            Err(AdapterError::Failed("guest_running"))
+        ));
+        a.exec(&exec(crate::EXEC_CAP)).unwrap();
+        assert!(a.is_running("s1"));
+        assert!(matches!(
+            a.snapshot(&spec),
+            Err(AdapterError::Failed("guest_running"))
+        ));
+        a.stop("t1", "s1").unwrap();
+        assert!(a.snapshot(&spec).is_ok());
+    }
+}

@@ -1,0 +1,81 @@
+mode=tests
++ date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version && pg_ctl --version
+Wed Dec  9 00:52:35 UTC 2026
+26.6.2
+arm64
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+binary: rustc
+commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+commit-date: 2026-11-09
+host: aarch64-apple-darwin
+release: 1.100.0
+LLVM version: 23.1.5
+cargo 1.100.0 (3acc79c0c 2026-11-05)
+cargo-zigbuild 0.24.1
+0.17.1
+pg_ctl (PostgreSQL) 16.15 (Homebrew)
+rc=0
++ test -f Cargo.lock || cargo generate-lockfile
+rc=0
++ shasum -a 256 Cargo.toml Cargo.lock src/*.rs tests/*.rs migrations/*.sql gate.sh red.py
+1df2d602212a3f94bd68abe79e8dfb55d37af7eb39216eeb1b3106f92cc082d3  Cargo.toml
+beed211e9c018e82a599748701f54d1779bf130efe50de4ae1fcf506b2dadf05  Cargo.lock
+1f072bbd14f224e080c33f49db579d77ed7c892b15abc44505f6bc66b8121bd5  src/adapter.rs
+b92af0a0bc480fafecbc749151b9296732f40cd8cc0538b3b5e5514cefa58ef2  src/auth.rs
+da361e61c60ac28fb9fa24426d7f25a7c6bf7e625b92d995c79b4dafbfca2b6f  src/catalog.rs
+fe1a3b4ad03a1619aa07e87b67d2de77acc7f6081888e059fc3d2f6d190a12d9  src/cli.rs
+6ed38e2699fbb6b039162fb8fda9214086cfa24eeea526ad3667b0a637d6e502  src/http.rs
+4efc5f46c954ae84ee33a2ce12f63d60ef1d865c81ae7be7cfe70dca12f294c7  src/lib.rs
+cc22a09f0fe8098cfb85554469d0e59f7a44437d5bbc25a0f06970307359d2a5  src/main.rs
+4b93646f27391ff1cbc70c14be2580ad92f1841d137380b89fbfc1ad65fc4d6f  tests/api.rs
+bcb96462963f665e79c5d0bf3dc7cde487681d6eca48809221ca856edeeadd66  migrations/0001_catalog.sql
+2e430a615a5b88fefac9a4ddc0987016f47b648417f85bdbc27956eb8ebbfcfe  gate.sh
+c76c243b7de5743386f2fc059559caf4e521b9b9b556d471c41c49816f972260  red.py
+rc=0
+throwaway Postgres 53012 created in a run-owned directory
+filter=cross_tenant_snapshot_branch_file_and_lease (a filter that matches nothing exits 0: read the counts)
++ cargo test --locked --no-fail-fast -- --nocapture cross_tenant_snapshot_branch_file_and_lease
+   Compiling castellan-api v0.1.0 (/Users/rpw/castellan-work/api)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.94s
+     Running unittests src/lib.rs (target/debug/build/castellan-api/5416a27eaa2a6250/out/castellan_api-5416a27eaa2a6250)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/castellan-api/f82521de57e31880/out/castellan_api-f82521de57e31880)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/api.rs (target/debug/build/castellan-api/c57cc29afb6ef0e4/out/api-c57cc29afb6ef0e4)
+
+running 1 test
+
+thread 'cross_tenant_snapshot_branch_file_and_lease_are_refused' (69691049) panicked at tests/api.rs:792:5:
+assertion `left == right` failed: {"bytes":0,"path":"/w/evil"}: cross-tenant file write
+  left: 201
+ right: 404
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test cross_tenant_snapshot_branch_file_and_lease_are_refused ... FAILED
+
+failures:
+
+failures:
+    cross_tenant_snapshot_branch_file_and_lease_are_refused
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 34 filtered out; finished in 0.10s
+
+error: test failed, to rerun pass `--test api`
+   Doc-tests castellan_api
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: 1 target failed:
+    `--test api`
+rc=101
+throwaway Postgres stopped; private run directory will be removed
+exit=101

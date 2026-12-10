@@ -1,0 +1,68 @@
+mode=prepare
++ date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version && pg_ctl --version
+Tue Dec  8 21:43:52 UTC 2026
+26.6.2
+arm64
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+binary: rustc
+commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+commit-date: 2026-11-09
+host: aarch64-apple-darwin
+release: 1.100.0
+LLVM version: 23.1.5
+cargo 1.100.0 (3acc79c0c 2026-11-05)
+cargo-zigbuild 0.24.1
+0.17.1
+pg_ctl (PostgreSQL) 16.15 (Homebrew)
+rc=0
++ test -f Cargo.lock || cargo generate-lockfile
+    Updating crates.io index
+     Locking 116 packages to highest Rust 1.100.0 compatible versions
+      Adding generic-array v0.14.7 (available: v0.14.9)
+      Adding matchit v0.8.4 (available: v0.8.6)
+      Adding sha2 v0.10.9 (available: v0.11.3)
+rc=0
++ shasum -a 256 Cargo.toml Cargo.lock src/*.rs tests/*.rs migrations/*.sql gate.sh
+1df2d602212a3f94bd68abe79e8dfb55d37af7eb39216eeb1b3106f92cc082d3  Cargo.toml
+beed211e9c018e82a599748701f54d1779bf130efe50de4ae1fcf506b2dadf05  Cargo.lock
+36fe16763e41971bc38d843cecc2550f5630f77b708efa7971cd8703bbff0011  src/adapter.rs
+fe457a0631307ded1f3bae447e8106183292ea0a3ce36b2ed1b6164419563dac  src/auth.rs
+f82a8f73e419cce4f9d0b43c6d7fc058ca3382a321fe7568a19ea1546b277597  src/catalog.rs
+2f7f7f6771c063867f79b4c4bf7338c81517ae5eaaf73f10e5ee4ea44cbac2cf  src/cli.rs
+ea174743d898543fd2495e263a8097fb77beabf680170e15d41401547c794ccd  src/http.rs
+29b9ebb08eb0642f5e6caab842b49588cba76a7c653271cd37ef057511ef4841  src/lib.rs
+fdc85897888fb33b0dea8a1f3c10d0e1e2ae2035fc9cde1faf852e975091244b  src/main.rs
+21d7d4fb00cc18d08ca118f2da7f51ce3a805756c6b69c2dc55230863f5599f4  tests/api.rs
+10c099ddbb4170ac45c0c48de9659190e12e579424cd83f705ae45b9cb4731f7  migrations/0001_catalog.sql
+16b253b7dabec6e680d3be8ab6af9472c960fa3f16e7694b54c3a06b8aa50644  gate.sh
+rc=0
++ cargo fmt
+rc=0
+throwaway Postgres 50819 created in a run-owned directory
++ cargo test --locked --no-fail-fast -- --nocapture
+   Compiling castellan-api v0.1.0 (/Users/rpw/castellan-work/api)
+error[E0618]: expected function, found `axum::http::Request<Body>`
+   --> tests/api.rs:542:9
+    |
+ 95 | / fn request(
+ 96 | |     method: &str,
+ 97 | |     path: &str,
+ 98 | |     token: Option<&str>,
+ 99 | |     body: Option<Value>,
+100 | |     idem: Option<&str>,
+101 | | ) -> Request<Body> {
+    | |__________________- this function of the same name is available here, but it's shadowed by the local binding
+...
+529 |       let request = Request::builder()
+    |           ------- `request` has type `axum::http::Request<Body>`
+...
+542 |           request("GET", "/v1/nope", Some(&fx.human), None, None),
+    |           ^^^^^^^------------------------------------------------
+    |           |
+    |           call expression requires function
+
+For more information about this error, try `rustc --explain E0618`.
+error: could not compile `castellan-api` (test "api") due to 1 previous error
+rc=101
+throwaway Postgres stopped; private run directory will be removed
+exit=101

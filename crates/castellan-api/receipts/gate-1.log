@@ -1,0 +1,191 @@
+mode=gate
++ date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version && pg_ctl --version
+Tue Dec  8 21:46:28 UTC 2026
+26.6.2
+arm64
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+binary: rustc
+commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+commit-date: 2026-11-09
+host: aarch64-apple-darwin
+release: 1.100.0
+LLVM version: 23.1.5
+cargo 1.100.0 (3acc79c0c 2026-11-05)
+cargo-zigbuild 0.24.1
+0.17.1
+pg_ctl (PostgreSQL) 16.15 (Homebrew)
+rc=0
++ shasum -a 256 Cargo.toml Cargo.lock src/*.rs tests/*.rs migrations/*.sql gate.sh
+1df2d602212a3f94bd68abe79e8dfb55d37af7eb39216eeb1b3106f92cc082d3  Cargo.toml
+beed211e9c018e82a599748701f54d1779bf130efe50de4ae1fcf506b2dadf05  Cargo.lock
+a0f498cf1bfb1ab0c82a952508acb0e9b0cb6f68443945ed595696fa885e9aa7  src/adapter.rs
+781cdeecdff069222937befe77edfc9d610be4856943f6b7fc87613fb8fd316d  src/auth.rs
+d84a6dfd78bf33eac9b448469dd1b1962087ef985c401ba4c6e46eadc9d5ad49  src/catalog.rs
+21c98a5e6954f8110a4e42133df02db4e34e7a6f12eac825c3da1eb5864b78c9  src/cli.rs
+13277bba083646407b37e828442495d2887dbba71c3bdf2a5c71bc35d41a96e4  src/http.rs
+75afca932427b707a8e8d8d09575ae35fb4fff27ef37cd717c91bdc07418d877  src/lib.rs
+7f530b9354044b4a78f6edd36a8ca1277e705729a72de02a4c28b2a511e9a1a0  src/main.rs
+20bd65dc0bbfd80d23850b7c7016fea2f8209ffc8f4a41cbe048f79256022ce9  tests/api.rs
+10c099ddbb4170ac45c0c48de9659190e12e579424cd83f705ae45b9cb4731f7  migrations/0001_catalog.sql
+16b253b7dabec6e680d3be8ab6af9472c960fa3f16e7694b54c3a06b8aa50644  gate.sh
+rc=0
++ cargo fmt --check
+rc=0
++ cargo clippy --locked --all-targets -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s
+rc=0
+throwaway Postgres 51101 created in a run-owned directory
++ cargo test --locked --no-fail-fast -- --nocapture
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.08s
+     Running unittests src/lib.rs (target/debug/build/castellan-api/5416a27eaa2a6250/out/castellan_api-5416a27eaa2a6250)
+
+running 13 tests
+test auth::tests::same_is_byte_equality ... ok
+test adapter::tests::destroy_removes_the_guest ... ok
+test adapter::tests::exec_is_capped_and_files_round_trip ... ok
+test cli::tests::paths_are_percent_encoded ... ok
+test auth::tests::tokens_parse_and_reject_junk ... ok
+test cli::tests::dashdash_passes_through_argv ... ok
+test http::tests::now_is_milliseconds ... ok
+test cli::tests::flags_and_positionals_split ... ok
+test http::tests::paths_are_validated ... ok
+test tests::destroyed_is_terminal ... ok
+test http::tests::fingerprints_are_canonical ... ok
+test tests::hex_encodes ... ok
+test http::tests::deadline_turns_a_slow_handler_into_504 ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running unittests src/main.rs (target/debug/build/castellan-api/f82521de57e31880/out/castellan_api-f82521de57e31880)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/api.rs (target/debug/build/castellan-api/c57cc29afb6ef0e4/out/api-c57cc29afb6ef0e4)
+
+running 12 tests
+test lifecycle_edges_are_exactly_the_concept_state_diagram ... ok
+test catalog_has_every_table_the_slice_names ... ok
+test oversized_body_and_unknown_routes_are_errors ... ok
+HTTP 404
+test cli_creates_execs_and_shows_a_sandbox_over_real_http ... ok
+test agent_cannot_mint_or_widen_an_approval ... ok
+test persistent_create_is_refused_until_a7 ... ok
+test missing_duplicate_malformed_unknown_expired_and_revoked_credentials_refuse ... ok
+test one_active_lease_per_sandbox ... ok
+test token_issue_use_and_revoke ... ok
+test duplicate_create_returns_the_same_sandbox_and_a_changed_payload_is_refused ... ok
+test wrong_tenant_read_exec_and_delete_are_refused_as_not_found ... ok
+test a_foreign_or_unknown_schema_version_is_refused_and_never_reset ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+
+   Doc-tests castellan_api
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+rc=0
+throwaway Postgres stopped; private run directory will be removed
++ cargo zigbuild --locked --release --target x86_64-unknown-linux-gnu
+   Compiling libc v0.2.191
+   Compiling proc-macro2 v1.0.107
+   Compiling typenum v1.20.1
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling bytes v1.12.2
+   Compiling pin-project-lite v0.2.19
+   Compiling cfg-if v1.0.5
+   Compiling itoa v1.0.19
+   Compiling futures-core v0.3.34
+   Compiling cmov v0.5.4
+   Compiling serde_core v1.0.229
+   Compiling version_check v0.9.5
+   Compiling const-oid v0.10.3
+   Compiling ctutils v0.4.9
+   Compiling cpufeatures v0.3.1
+   Compiling smallvec v1.16.6
+   Compiling generic-array v0.14.7
+   Compiling getrandom v0.4.4
+   Compiling rand_core v0.10.1
+   Compiling futures-sink v0.3.34
+   Compiling httparse v1.10.1
+   Compiling tinyvec v1.13.3
+   Compiling log v0.4.35
+   Compiling http v1.6.0
+   Compiling hybrid-array v0.4.15
+   Compiling memchr v2.8.4
+   Compiling once_cell v1.21.4
+   Compiling unicode-normalization v0.1.26
+   Compiling tracing-core v0.1.36
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.2
+   Compiling http-body v1.1.0
+   Compiling chacha20 v0.10.2
+   Compiling syn v3.0.10
+   Compiling tower-service v0.3.3
+   Compiling digest v0.11.3
+   Compiling parking_lot_core v0.9.12
+   Compiling serde v1.0.229
+   Compiling unicode-properties v0.1.5
+   Compiling futures-task v0.3.34
+   Compiling zmij v1.0.23
+   Compiling slab v0.4.12
+   Compiling unicode-bidi v0.3.18
+   Compiling percent-encoding v2.3.2
+   Compiling futures-util v0.3.34
+   Compiling stringprep v0.1.5
+   Compiling mio v1.2.5
+   Compiling socket2 v0.6.5
+   Compiling hmac v0.13.0
+   Compiling sha2 v0.11.3
+   Compiling md-5 v0.11.0
+   Compiling rand v0.10.4
+   Compiling tracing v0.1.44
+   Compiling sync_wrapper v1.0.3
+   Compiling scopeguard v1.2.0
+   Compiling fallible-iterator v0.2.0
+   Compiling base64 v0.23.1
+   Compiling tokio-macros v2.7.2
+   Compiling serde_derive v1.0.229
+   Compiling tower-layer v0.3.3
+   Compiling serde_json v1.0.157
+   Compiling byteorder v1.5.1
+   Compiling httpdate v1.0.3
+   Compiling atomic-waker v1.1.2
+   Compiling siphasher v1.0.4
+   Compiling phf_shared v0.13.1
+   Compiling postgres-protocol v0.6.13
+   Compiling lock_api v0.4.14
+   Compiling tokio v1.54.1
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling form_urlencoded v1.2.3
+   Compiling http-body-util v0.1.5
+   Compiling mime v0.3.18
+   Compiling ryu v1.0.23
+   Compiling postgres-types v0.2.15
+   Compiling axum-core v0.5.6
+   Compiling digest v0.10.7
+   Compiling phf v0.13.1
+   Compiling async-trait v0.1.92
+   Compiling serde_path_to_error v0.1.20
+   Compiling whoami v2.1.3
+   Compiling futures-channel v0.3.34
+   Compiling matchit v0.8.4
+   Compiling cpufeatures v0.2.17
+   Compiling sha2 v0.10.9
+   Compiling parking_lot v0.12.5
+   Compiling serde_urlencoded v0.7.1
+   Compiling hyper v1.13.1
+   Compiling tokio-util v0.7.20
+   Compiling tower v0.5.3
+   Compiling tokio-postgres v0.7.19
+   Compiling hyper-util v0.1.21
+   Compiling axum v0.8.9
+   Compiling castellan-api v0.1.0 (/Users/rpw/castellan-work/api)
+    Finished `release` profile [optimized] target(s) in 13.99s
+rc=0
+exit=0
