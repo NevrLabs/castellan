@@ -291,7 +291,9 @@ payload fingerprint, and "refuse a foreign schema, never reset".
     comment names — and only a listener whose descriptor is gone (`EBADF`) returns. The first
     version of the loop wrote `accept().await?`, so one aborted handshake or one `EMFILE` ended
     the control plane; a fault-injected check now fails the first accept and proves the listener
-    still answers.
+    still answers, a second one proves the loop is still alive when `EBADF` keeps coming (with
+    its own red), and a third counts the accept attempts in a 500 ms window so the 1 s back-off
+    is measured rather than assumed.
     The sweep period and both limits are parameters of `serve_with`, and `serve` — the entry
     `main` calls — passes the shipped constants. The check that witnesses the shipped wiring
     drives `serve` itself with no arguments: `MAX_CONNECTIONS` silent sockets hold every permit,
@@ -321,20 +323,30 @@ payload fingerprint, and "refuse a foreign schema, never reset".
       in cleartext), `redirect::Policy::none()` (a 3xx would carry the header wherever it
       points), and `pool_max_idle_per_host(0)` (a pooled keep-alive connection can be closed by
       the server's own header deadline, and hyper-util's legacy client then silently re-sends a
-      request that was never written). `CASTELLAN_API_URL` must be `http://` on a loopback
-      address: this build has no TLS, so `https://` cannot work and a plaintext token must not
-      leave the host — the same rule the listener applies in the other direction. A proxy is a
-      deliberate future addition behind config, not something an environment variable turns on.
+      request that was never written). Each of the three has a check and a red: the keep-alive
+      stub answers two calls on one socket only if the pool is on. `CASTELLAN_API_URL` must be
+      `http://` on a loopback **literal** — `127.0.0.1` or `[::1]`, parsed with the `url` crate
+      (already in the lock as reqwest's parser, now a direct pin), with an empty username, no
+      password and an `@` refused outright. Reading the authority by hand is what let
+      `http://127.0.0.1:80@evil.example/` through: the first `:`-field is loopback, the host is
+      not. A name (`localhost`, `127.0.0.1.nip.io`) is refused because the resolver, not this
+      check, would decide where the token goes. This build has no TLS, so `https://` cannot work
+      and a plaintext token must not leave the host — the same rule the listener applies in the
+      other direction. A proxy is a deliberate future addition behind config, not something an
+      environment variable turns on.
     - **The deadline and the status.** Every call has a deadline (`CALL_TIMEOUT`, 40 s — longer
       than the API's own 30 s request deadline, so the API's 504 arrives as a 504 instead of
       being cancelled here). The HTTP status rides beside the API's body in `_meta.status`, and
       a transport failure names its kind (`connect`, `timeout`, `body`): a status alone cannot
       say whether a 409 is retryable, and "the request never left" reads differently from "the
-      deadline passed with it in flight". Every mutating tool's description says so: a timeout
-      means the outcome is unknown, read state before retrying.
+      deadline passed with it in flight". Every mutating tool's description says so: a `timeout`
+      **or a `body` failure** (the request was sent and no complete answer came back) means the
+      outcome is unknown and the call may still have happened; a `connect` failure does not. The
+      copy names the two kinds, because `body` is the catch-all for every send error that is
+      neither a connect nor a timeout.
     - **No retries.** `create`, `snapshot` and `branch` allocate a durable resource, and a retry
       that could double-create is worse than a failed call. The idempotency key is what makes a
-      same-id resend replay: `mcp-<16 hex per-process nonce>-<32 hex>`, where the hash covers
+      same-id resend replay: `mcp-<32 hex per-process nonce>-<32 hex>`, where the hash covers
       the method, the canonical JSON params (serde_json's `BTreeMap` makes equal values equal
       bytes) and the JSON-RPC id in its serialized form. That form already carries the id's type
       — `7` serialises to `7`, the string `"7"` to `"7"` — so the pairs that collided under
@@ -344,11 +356,14 @@ payload fingerprint, and "refuse a foreign schema, never reset".
       an old one — without it, a second session's `create` with id 0 replays the first
       session's sandbox, or 409s a new payload against an old key. The hash is fixed-width, so
       a 400-byte id cannot collide by truncation. **What it does not do:** a re-asked call (a
-      new id after a timeout) is a new
-      allocation, and for create-type verbs that is correct — an agent that lost a `create` must
-      read state (`sandbox_status`, or `token_list`'s siblings) before asking again. MCP forbids
-      reusing an id inside a session, so the key fires for a resend, not for a retry with a
-      fresh id; the PR and the tool descriptions say this rather than implying more.
+      new id after a timeout) is a new allocation, and for create-type verbs that is correct —
+      but this surface has **no list route**, so an agent that lost a `create` or `branch`
+      reply cannot find the resource it may have made (`sandbox_status` needs the id it never
+      received, and `token_list` is about tokens). That second resource, if it exists, is
+      bounded by its own lease TTL and by the approval's lifetime count; the descriptions say
+      this instead of promising a lookup that does not exist. MCP forbids reusing an id inside a
+      session, so the key fires for a resend, not for a retry with a fresh id; the PR and the
+      tool descriptions say this rather than implying more.
     - **Ids are ids, not path text.** `sandbox` and `snapshot` arguments are validated at the
       tool boundary against the API's own shape: ASCII letters, digits, `_` and `-`, at most 64
       bytes. Anything else — `..`, `/`, `%`, a control byte — is a `-32602` and **no request is
@@ -380,14 +395,20 @@ payload fingerprint, and "refuse a foreign schema, never reset".
     - The MCP framing is newline-delimited JSON-RPC over stdio — **bytes**, not text, and
         bounded. A line that is not UTF-8 is `-32700` with `id: null` and the session keeps
         serving (the first version used `Lines`, whose `InvalidData` error ended the whole run
-        with exit 0, indistinguishable from a clean shutdown); a line longer than `MAX_LINE`
-        (64 KiB — the largest legitimate call is a 32 KiB body base64-wrapped in JSON) is
-        discarded to its newline and answered `-32600`, so a client that never sends a newline
-        cannot grow the process without bound. Only end of input ends the session, with exit 0;
-        a broken stdin exits 1, because that session did not end cleanly. SIGTERM exits 0, and
-        it is observed while a call is in flight as well as while waiting for a line: the
-        in-flight call is aborted (the bound is the 40 s deadline, which is too long for an
-        operator to wait), rather than the signal being noticed only after the call ends.
+        with exit 0, indistinguishable from a clean shutdown). `MAX_LINE` (64 KiB) counts the
+        newline, so the longest accepted line is 65 535 payload bytes and the check sits on both
+        sides of that boundary; the largest legitimate call is a 32 KiB body — about 44 KiB
+        base64-wrapped in JSON, but several times that when plain text is escaped — so an
+        overlong line is discarded to its newline and answered `-32600` with `id: null`, which a
+        client matching on its id will not correlate. A client that never sends a newline cannot
+        grow the process without bound. Only end of input ends the session, with exit 0; a broken
+        stdin exits 1, because that session did not end cleanly. SIGTERM exits 0, and it is
+        observed while waiting for a line, while a call is in flight **and while a reply is being
+        written**: the call and the write are both raced against the signal, so a client that
+        stops reading its pipe cannot park the process for the 40 s deadline (or for ever, when
+        the handler is installed and the default death is gone). The write is abandoned where it
+        stands — the peer may receive a truncated last line — because the session is ending
+        either way and the alternative is a process an operator cannot stop without SIGKILL.
     - A message that is a JSON-RPC message but not a request — an array (batch), a bare scalar,
         `null`, an id with no string `method`, an explicit `id: null` — is `-32600`, not
         silence: a client waiting on that id would otherwise wait for ever. A notification (no

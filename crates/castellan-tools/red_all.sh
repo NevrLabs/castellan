@@ -27,6 +27,8 @@ mkdir -p "$OUT" "$APIB"
 # through that crate's own gate; everything else runs here.
 CASES=$(cat <<'EOF'
 accept-error-fatal|castellan-api|http::tests::an_accept_error_does_not_stop_the_listener
+accept-ebadf-retried|castellan-api|http::tests::an_accept_error_does_not_stop_the_listener
+accept-backoff-dropped|castellan-api|http::tests::an_accept_error_does_not_stop_the_listener
 serve-cap-unbounded|castellan-api|the_shipped_listener_uses_the_m7_limits
 serve-timeout-unbounded|castellan-api|the_shipped_listener_uses_the_m7_limits
 header-timeout|castellan-api|http::tests::a_slow_header_client_is_dropped
@@ -39,6 +41,7 @@ idem-id-dropped|castellan-tools|distinct_calls_never_share_a_key
 idem-constant|castellan-tools|each_tool_call_has_its_own_idempotency_key
 proxy-honoured|castellan-tools|the_token_never_goes_to_a_proxy
 redirect-followed|castellan-tools|a_redirect_is_not_followed
+pool-kept|castellan-tools|a_connection_is_not_reused_between_calls
 refusal-is-an-error|castellan-tools|a_create_without_an_approval_is_refused
 lease-expired-ignored|castellan-tools|an_expired_lease_refuses_the_next_tool_call
 errors-verbatim|castellan-tools|a_create_without_an_approval_is_refused
@@ -52,9 +55,12 @@ non-request-unanswered|castellan-tools|a_message_that_is_not_a_request_gets_an_e
 protocol-echo|castellan-tools|initialize_answers_only_the_supported_revision
 sigterm-unhandled|castellan-tools|sigterm_ends_the_server_with_zero
 sigterm-in-flight|castellan-tools|sigterm_during_a_call_exits_zero
+sigterm-write-unwatched|castellan-tools|sigterm_during_a_blocked_write_exits_zero
 unknown-encoding|castellan-tools|an_unknown_encoding_is_refused
+body-kind-undocumented|castellan-tools|only_mutating_tools_say_the_outcome_is_unknown
 whitespace-token|castellan-tools|a_token_that_is_not_a_header_value_is_refused
 non-loopback-url|castellan-tools|a_non_loopback_api_url_is_refused
+userinfo-url|castellan-tools|a_non_loopback_api_url_is_refused
 argv-accepted|castellan-tools|the_token_never_comes_from_argv
 EOF
 )

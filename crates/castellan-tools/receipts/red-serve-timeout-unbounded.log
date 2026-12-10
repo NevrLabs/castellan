@@ -4,7 +4,7 @@ check=the_shipped_listener_uses_the_m7_limits
 red.py: /Users/rpw/castellan-work/a6/castellan-tools/red.py
 mode=tests
 + date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version && pg_ctl --version
-Thu Dec 10 01:35:14 UTC 2026
+Thu Dec 10 03:35:40 UTC 2026
 26.6.2
 arm64
 rustc 1.100.0 (0ef1bc386 2026-11-09)
@@ -28,7 +28,7 @@ d2ce05eb14caf91f018141656f5d6ed20179289071d64e3d6e6db6f93de6f6e0  Cargo.lock
 b92af0a0bc480fafecbc749151b9296732f40cd8cc0538b3b5e5514cefa58ef2  src/auth.rs
 e926b9d6bb4628a3c084b84057ee628e37d206cf3276d58fc691e7485c9bbb80  src/catalog.rs
 1507b20b2e234bc9dca65850680dccc68ebaa1d2253d3c1b7fd51a39f66bd6e3  src/cli.rs
-04a883b7f8c7d745f1ea342c4357311336c6bd67e9a593ece8a703d5f917c86a  src/http.rs
+d5b2e0d06cb84a53967571c15bce6c6dbda307aaf7ef9a93798cb734e6d79eb4  src/http.rs
 54269411dbfc75daf145ac46748e3bf8df76df8fc286afde3ce9397178fc1673  src/lib.rs
 93d69cc1c609b66acc65e97d96b6011703f25dda68ec2e568e68453c4328ae99  src/main.rs
 69c3f037582a54c64cb765a1234975fbdcfacd88abd522233a0bbf69aa189b98  tests/api.rs
@@ -37,11 +37,11 @@ c374d5434a24f0404020f058d078dbc921dd14e1327ba1233900420e2adcafb7  migrations/000
 6a848ee5888a5c3354ab8a2ff32e8927366b14dd71c75eb78b596a2046ee8f3e  gate.sh
 2ea34f5bb8408bd1df2405fc29f4fc40179234692d02b684e3cca5a90ad9d75e  red.py
 rc=0
-throwaway Postgres 55707 created in a run-owned directory
+throwaway Postgres 59726 created in a run-owned directory
 filter=the_shipped_listener_uses_the_m7_limits (a filter that matches nothing exits 0: read the counts)
 + cargo test --locked --no-fail-fast -- --nocapture the_shipped_listener_uses_the_m7_limits
    Compiling castellan-api v0.1.0 (/Users/rpw/castellan-work/red-out-a6/api-run)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.42s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.57s
      Running unittests src/lib.rs (target/debug/build/castellan-api/c45998a123f234df/out/castellan_api-c45998a123f234df)
 
 running 0 tests
@@ -58,7 +58,7 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
 running 1 test
 
-thread 'the_shipped_listener_uses_the_m7_limits' (73190480) panicked at tests/api.rs:6328:5:
+thread 'the_shipped_listener_uses_the_m7_limits' (73784470) panicked at tests/api.rs:6328:5:
 a silent socket was kept past the header deadline: Err(Elapsed(()))
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 test the_shipped_listener_uses_the_m7_limits ... FAILED
@@ -68,7 +68,7 @@ failures:
 failures:
     the_shipped_listener_uses_the_m7_limits
 
-test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 102 filtered out; finished in 20.74s
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 102 filtered out; finished in 20.71s
 
 error: test failed, to rerun pass `--test api`
    Doc-tests castellan_api

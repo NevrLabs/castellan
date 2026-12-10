@@ -67,12 +67,34 @@ CASES = {
             "        let (stream, _peer) = listener.accept().await?;\n",
         )
     ],
-    # m7: `serve` hands the listener no cap, so `MAX_CONNECTIONS` is not the value in force.
+    # m7: `serve` hands the listener 100× the cap, so a connection past `MAX_CONNECTIONS` is
+    # served instead of refused. A finite value on purpose: `usize::MAX` panics inside
+    # `Semaphore::new` and the check would fail on a dead listener, not on the missing cap.
     "serve-cap-unbounded": [
         (
             "castellan-api/src/http.rs",
             "        MAX_CONNECTIONS,\n    )\n    .await\n}",
-            "        usize::MAX,\n    )\n    .await\n}",
+            "        MAX_CONNECTIONS * 100,\n    )\n    .await\n}",
+        )
+    ],
+    # m7: the fatal-accept branch is gone, so a listener whose descriptor is gone is retried for
+    # ever instead of ending the loop with its error.
+    "accept-ebadf-retried": [
+        (
+            "castellan-api/src/http.rs",
+            "                // The listener's own descriptor is gone: nothing can be accepted again.\n"
+            "                if accept_is_fatal(&e) {\n"
+            "                    return Err(e);\n"
+            "                }\n",
+            "",
+        )
+    ],
+    # m7: the transient-error back-off is gone, so the loop spins on `EMFILE`.
+    "accept-backoff-dropped": [
+        (
+            "castellan-api/src/http.rs",
+            "                tokio::time::sleep(Duration::from_secs(1)).await;\n",
+            "",
         )
     ],
     # m7: `serve` hands the listener an hour instead of the shipped header deadline.
@@ -136,6 +158,14 @@ CASES = {
         (
             "castellan-tools/src/tools.rs",
             "            .redirect(reqwest::redirect::Policy::none())\n",
+            "",
+        )
+    ],
+    # The client pools idle connections, so a second call reuses the first connection.
+    "pool-kept": [
+        (
+            "castellan-tools/src/tools.rs",
+            "            .pool_max_idle_per_host(0)\n",
             "",
         )
     ],
@@ -239,7 +269,8 @@ CASES = {
             "signal(SignalKind::user_defined1())",
         )
     ],
-    # SIGTERM is only observed while waiting for a line, so an in-flight call holds the shutdown.
+    # SIGTERM is only observed while waiting for a line, so an in-flight call (and a reply being
+    # written) holds the shutdown.
     "sigterm-in-flight": [
         (
             "castellan-tools/src/main.rs",
@@ -248,6 +279,57 @@ CASES = {
             "                        answer = handle(&api, line) => answer,\n"
             "                    };\n",
             "                    let answer = handle(&api, line).await;\n",
+        ),
+        (
+            "castellan-tools/src/main.rs",
+            "        let written = tokio::select! {\n"
+            "            _ = terminate.recv() => return 0,\n"
+            "            written = async {\n"
+            "                out.write_all(reply.as_bytes()).await?;\n"
+            "                out.write_all(b\"\\n\").await?;\n"
+            "                out.flush().await\n"
+            "            } => written,\n"
+            "        };\n",
+            "        let written = async {\n"
+            "            out.write_all(reply.as_bytes()).await?;\n"
+            "            out.write_all(b\"\\n\").await?;\n"
+            "            out.flush().await\n"
+            "        }\n"
+            "        .await;\n",
+        ),
+    ],
+    # SIGTERM is not observed during a reply write, so a client that never reads its pipe parks
+    # the process for as long as it likes.
+    "sigterm-write-unwatched": [
+        (
+            "castellan-tools/src/main.rs",
+            "        let written = tokio::select! {\n"
+            "            _ = terminate.recv() => return 0,\n"
+            "            written = async {\n"
+            "                out.write_all(reply.as_bytes()).await?;\n"
+            "                out.write_all(b\"\\n\").await?;\n"
+            "                out.flush().await\n"
+            "            } => written,\n"
+            "        };\n",
+            "        let written = async {\n"
+            "            out.write_all(reply.as_bytes()).await?;\n"
+            "            out.write_all(b\"\\n\").await?;\n"
+            "            out.flush().await\n"
+            "        }\n"
+            "        .await;\n",
+        )
+    ],
+    # The mutating tools' descriptions go back to naming only `timeout`, so `body` — a reset
+    # after the request was sent — reads as an outcome the agent can trust.
+    "body-kind-undocumented": [
+        (
+            "castellan-tools/src/tools.rs",
+            "            \"{description} If it times out or fails after the request was sent (`timeout` or \\\n"
+            "             `body`), the outcome is unknown: the call may still have happened, so do not retry \\\n"
+            "             blindly and read state first where the id is known. A create or branch whose reply \\\n"
+            "             was lost cannot be found through this surface (there is no list tool) and ends with \\\n"
+            "             its lease TTL.\"\n",
+            "            \"{description} If it times out, the outcome is unknown: read state before retrying.\"\n",
         )
     ],
     # `encoding` is not enforced, so `hex` is read as UTF-8.
@@ -270,8 +352,49 @@ CASES = {
     "non-loopback-url": [
         (
             "castellan-tools/src/main.rs",
-            '    matches!(host, "127.0.0.1" | "::1" | "localhost")\n',
-            "    true\n",
+            "fn loopback_base(base: &str) -> bool {\n"
+            "    if base.contains('@') {\n"
+            "        return false;\n"
+            "    }\n"
+            "    let Ok(url) = Url::parse(base) else {\n"
+            "        return false;\n"
+            "    };\n"
+            "    let loopback = match url.host() {\n"
+            "        Some(Host::Ipv4(ip)) => ip == std::net::Ipv4Addr::LOCALHOST,\n"
+            "        Some(Host::Ipv6(ip)) => ip == std::net::Ipv6Addr::LOCALHOST,\n"
+            "        Some(Host::Domain(_)) | None => false,\n"
+            "    };\n"
+            "    url.scheme() == \"http\" && url.username().is_empty() && url.password().is_none() && loopback\n"
+            "}\n",
+            "fn loopback_base(base: &str) -> bool {\n    let _ = base;\n    true\n}\n",
+        )
+    ],
+    # The guard reads the authority by hand again: a URL parser reads `127.0.0.1:80@evil.example`
+    # as userinfo plus the host `evil.example`, the hand-rolled split reads `127.0.0.1` (R2-1).
+    "userinfo-url": [
+        (
+            "castellan-tools/src/main.rs",
+            "    if base.contains('@') {\n"
+            "        return false;\n"
+            "    }\n"
+            "    let Ok(url) = Url::parse(base) else {\n"
+            "        return false;\n"
+            "    };\n"
+            "    let loopback = match url.host() {\n"
+            "        Some(Host::Ipv4(ip)) => ip == std::net::Ipv4Addr::LOCALHOST,\n"
+            "        Some(Host::Ipv6(ip)) => ip == std::net::Ipv6Addr::LOCALHOST,\n"
+            "        Some(Host::Domain(_)) | None => false,\n"
+            "    };\n"
+            "    url.scheme() == \"http\" && url.username().is_empty() && url.password().is_none() && loopback\n",
+            "    let Some(rest) = base.strip_prefix(\"http://\") else {\n"
+            "        return false;\n"
+            "    };\n"
+            "    let authority = rest.split('/').next().unwrap_or(\"\");\n"
+            "    let host = match authority.strip_prefix('[') {\n"
+            "        Some(v6) => v6.split(']').next().unwrap_or(\"\"),\n"
+            "        None => authority.split(':').next().unwrap_or(\"\"),\n"
+            "    };\n"
+            "    matches!(host, \"127.0.0.1\" | \"::1\" | \"localhost\")\n",
         )
     ],
     # argv is accepted, so a token could be handed over where every process on the host sees it.
@@ -292,7 +415,9 @@ CASES["lease-expired-ignored"] = CASES["refusal-is-an-error"]
 # What each case removes, for `table.py` (one line each).
 GUARDS = {
     "accept-error-fatal": "the accept loop's error rule (`accept().await?` ends the server)",
-    "serve-cap-unbounded": "`serve`'s `MAX_CONNECTIONS` wiring (it passes `usize::MAX`)",
+    "accept-ebadf-retried": "the fatal-accept branch (an `EBADF` listener is retried for ever)",
+    "accept-backoff-dropped": "the 1 s back-off after a transient accept error",
+    "serve-cap-unbounded": "`serve`'s `MAX_CONNECTIONS` wiring (it passes 100× the cap)",
     "serve-timeout-unbounded": "`serve`'s `HEADER_READ_TIMEOUT` wiring (it passes an hour)",
     "header-timeout": "the connection's header-read deadline (m7)",
     "connection-cap": "the accept's try-acquire, so an accept waits for a slot (m7)",
@@ -304,6 +429,7 @@ GUARDS = {
     "idem-constant": "the whole key (one constant for every call)",
     "proxy-honoured": "`.no_proxy()`",
     "redirect-followed": "`redirect::Policy::none()`",
+    "pool-kept": "`.pool_max_idle_per_host(0)`",
     "refusal-is-an-error": "`isError: true` on a refused call",
     "errors-verbatim": "the API's own error body as the result text",
     "output-cap": "the tool layer's per-stream clip",
@@ -315,10 +441,13 @@ GUARDS = {
     "non-request-unanswered": "the `-32600` answer for a message that is not a request",
     "protocol-echo": "the one-revision answer in `initialize`",
     "sigterm-unhandled": "the SIGTERM handler",
-    "sigterm-in-flight": "the in-flight arm of the SIGTERM `select!`",
+    "sigterm-in-flight": "both SIGTERM arms (the in-flight call and the reply write)",
+    "sigterm-write-unwatched": "the SIGTERM arm around the reply write",
     "unknown-encoding": "the `encoding` check (`hex` is read as UTF-8)",
+    "body-kind-undocumented": "the `timeout`/`body` sentence in the mutating tools' descriptions",
     "whitespace-token": "the token's header-value check at startup",
-    "non-loopback-url": "the loopback check on `CASTELLAN_API_URL`",
+    "non-loopback-url": "the loopback check on `CASTELLAN_API_URL` (the whole function answers `true`)",
+    "userinfo-url": "the parsed-host and `@` checks (the hand-rolled authority split returns)",
     "argv-accepted": "the argv refusal",
 }
 GUARDS["lease-expired-ignored"] = GUARDS["refusal-is-an-error"]

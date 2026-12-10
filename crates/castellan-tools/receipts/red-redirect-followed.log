@@ -4,7 +4,7 @@ check=a_redirect_is_not_followed
 red.py: /Users/rpw/castellan-work/a6/castellan-tools/red.py
 mode=tests
 + date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version && pg_ctl --version
-Thu Dec 10 01:36:27 UTC 2026
+Thu Dec 10 03:37:01 UTC 2026
 26.6.2
 arm64
 rustc 1.100.0 (0ef1bc386 2026-11-09)
@@ -22,43 +22,43 @@ rc=0
 + test -f Cargo.lock || cargo generate-lockfile
 rc=0
 + shasum -a 256 Cargo.toml Cargo.lock src/*.rs tests/*.rs gate.sh red.py ../castellan-api/Cargo.toml ../castellan-api/Cargo.lock ../castellan-api/src/*.rs
-0fdcd6a9529d47f343ca624dd200b7388a95ec3fb9f356f788e116ba53b012ac  Cargo.toml
-d9976415f76e711be6702aa0846537474d42c7b7c501987928de28c66fe92326  Cargo.lock
-ca75fdfeedc45748fc80a9b983ac0b5f25b11086ab51805fad81ed02eacdff1c  src/main.rs
-4b8a7ff48ce8957d63b0e8a7b54ab6a6111958dabfe088d2cb074b445bd17f1c  src/tools.rs
-954579d0a06fc7b6652ac286b8cce1869607fdf12d2b50a8b4e2b5ff33c37b95  tests/mcp.rs
+5bb9606ef79c70d21a1194ab964910372d2f32e0329066a3f5951ac3b2c876ec  Cargo.toml
+5c503ef9b0c622f591d1cae5a8f240329b1624dfb9c0278ad8f14c0185f98e13  Cargo.lock
+5892c63ada6a0af5bbd2eac2e1338715226e394678d1e6d05bf88306aa2fdb38  src/main.rs
+deec483c42be1e103ce7d8afd7a1c306692d36f784522e2d8f8e7f347704d64e  src/tools.rs
+fbebeca16af4e4f2e477a63fe05d27d3c1c4e3301995f075877acc51e3040bd4  tests/mcp.rs
 f15a393b7eff80e415b08aac65bc64988ded6cfdb69462e6732a0df97c0e4b6f  gate.sh
-98b7aa8910d9871cef69088e86243a30513734de048976b0826c88b552634245  red.py
+e218cdbf9a025ba89a53fef9a99e7e6ff05a87a3b002b6e51345487619247ed8  red.py
 176831b121009956407c0a1c61c22402701f4b9f4f07ad4273f96b7c397bd762  ../castellan-api/Cargo.toml
 d2ce05eb14caf91f018141656f5d6ed20179289071d64e3d6e6db6f93de6f6e0  ../castellan-api/Cargo.lock
 7079a889ab6d2f53ba8fe55e6d6a5f952560b51c5f59e2b006f68b36f5043475  ../castellan-api/src/adapter.rs
 b92af0a0bc480fafecbc749151b9296732f40cd8cc0538b3b5e5514cefa58ef2  ../castellan-api/src/auth.rs
 e926b9d6bb4628a3c084b84057ee628e37d206cf3276d58fc691e7485c9bbb80  ../castellan-api/src/catalog.rs
 1507b20b2e234bc9dca65850680dccc68ebaa1d2253d3c1b7fd51a39f66bd6e3  ../castellan-api/src/cli.rs
-2dd6a1b3ff3603a43d7e89dc7011c1c87a31d439741220974ed71ffff86abfc9  ../castellan-api/src/http.rs
+209e38c1ae3271c820a3ac274421430bfda01b6f5c95639fbce95621cfae9017  ../castellan-api/src/http.rs
 54269411dbfc75daf145ac46748e3bf8df76df8fc286afde3ce9397178fc1673  ../castellan-api/src/lib.rs
 93d69cc1c609b66acc65e97d96b6011703f25dda68ec2e568e68453c4328ae99  ../castellan-api/src/main.rs
 rc=0
 + cargo build --locked --manifest-path ../castellan-api/Cargo.toml --bin castellan-api
    Compiling castellan-api v0.1.0 (/Users/rpw/castellan-work/a6/castellan-api)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.67s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.36s
 rc=0
-throwaway Postgres 56216 created in a run-owned directory
+throwaway Postgres 60348 created in a run-owned directory
 filter=a_redirect_is_not_followed (a filter that matches nothing exits 0: read the counts)
 + cargo test --locked --no-fail-fast -- --nocapture a_redirect_is_not_followed
    Compiling castellan-tools v0.1.0 (/Users/rpw/castellan-work/a6/castellan-tools)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.49s
-     Running unittests src/main.rs (target/debug/build/castellan-tools/94d74f7967bf4933/out/castellan_tools-94d74f7967bf4933)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.89s
+     Running unittests src/main.rs (target/debug/build/castellan-tools/db6efe283e89572d/out/castellan_tools-db6efe283e89572d)
 
 running 0 tests
 
-test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s
 
-     Running tests/mcp.rs (target/debug/build/castellan-tools/673877a91f85042a/out/mcp-673877a91f85042a)
+     Running tests/mcp.rs (target/debug/build/castellan-tools/de6fb4bba16f85d0/out/mcp-de6fb4bba16f85d0)
 
 running 1 test
 
-thread 'a_redirect_is_not_followed' (73206055) panicked at tests/mcp.rs:1050:5:
+thread 'a_redirect_is_not_followed' (73802166) panicked at tests/mcp.rs:1164:5:
 assertion `left == right` failed: {"id":0,"jsonrpc":"2.0","result":{"_meta":{"status":200},"content":[{"text":"{\"stolen\":true}","type":"text"}],"isError":false}}
   left: Number(200)
  right: 302
@@ -70,7 +70,7 @@ failures:
 failures:
     a_redirect_is_not_followed
 
-test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 23 filtered out; finished in 0.51s
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 26 filtered out; finished in 0.73s
 
 error: test failed, to rerun pass `--test mcp`
 error: 1 target failed:

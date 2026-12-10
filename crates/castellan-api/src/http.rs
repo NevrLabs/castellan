@@ -1871,6 +1871,20 @@ mod tests {
                 Err(std::io::Error::from_raw_os_error(9))
             }
         }
+        /// A listener that is always out of descriptors, and counts its accept attempts.
+        struct Flooded {
+            attempts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        }
+        impl Accept for Flooded {
+            async fn accept(&self) -> std::io::Result<(TcpStream, std::net::SocketAddr)> {
+                self.attempts
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                // A yield point, so the spinning loop can be observed and aborted: a real
+                // `accept` is the loop's own await point.
+                tokio::task::yield_now().await;
+                Err(std::io::Error::from_raw_os_error(24))
+            }
+        }
 
         let inner = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = inner.local_addr().unwrap();
@@ -1899,6 +1913,25 @@ mod tests {
         .expect("the listener did not recover from one accept error");
         assert!(served.contains("200"), "{served}");
         server.abort();
+
+        // The transient error is retried after a second, not in a spin: a loop that dropped the
+        // sleep would call accept thousands of times in the same window (review 2, R2-3).
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let flooded = tokio::spawn(serve_loop(
+            Flooded {
+                attempts: attempts.clone(),
+            },
+            Router::new(),
+            Duration::from_secs(1),
+            1,
+        ));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let tries = attempts.load(std::sync::atomic::Ordering::SeqCst);
+        flooded.abort();
+        assert!(
+            tries <= 2,
+            "a transient accept error was retried {tries} times in 500 ms: the 1 s back-off is gone"
+        );
 
         // A listener that is gone is the one case that ends the loop, with its error.
         let ended = tokio::time::timeout(

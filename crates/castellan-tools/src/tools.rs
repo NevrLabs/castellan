@@ -36,7 +36,10 @@ pub enum Kind {
     /// The deadline passed with the request or its answer in flight: for a mutating tool the
     /// outcome is unknown.
     Timeout,
-    /// The connection broke while the body was being read.
+    /// The request was sent and no complete answer came back: the connection broke or was reset
+    /// after the request went out. For a mutating tool the outcome is **as unknown as a
+    /// timeout** — the call may have been carried out. The name stays `body` on the wire; the
+    /// meaning is "sent, no complete answer".
     Body,
 }
 
@@ -253,13 +256,20 @@ fn tool(name: &str, description: &str, schema: Value) -> Value {
     json!({ "name": name, "description": description, "inputSchema": schema })
 }
 
-/// A tool that changes something. The note matters: a call that timed out may still have
-/// happened, and asking again can allocate a second resource.
+/// A tool that changes something. The note matters: a call that timed out — or that failed
+/// after the request was sent — may still have happened, and asking again can allocate a
+/// second resource. It says so for both transport kinds, because `body` (a reset after the
+/// request went out) is as unknown as `timeout`; a `connect` failure is not, and the text
+/// names the kinds rather than claiming every failure is ambiguous.
 fn mutating(name: &str, description: &str, schema: Value) -> Value {
     tool(
         name,
         &format!(
-            "{description} If it times out, the outcome is unknown: read state before retrying."
+            "{description} If it times out or fails after the request was sent (`timeout` or \
+             `body`), the outcome is unknown: the call may still have happened, so do not retry \
+             blindly and read state first where the id is known. A create or branch whose reply \
+             was lost cannot be found through this surface (there is no list tool) and ends with \
+             its lease TTL."
         ),
         schema,
     )
@@ -268,8 +278,9 @@ fn mutating(name: &str, description: &str, schema: Value) -> Value {
 /// One tool call: exactly one request. No retry — a create, snapshot or branch allocates a
 /// durable resource, and a retry that could double-create is worse than a failed call. The
 /// idempotency key replays a same-id resend inside one process; it does **not** make a
-/// re-asked call (a new id) safe, so a create that timed out must be checked with
-/// `sandbox_status` before it is asked again.
+/// re-asked call (a new id) safe, so a call that failed after the request went out must not be
+/// repeated blindly — and for create or branch, whose reply carries the new id, there is no
+/// list route here to find out what happened: the resource is bounded by its lease TTL.
 pub async fn call(api: &Api, name: &str, args: &Value, key: &str) -> Reply {
     let result = match name {
         "sandbox_create" => {
@@ -861,10 +872,43 @@ mod tests {
         assert_eq!(id("snap-abc_DEF-1", "snapshot").unwrap(), "snap-abc_DEF-1");
     }
 
+    /// Every mutating tool's description names both transport kinds that leave the outcome
+    /// unknown, and no read-only tool claims an ambiguity it cannot have (R2-7).
+    #[test]
+    fn only_mutating_tools_say_the_outcome_is_unknown() {
+        let listed = list();
+        let description = |name: &str| {
+            listed["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["name"] == name)
+                .and_then(|tool| tool["description"].as_str())
+                .unwrap_or_else(|| panic!("{name} is not listed"))
+                .to_string()
+        };
+        for name in [
+            "sandbox_create",
+            "sandbox_exec",
+            "sandbox_put_file",
+            "sandbox_snapshot",
+            "sandbox_branch",
+            "sandbox_start",
+            "sandbox_destroy",
+        ] {
+            let text = description(name);
+            assert!(text.contains("outcome is unknown"), "{name}: {text}");
+            assert!(text.contains("`timeout` or `body`"), "{name}: {text}");
+        }
+        for name in ["sandbox_get_file", "sandbox_status", "token_list"] {
+            let text = description(name);
+            assert!(!text.contains("outcome is unknown"), "{name}: {text}");
+        }
+    }
+
     #[test]
     fn the_unknown_tool_is_a_protocol_error() {
         let outcome = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
             .build()
             .unwrap()
             .block_on(call(&api(), "approval_mint", &json!({}), "mcp-1"));

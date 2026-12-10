@@ -11,20 +11,22 @@
 
 mod tools;
 
-use std::io::Write;
-
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::signal::unix::{SignalKind, signal};
+use url::{Host, Url};
 
 /// The MCP revision this server speaks. `initialize` answers with this one and no other: a
 /// client that named an older revision is told what this server actually implements.
 const PROTOCOL: &str = "2025-06-18";
 
-/// The longest request line accepted. The largest legitimate call is a 32 KiB API body
-/// base64-wrapped in JSON (about 44 KiB), so 64 KiB is headroom. Past it the rest of the line
-/// is discarded and that one request gets `-32600`: a client that never sends a newline must
-/// not grow this process without bound.
+/// The longest request line accepted, **newline included**: at most `MAX_LINE - 1` payload
+/// bytes. The largest legitimate call is a 32 KiB API body — about 44 KiB base64-wrapped in
+/// JSON, but up to several times that when plain text is escaped (one control byte becomes six,
+/// `\u0001`), so a `sandbox_put_file` carrying that much text can be refused as overlong; the
+/// refusal has `id: null`, which a client matching on its request id will not correlate. Past
+/// the cap the rest of the line is discarded and that one request gets `-32600`: a client that
+/// never sends a newline must not grow this process without bound.
 pub const MAX_LINE: usize = 64 * 1024;
 
 /// One frame off stdin, bytes rather than text: a line has to be able to *fail* to be UTF-8
@@ -77,7 +79,10 @@ async fn run() -> i32 {
         std::env::var("CASTELLAN_API_URL").unwrap_or_else(|_| "http://127.0.0.1:8787".to_string());
     let base = base.trim_end_matches('/').to_string();
     if !loopback_base(&base) {
-        eprintln!("castellan-tools: CASTELLAN_API_URL must be http:// on a loopback address");
+        eprintln!(
+            "castellan-tools: CASTELLAN_API_URL must be http://127.0.0.1 or http://[::1] \
+             (a loopback literal, no userinfo)"
+        );
         return 2;
     }
     // The per-process half of the idempotency key. Ids restart at 0 in every session and after
@@ -100,6 +105,7 @@ async fn run() -> i32 {
         }
     };
     let mut input = BufReader::new(tokio::io::stdin());
+    let mut out = tokio::io::stdout();
     loop {
         let frame = tokio::select! {
             _ = terminate.recv() => return 0,
@@ -136,9 +142,21 @@ async fn run() -> i32 {
                 }
             },
         };
-        let mut out = std::io::stdout();
-        if writeln!(out, "{reply}").and_then(|()| out.flush()).is_err() {
-            // The client closed its end; there is nobody to answer.
+        // The reply is written asynchronously and inside the same `select!`: a client that stops
+        // reading its pipe (a reply can be far larger than the pipe's 64 KiB — a large request id
+        // is echoed verbatim) used to park this process in a blocking write, where an installed
+        // SIGTERM handler meant the signal was not observed and not fatal either. Now the signal
+        // wins; the peer may have received a truncated last line, but the session is ending
+        // either way. A closed pipe is exit 0: there is nobody left to answer.
+        let written = tokio::select! {
+            _ = terminate.recv() => return 0,
+            written = async {
+                out.write_all(reply.as_bytes()).await?;
+                out.write_all(b"\n").await?;
+                out.flush().await
+            } => written,
+        };
+        if written.is_err() {
             return 0;
         }
     }
@@ -189,20 +207,31 @@ fn usable_token(token: &str) -> bool {
     !token.is_empty() && token.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
 }
 
-/// The base URL must be `http://` on loopback. This build has no TLS backend, so `https://`
-/// cannot work, and a plaintext bearer token must not leave the host: the server it talks to
-/// refuses a non-loopback bind for the same reason. A proxy is a deliberate future addition
-/// behind config, not something an environment variable can turn on.
-fn loopback_base(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("http://") else {
+/// The base URL must be `http://` on a loopback **literal**. This build has no TLS backend, so
+/// `https://` cannot work, and a plaintext bearer token must not leave the host: the server it
+/// talks to refuses a non-loopback bind for the same reason.
+///
+/// The URL is parsed with the `url` crate — the same parser reqwest uses — and the *parsed*
+/// host must be `127.0.0.1` or `::1`. Reading the authority by hand is not enough:
+/// `http://127.0.0.1:80@evil.example/` has a loopback-looking first `:`-field and a host of
+/// `evil.example`, so the token would go to the attacker in cleartext. The `@` refusal is belt
+/// and braces in front of the parser, and a name (`localhost`, `127.0.0.1.nip.io`) is refused
+/// because it would be resolved by the system resolver: a literal address cannot be redefined.
+/// A proxy is a deliberate future addition behind config, not something an environment
+/// variable can turn on.
+fn loopback_base(base: &str) -> bool {
+    if base.contains('@') {
+        return false;
+    }
+    let Ok(url) = Url::parse(base) else {
         return false;
     };
-    let authority = rest.split('/').next().unwrap_or("");
-    let host = match authority.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or(""),
-        None => authority.split(':').next().unwrap_or(""),
+    let loopback = match url.host() {
+        Some(Host::Ipv4(ip)) => ip == std::net::Ipv4Addr::LOCALHOST,
+        Some(Host::Ipv6(ip)) => ip == std::net::Ipv6Addr::LOCALHOST,
+        Some(Host::Domain(_)) | None => false,
     };
-    matches!(host, "127.0.0.1" | "::1" | "localhost")
+    url.scheme() == "http" && url.username().is_empty() && url.password().is_none() && loopback
 }
 
 /// 128 random bits of session prefix, hex. Read from the OS rather than `RandomState`: this is
@@ -362,17 +391,33 @@ mod tests {
         );
     }
 
+    /// The base URL must be an http loopback *literal*, and the parsed host is what decides —
+    /// a userinfo field must not smuggle a foreign host past the check.
     #[test]
     fn the_base_url_must_be_loopback_http() {
         for ok in [
             "http://127.0.0.1:8787",
             "http://127.0.0.1:1",
+            "http://127.0.0.1",
             "http://[::1]:8787",
-            "http://localhost:8787",
         ] {
             assert!(loopback_base(ok), "{ok}");
         }
         for refused in [
+            // Userinfo: every URL parser reads `127.0.0.1:80` as user:password and the host as
+            // `evil.example`; a hand-rolled authority split reads the first field and says
+            // loopback. This is R2-1.
+            "http://127.0.0.1:80@evil.example/",
+            "http://localhost:x@evil.example",
+            "http://[::1]@evil.example",
+            "http://***@evil.example",
+            // Names are resolved by the system resolver, so they are not literals.
+            "http://localhost:8787",
+            "http://127.0.0.1.nip.io:8787",
+            // No host at all, a scheme that is not http, and a non-loopback address.
+            "http://",
+            "http://:8787",
+            "ftp://127.0.0.1:8787",
             "https://127.0.0.1:8787",
             "http://10.0.0.5:8787",
             "http://example.test",

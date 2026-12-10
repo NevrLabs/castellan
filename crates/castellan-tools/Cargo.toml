@@ -20,6 +20,9 @@ serde_json = "=1.0.157"
 # The idempotency key's payload half. Already in the lock as a dev-dependency; used by the
 # binary now, so the `[dependencies]` section names it.
 sha2 = "=0.10.9"
+# `CASTELLAN_API_URL` is parsed, not read by hand: a userinfo field must not smuggle a foreign
+# host past the loopback check. Already in the lock as reqwest's own parser.
+url = "=2.5.9"
 tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "time", "io-util", "io-std", "signal"] }
 
 [dev-dependencies]

@@ -181,6 +181,9 @@ enum Mode {
     Reset,
     /// Accept, read the request, never answer.
     Hang,
+    /// Answer `200 {}` and keep the connection open for another request: a client with a pool
+    /// would send its second call down the first connection.
+    KeepAlive,
 }
 
 impl Stub {
@@ -203,6 +206,11 @@ impl Stub {
                     Err(_) => break,
                 };
                 count.fetch_add(1, Ordering::SeqCst);
+                // macOS's `accept` inherits the listener's non-blocking flag (BSD semantics), and
+                // this listener is non-blocking so it can be polled: a stub that reads would see
+                // `WouldBlock` immediately on an idle connection and close it. Back to blocking,
+                // with a read timeout, so a keep-alive connection really stays open.
+                sock.set_nonblocking(false).unwrap();
                 sock.set_read_timeout(Some(Duration::from_secs(2))).ok();
                 match &mode {
                     Mode::Reset => {}
@@ -210,6 +218,27 @@ impl Stub {
                         let mut buf = [0u8; 4096];
                         let _ = sock.read(&mut buf);
                         std::thread::sleep(Duration::from_secs(60));
+                    }
+                    Mode::KeepAlive => {
+                        // Each connection is served in its own thread: with the pool off, the
+                        // first connection sits idle while the second call arrives on a new one.
+                        let sink = sink.clone();
+                        std::thread::spawn(move || {
+                            loop {
+                                let head = read_head(&mut sock);
+                                if head.is_empty() {
+                                    break;
+                                }
+                                sink.lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .push(String::from_utf8_lossy(&head).into_owned());
+                                let response = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}";
+                                if sock.write_all(response.as_bytes()).is_err() {
+                                    break;
+                                }
+                                let _ = sock.flush();
+                            }
+                        });
                     }
                     Mode::Answer(..) | Mode::Redirect(..) => {
                         let head = read_head(&mut sock);
@@ -368,11 +397,17 @@ impl Mcp {
 
     /// The next line the server wrote, exactly as written.
     fn read_line(&self) -> String {
+        self.try_line().unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Like [`read_line`], but a failure is returned: the framing checks call `.expect` on it
+    /// at their own line, so a red receipt points at the check, not at this helper.
+    fn try_line(&self) -> Result<String, String> {
         match self.replies.recv_timeout(Duration::from_secs(20)) {
-            Ok(line) => line,
-            Err(RecvTimeoutError::Timeout) => panic!("the MCP server did not answer in 20 s"),
+            Ok(line) => Ok(line),
+            Err(RecvTimeoutError::Timeout) => Err("the MCP server did not answer in 20 s".into()),
             Err(RecvTimeoutError::Disconnected) => {
-                panic!("the MCP server exited without answering")
+                Err("the MCP server exited without answering".into())
             }
         }
     }
@@ -752,6 +787,14 @@ async fn an_id_cannot_walk_out_of_its_route() {
             "sandbox_branch",
             json!({"snapshot": "../tokens/x", "approval": "apr-1"}),
         ),
+        (
+            "sandbox_put_file",
+            json!({"sandbox": "../tokens/x", "path": "/a", "content": "hi"}),
+        ),
+        (
+            "sandbox_get_file",
+            json!({"sandbox": "../tokens/x", "path": "/a"}),
+        ),
     ];
     for (tool, arguments) in &cases {
         let reply = mcp.call(tool, arguments.clone());
@@ -845,7 +888,10 @@ async fn a_dead_api_server_fails_the_tool_call() {
 async fn a_malformed_line_is_an_error_and_the_server_keeps_serving() {
     let mut mcp = Mcp::start("http://127.0.0.1:1", &human_token());
     mcp.write_raw("this is not a json-rpc message");
-    let reply = mcp.read();
+    let line = mcp
+        .try_line()
+        .expect("the server did not answer the malformed line");
+    let reply: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(reply["error"]["code"], -32700, "{reply}");
     let pong = mcp.request("ping", json!({}));
     assert_eq!(
@@ -862,12 +908,18 @@ async fn a_malformed_line_is_an_error_and_the_server_keeps_serving() {
 async fn an_invalid_utf8_line_is_an_error_and_the_server_keeps_serving() {
     let mut mcp = Mcp::start("http://127.0.0.1:1", &human_token());
     mcp.write_bytes(b"\xff\xfe\n");
-    let reply = mcp.read();
+    let line = mcp
+        .try_line()
+        .expect("the server exited instead of refusing the non-UTF-8 line");
+    let reply: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(reply["error"]["code"], -32700, "{reply}");
     assert!(reply["id"].is_null(), "{reply}");
     // Binary garbage that is not even close to JSON: same answer, same survival.
     mcp.write_bytes(b"{\"\x80\x81\":1}\n");
-    let second = mcp.read();
+    let line = mcp
+        .try_line()
+        .expect("the server exited instead of refusing the second non-UTF-8 line");
+    let second: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(second["error"]["code"], -32700, "{second}");
     let pong = mcp.request("ping", json!({}));
     assert_eq!(pong["result"], json!({}), "the server stopped: {pong}");
@@ -875,13 +927,30 @@ async fn an_invalid_utf8_line_is_an_error_and_the_server_keeps_serving() {
 
 /// A line with no newline must not grow the process without bound: past the cap the rest is
 /// discarded and that one request is refused. The next line is read normally.
+///
+/// The boundary is exact, because the cap counts the newline: `MAX_LINE - 1` payload bytes is
+/// the longest line that fits, and `MAX_LINE` bytes is already over. A `>` turned into `>=`
+/// (or the newline left out of the count) fails the accepted case.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_oversize_line_is_an_error_and_the_server_keeps_serving() {
     let mut mcp = Mcp::start("http://127.0.0.1:1", &human_token());
-    let mut huge = vec![b' '; MAX_LINE + 1];
+    // Exactly at the cap: one payload byte less than MAX_LINE, plus its newline. It is read as
+    // a line (spaces are not JSON, so this is a parse error, not an overlong refusal).
+    mcp.write_bytes(&vec![b' '; MAX_LINE - 1]);
+    mcp.write_bytes(b"\n");
+    let line = mcp
+        .try_line()
+        .expect("the server refused a line that fits the cap");
+    let at_cap: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(at_cap["error"]["code"], -32700, "{at_cap}");
+    // One byte over: MAX_LINE payload bytes plus its newline.
+    let mut huge = vec![b' '; MAX_LINE];
     huge.push(b'\n');
     mcp.write_bytes(&huge);
-    let reply = mcp.read();
+    let line = mcp
+        .try_line()
+        .expect("the server did not answer the overlong line");
+    let reply: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(reply["error"]["code"], -32600, "{reply}");
     assert!(reply["id"].is_null(), "{reply}");
     assert!(
@@ -895,12 +964,33 @@ async fn an_oversize_line_is_an_error_and_the_server_keeps_serving() {
     assert_eq!(pong["result"], json!({}), "the server stopped: {pong}");
 }
 
+/// A character split across the reader's 8 KiB chunk boundary is still one line: the "is this
+/// UTF-8" decision is made on the whole line, after the bytes have accumulated.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_character_split_across_a_chunk_boundary_is_one_line() {
+    const CHUNK: usize = 8 * 1024; // `BufReader`'s capacity in `src/main.rs`
+    let mut mcp = Mcp::start("http://127.0.0.1:1", &human_token());
+    let mut line = Vec::new();
+    line.extend_from_slice(br#"{"jsonrpc":"2.0","id":77,"method":"ping","pad":""#);
+    line.resize(CHUNK - 1, b'a');
+    line.extend_from_slice("é".as_bytes()); // its first byte is at CHUNK-1, its second at CHUNK
+    line.extend_from_slice(b"\"}");
+    // The reader has the first chunk in hand before the character's second byte exists.
+    mcp.write_bytes(&line[..CHUNK]);
+    std::thread::sleep(Duration::from_millis(100));
+    mcp.write_bytes(&line[CHUNK..]);
+    mcp.write_bytes(b"\n");
+    let reply = mcp.read();
+    assert_eq!(reply["id"], 77, "{reply}");
+    assert_eq!(reply["result"], json!({}), "{reply}");
+}
+
 /// A JSON-RPC message that is not a request — a batch, a scalar, an id with no string method —
 /// gets `-32600` instead of silence, because a client waiting on that id would wait for ever.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_that_is_not_a_request_gets_an_error() {
     let mut mcp = Mcp::start("http://127.0.0.1:1", &human_token());
-    for line in [
+    for line_source in [
         r#"[{"jsonrpc":"2.0","id":1,"method":"ping"}]"#,
         "5",
         "null",
@@ -908,9 +998,12 @@ async fn a_message_that_is_not_a_request_gets_an_error() {
         r#"{"jsonrpc":"2.0","id":5,"method":7}"#,
         r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#,
     ] {
-        mcp.write_raw(line);
-        let reply = mcp.read();
-        assert_eq!(reply["error"]["code"], -32600, "{line} -> {reply}");
+        mcp.write_raw(line_source);
+        let line = mcp
+            .try_line()
+            .expect("the server answered a message that is not a request with silence");
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["error"]["code"], -32600, "{line_source} -> {reply}");
     }
     // The one that had an id gets it echoed back.
     mcp.write_raw(r#"{"jsonrpc":"2.0","id":5}"#);
@@ -1005,6 +1098,27 @@ async fn a_reset_connection_is_one_attempt_and_an_error() {
         1,
         "the call was attempted more than once"
     );
+}
+
+/// The client keeps no idle connection: each call opens its own, so a connection the server has
+/// already dropped can never be reused for a request that was never written. The stub answers
+/// keep-alive and counts connections, so removing `.pool_max_idle_per_host(0)` sends the second
+/// call down the first connection and the count is 1.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connection_is_not_reused_between_calls() {
+    let stub = Stub::new(Mode::KeepAlive);
+    let mut mcp = Mcp::start(stub.url(), &human_token());
+    for sandbox in ["sb-1", "sb-2"] {
+        let (text, failed) = mcp.result("sandbox_status", json!({ "sandbox": sandbox }));
+        assert!(!failed, "status failed: {text}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(
+        stub.connections(),
+        2,
+        "the second call reused an idle connection: `pool_max_idle_per_host(0)` is gone"
+    );
+    assert_eq!(stub.requests().len(), 2, "one request per call");
 }
 
 /// The bearer token goes to the API and nowhere else: a proxy in the environment is not used.
@@ -1114,7 +1228,16 @@ async fn a_token_that_is_not_a_header_value_is_refused() {
 /// the host in cleartext.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_non_loopback_api_url_is_refused() {
-    for url in ["http://10.0.0.5:8787", "https://127.0.0.1:8787"] {
+    for url in [
+        "http://10.0.0.5:8787",
+        "https://127.0.0.1:8787",
+        // R2-1: userinfo is not the host. A parser reads `127.0.0.1:80` as user:password and
+        // the host as `evil.example`, so the bearer token would leave the host in cleartext.
+        "http://127.0.0.1:80@evil.example/",
+        "http://[::1]@evil.example",
+        // A name resolves through the system resolver: not a loopback literal.
+        "http://127.0.0.1.nip.io:8787",
+    ] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_castellan-tools"))
             .env("CASTELLAN_API_URL", url)
             .env("CASTELLAN_TOKEN", human_token())
@@ -1143,11 +1266,9 @@ async fn sigterm_ends_the_server_with_zero() {
     let _ = mcp.request("ping", json!({}));
     let status = Command::new("kill").args(["-TERM", &pid]).status().unwrap();
     assert!(status.success(), "kill -TERM failed: {status:?}");
-    assert_eq!(
-        wait_for_exit(&mut mcp.child, Duration::from_secs(10)),
-        Some(0),
-        "SIGTERM was not handled"
-    );
+    let code =
+        wait_for_exit(&mut mcp.child, Duration::from_secs(10)).expect("SIGTERM was not handled");
+    assert_eq!(code, 0, "SIGTERM was not handled");
 }
 
 /// SIGTERM while a call is in flight exits 0 inside a bound, rather than waiting out the 40 s
@@ -1164,8 +1285,9 @@ async fn sigterm_during_a_call_exits_zero() {
     let status = Command::new("kill").args(["-TERM", &pid]).status().unwrap();
     assert!(status.success(), "kill -TERM failed: {status:?}");
     let started = Instant::now();
-    let code = wait_for_exit(&mut mcp.child, Duration::from_secs(5));
-    assert_eq!(code, Some(0), "SIGTERM in flight was not handled");
+    let code = wait_for_exit(&mut mcp.child, Duration::from_secs(5))
+        .expect("the in-flight call held the shutdown");
+    assert_eq!(code, 0, "SIGTERM in flight was not handled");
     assert!(
         started.elapsed() < Duration::from_secs(5),
         "the in-flight call held the shutdown for {:?}",
@@ -1173,16 +1295,58 @@ async fn sigterm_during_a_call_exits_zero() {
     );
 }
 
-fn wait_for_exit(child: &mut Child, limit: Duration) -> Option<i32> {
+/// SIGTERM is observed while a reply is being written. A 60 KiB request id is echoed verbatim
+/// and the result text adds ~16 KiB, so the reply is larger than any pipe buffer, and this
+/// client never reads: the server is parked in the write when the signal arrives. A blocking
+/// `std::io::stdout()` write there is not cancelled by the signal (the handler is installed, so
+/// the default death does not happen either) and only SIGKILL would end the process.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sigterm_during_a_blocked_write_exits_zero() {
+    let stub = Stub::new(Mode::Answer(200, "x".repeat(32 * 1024)));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_castellan-tools"))
+        .env("CASTELLAN_API_URL", stub.url())
+        .env("CASTELLAN_TOKEN", human_token())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn castellan-tools");
+    let mut stdin = child.stdin.take().unwrap();
+    // The id fits inside MAX_LINE and is written back whole; the reply is ~78 KiB.
+    let request = json!({"jsonrpc": "2.0", "id": "a".repeat(60 * 1024),
+        "method": "tools/call",
+        "params": {"name": "sandbox_status", "arguments": {"sandbox": "sb-1"}}});
+    writeln!(stdin, "{request}").unwrap();
+    stdin.flush().unwrap();
+    // Held open and never read, so the pipe fills and the write cannot complete.
+    let stdout = child.stdout.take().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let pid = child.id().to_string();
+    let status = Command::new("kill").args(["-TERM", &pid]).status().unwrap();
+    assert!(status.success(), "kill -TERM failed: {status:?}");
+    let started = Instant::now();
+    let code = wait_for_exit(&mut child, Duration::from_secs(5))
+        .expect("SIGTERM during a blocked write was not observed");
+    assert_eq!(code, 0, "SIGTERM during a blocked write was not handled");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the blocked write held the shutdown for {:?}",
+        started.elapsed()
+    );
+    drop(stdout);
+}
+
+fn wait_for_exit(child: &mut Child, limit: Duration) -> Result<i32, String> {
     let deadline = Instant::now() + limit;
     loop {
         if let Some(status) = child.try_wait().unwrap() {
-            return status.code();
+            return status
+                .code()
+                .ok_or_else(|| format!("the process was killed by a signal ({status:?})"));
         }
-        assert!(
-            Instant::now() < deadline,
-            "the process did not exit in {limit:?}"
-        );
+        if Instant::now() >= deadline {
+            return Err(format!("the process did not exit in {limit:?}"));
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
 }
