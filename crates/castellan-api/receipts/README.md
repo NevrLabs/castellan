@@ -427,3 +427,24 @@ tools crate's driver, because that round mutates both crates and owns the table:
 `crates/castellan-tools/receipts/`. The driver runs this crate's gate with
 `CASTELLAN_GATE_DIR` pointed at a per-run directory, so it never syncs over
 `~/castellan-work/api`.
+
+## A6 fix round 2 (review 2's R2-3)
+
+`gate-16.log` is the receipt for this head: `cargo fmt --check`, clippy `-D warnings`, **26 unit
++ 103 integration** checks, the Linux cross-build, `exit=0`, and its `shasum - a 256` block
+equals the committed bytes.
+
+`http::tests::an_accept_error_does_not_stop_the_listener` gained two halves and one fix:
+
+- **The back-off is counted.** A listener whose accepts always fail with `EMFILE` counts its
+  attempts; the check requires at most two in 500 ms, so a loop that retried without sleeping
+  (16 572 tries in the red receipt) fails it.
+- **The `EBADF` branch has its own red.** `accept-ebadf-retried` deletes the branch: the `Gone`
+  half then times out instead of ending the loop with the error.
+- **`serve-cap-unbounded` passes `MAX_CONNECTIONS * 100`, not `usize::MAX`.** The old value
+  panicked inside `Semaphore::new`, so the check failed on a dead listener ("connection refused")
+  rather than on the cap; the red receipt now fails at the cap assertion ("a connection past
+  MAX_CONNECTIONS was served").
+- The `Flooded` stub yields (`yield_now`) between attempts: an `accept` always ready is the
+  loop's own await point, and without it a spinning loop starves a current-thread test runtime
+  instead of being observed and aborted.
