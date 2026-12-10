@@ -139,7 +139,24 @@ Findings:
 4. What this does **not** establish: the per-device cause (device health, write-cache state, other guests' writeback patterns, ZFS tunables on akasha, thin-LV allocation stalls on tc01/tc02). The 60 s windows sample means, not tails; a longer or p99-based measurement, or `iostat -x` await/util (sysstat absent), would be the next step if the owner ever wants the cause pinned further. All three hosts are different hardware with the same symptom, so no single bad disk explains it.
 5. Operational read: the D3 stop was correct and stays. tc01/tc02 fsync is marginal-to-over budget even when idle-ish; akasha (which we hold anyway) is clearly pathological right now. Nothing was changed on any host.
 
+### Owner decision D4 (2026-12-10 ~19:35 WIB) — quoted, relayed by the supervisor
+
+> "yea castellan can go for it. keep going."
+
+Both parked gates lift:
+
+1. **D3 host lift GRANTED.** Re-run the tc01 pre-flight per D3 as it stands (the settle window has long passed; measure now): three 60 s WAL-fsync windows on EACH of the three etcd members, all means <= 10 ms; fxk3s-01 run-queue < 4.0 across the windows; memory unchanged (VM <= 4 GiB / 2 vCPU, >= 6 GiB headroom after). If it passes: create the nested microVM host VM and proceed with the live halves. If etcd still fails: STOP, keep the numbers, report — no threshold relaxation, no host shopping without coming back.
+2. **ADR 0009 netns commands APPROVED** for use inside the fence design as specified.
+
+Standing caps and holds unchanged: no cluster/SDN/host-firewall changes, no akasha, no tc02, no EBS, secrets only via request_secret, never flash a field box. A2's untracked store crate: coordinate with the owning thread or agree a handover — it must not hold the live phase.
+
+### D4 evidence (measurement on lift)
+
+(appended below when the measurement runs)
+
 ## Out of scope for these lanes
+
+The following stay out of scope for these lanes.
 
 Stellarc app deployment (concept §7.2), the Tart adapter, the gVisor adapter, a second node, Proxmox cluster/SDN/firewall changes, and anything in `docs/spikes/`, `docs/ui/`, `docs/design/` or the untracked `crates/castellan-store` and `crates/castellan-disk` work, which belongs to the thread that owns it.
 
