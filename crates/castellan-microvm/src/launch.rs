@@ -16,7 +16,7 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::Refusal;
-use crate::jailer::isolate_root;
+use crate::jailer::{MAX_ID_LEN, isolate_root};
 
 /// Boot arguments measured on the P2 path: `p2_fc.py:45`, `fc_config()`'s `boot_args`.
 pub const BOOT_ARGS: &str = "console=ttyS0 reboot=k panic=1";
@@ -28,6 +28,11 @@ pub const MAX_MEM_MIB: u32 = 65_536;
 pub const MIN_GUEST_CID: u32 = 3;
 /// One writable drive: the root filesystem. v1 has exactly one (concept §5.1).
 pub const ROOT_DRIVE_ID: &str = "rootfs";
+
+/// `sun_path` is 108 bytes **including** the terminating NUL, so a socket path must be shorter.
+/// The host's vsock path embeds the isolate id twice (`.../<id>/root/vsock-<id>.sock`), which is
+/// why the id is bounded (N23) and why the real path is checked before the config is written.
+pub const SUN_PATH_MAX: usize = 108;
 
 /// A sha256 digest, lowercase hex on the wire.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -186,7 +191,7 @@ fn check_spec(spec: &LaunchSpec) -> Result<(), Refusal> {
     if !crate::jailer::valid_id(&spec.id) {
         return Err(Refusal::new(
             "invalid jailer id",
-            format!("{:?} is not [A-Za-z0-9-]{{1,64}}", spec.id),
+            format!("{:?} is not [A-Za-z0-9-]{{1,{MAX_ID_LEN}}}", spec.id),
         ));
     }
     if let Some(nic) = &spec.network {
@@ -238,8 +243,23 @@ fn check_spec(spec: &LaunchSpec) -> Result<(), Refusal> {
 /// The socket is named for its isolate: `<root>/vsock-<id>.sock`, whose in-chroot form is
 /// [`vsock_uds`]. A spec that names any other socket would be a channel the attestation cannot
 /// attribute to this isolate on a node that runs several, so it is refused rather than renamed.
+///
+/// The id is embedded twice in this host path, so the path is checked against `sun_path` here:
+/// an id bound ([`MAX_ID_LEN`]) covers the standard base, but `chroot_base` is the caller's, so a
+/// long base would still make a socket the node cannot bind while Firecracker's short in-chroot
+/// name succeeds — an accepted spec that can never be fenced (N23).
 fn check_vsock_name(spec: &LaunchSpec, root: &Path) -> Result<(), Refusal> {
     let expected = root.join(format!("vsock-{}.sock", spec.id));
+    let bytes = expected.as_os_str().len();
+    if bytes >= SUN_PATH_MAX {
+        return Err(Refusal::new(
+            "vsock socket path too long",
+            format!(
+                "{} is {bytes} bytes; sun_path holds fewer than {SUN_PATH_MAX}",
+                expected.display()
+            ),
+        ));
+    }
     let named = &spec.vsocks[0].uds;
     if named != &expected {
         return Err(Refusal::new(

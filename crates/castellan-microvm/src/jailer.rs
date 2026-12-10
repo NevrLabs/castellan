@@ -91,9 +91,12 @@ struct Machine {
 
 /// The chroot as the node observed it: the parent it created and the entries it populated.
 ///
-/// There is no way to build one from a caller's assertion: [`ChrootPlan::new`] runs every check
-/// over the `fstat` observations and is the only constructor, so a plan that exists is a plan that
-/// passed. The fields are private for exactly that reason.
+/// A plan that exists passed every check over the observations supplied to [`ChrootPlan::new`].
+/// That those observations came from `fstat` on the node's own `O_NOFOLLOW`/`O_EXCL` descriptors
+/// is **L2's discipline**, not something this type can prove: the values are still the caller's
+/// statement of what `fstat` returned. What the type does prove is that whatever values it was
+/// given were validated once, in one place, and cannot be mutated afterwards: the fields are
+/// private and the constructor is the only way in.
 #[derive(Debug, Clone)]
 pub struct ChrootPlan {
     owner: PlanOwner,
@@ -310,10 +313,20 @@ fn absolute(path: &Path, rule: &'static str) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// The longest isolate id. The id is embedded **twice** in the host's vsock path
+/// (`<base>/<exec>/<id>/root/vsock-<id>.sock`), so it is bounded at create/admission time and the
+/// resulting path is checked against `sun_path` separately (N23). 32 characters leaves the
+/// standard `/srv/jailer/firecracker` layout at `41 + 2×32 = 105` bytes, under the 108-byte
+/// `sun_path`; the real path is re-checked because `chroot_base` is a caller's.
+pub const MAX_ID_LEN: usize = 32;
+
 /// An isolate id is also a chroot directory name and a cgroup component, so it is exactly
-/// `[A-Za-z0-9-]{1,64}`: no `/`, no `.`, no `..`, nothing that can climb out of a path.
+/// `[A-Za-z0-9-]{1,32}`: no `/`, no `.`, no `..`, nothing that can climb out of a path, and short
+/// enough that the twice-embedded socket path can be bound.
 pub fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    !id.is_empty()
+        && id.len() <= MAX_ID_LEN
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 fn check_identity(spec: &JailerSpec, launch: &LaunchSpec) -> Result<(), Refusal> {
@@ -347,7 +360,7 @@ fn check_identity(spec: &JailerSpec, launch: &LaunchSpec) -> Result<(), Refusal>
     if !valid_id(&launch.id) {
         return Err(Refusal::new(
             "invalid jailer id",
-            format!("{:?} is not [A-Za-z0-9-]{{1,64}}", launch.id),
+            format!("{:?} is not [A-Za-z0-9-]{{1,{MAX_ID_LEN}}}", launch.id),
         ));
     }
     if spec.seccomp == Seccomp::Disabled {
