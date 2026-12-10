@@ -1,0 +1,30 @@
+[package]
+name = "castellan-tools"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Castellan agent tool surface (A6, offline): an MCP stdio server over the HTTP API"
+
+[[bin]]
+name = "castellan-tools"
+path = "src/main.rs"
+
+# Exact pins. The lock file is committed; `gate.sh` runs with --locked.
+#
+# There is no dependency on `castellan-api` at all, not even for tests: the checks drive the
+# shipped `castellan-api` binary as a process, so the tool surface is proved to reach the
+# control plane over HTTP and there is no in-process path from a tool call to the catalog.
+[dependencies]
+reqwest = { version = "=0.12.28", default-features = false, features = ["json"] }
+serde_json = "=1.0.157"
+# The idempotency key's payload half. Already in the lock as a dev-dependency; used by the
+# binary now, so the `[dependencies]` section names it.
+sha2 = "=0.10.9"
+# `CASTELLAN_API_URL` is parsed, not read by hand: a userinfo field must not smuggle a foreign
+# host past the loopback check. Already in the lock as reqwest's own parser.
+url = "=2.5.9"
+tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "time", "io-util", "io-std", "signal"] }
+
+[dev-dependencies]
+# The seeded token hashes are the same sha256 the API stores.
+tokio-postgres = "=0.7.19"
