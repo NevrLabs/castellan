@@ -171,7 +171,7 @@ Measurement 2026-12-10 23:50-23:54 WIB (`d3_run.sh 60 3`, all three members in t
 
 ### D4 diagnostics: why fxk3s-01 fails while fxk3s-02 passes (read-only, 2026-12-11 00:10-00:20 WIB)
 
-Setup: both etcd guests sit on **local-lvm thinpool → nvme0n1p3**, not Ceph RBD (Ceph OSDs live on separate `/dev/sda` SATA disks on each thinkcentre). Both NVMe drives are the same model (TEAM TM8FP6256G). No vzdump/PBS/backup tasks intersected the D3 or D4 windows (`/cluster/tasks` checked on both hosts). Raw captures: [d3_run_d4.out](preflight/d3_run_d4.out) (D4 windows), scratch `d4e_*` (correlated window + SMART; copied into [preflight/d4e_diagnostics.md](preflight/d4e_diagnostics.md)).
+Setup: both etcd guests sit on **local-lvm thinpool → nvme0n1p3**, not Ceph RBD (Ceph OSDs live on separate `/dev/sda` SATA disks on each thinkcentre). Both NVMe drives are the same model (TEAM TM8FP6256G). Backup-window check: the in-script check in the first capture failed on a parser error, so it was **re-run standalone afterwards** - 75 recent cluster tasks scanned on each host, **0 intersections** with the D3 windows (2026-12-09/10 16:45-17:05Z) and the D4 diagnostic windows. Raw captures: [d3_run_d4.out](preflight/d3_run_d4.out) (D4 windows), scratch `d4e_*` (correlated window + SMART; copied into [preflight/d4e_diagnostics.md](preflight/d4e_diagnostics.md)).
 
 | Evidence (correlated 60 s window, 17:19Z) | tc01 (fxk3s-01) | tc02 (fxk3s-02) |
 |---|---|---|
