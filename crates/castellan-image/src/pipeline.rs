@@ -100,12 +100,14 @@ fn extract_orphan_id(err_text: &str) -> Option<String> {
     }
 }
 
-/// Acquire the interim catalog lock, verify pinned inputs, pack the platform bundle, upload
+/// Acquire the interim catalog lock, verify the caller's catalog matches the on-disk file
+/// (refusing stale writes, N1), verify pinned inputs, pack the platform bundle, upload
 /// `root.raw` and `platform.bin` to `store`, and publish atomically into `catalog`.
 ///
 /// If either member upload or catalog publication fails after an upload succeeded, NO generation
 /// or image is added to `catalog`; every uploaded member ID (including any orphan named in a
-/// failed-stream error) is recorded in `catalog.orphans` for exact-ID reconciliation.
+/// failed-stream error) is recorded in `catalog.orphans` for exact-ID reconciliation, and any
+/// failure to persist those orphan IDs is reported explicitly in the returned error (N2, N3).
 pub fn capture_image_generation(
     store: &Store,
     catalog: &mut InterimCatalog,
@@ -115,6 +117,13 @@ pub fn capture_image_generation(
     fault: Fault,
 ) -> Result<ImageRecord> {
     let _lock = CatalogLock::try_acquire(catalog_path)?;
+    // N1: fail closed if another operation updated the catalog on disk since the caller loaded it.
+    let on_disk = InterimCatalog::load(catalog_path)?;
+    if &on_disk != catalog {
+        return Err(Error::new(
+            "interim catalog on disk changed since loaded; reload and retry",
+        ));
+    }
 
     // 1. Validate all metadata and pre-conditions BEFORE any store write or staging file.
     if !valid_name(req.image_name) || !valid_name(req.generation_id) {
@@ -199,12 +208,18 @@ pub fn capture_image_generation(
         Ok(s) => s,
         Err(e) => {
             if let Some(oid) = extract_orphan_id(&e.to_string()) {
-                let _ = catalog.record_orphan(
-                    oid,
-                    format!("generation {} root upload failed", req.generation_id),
+                let save_note = persist_orphans(
+                    catalog,
+                    catalog_path,
+                    &[(
+                        oid.clone(),
+                        format!("generation {} root upload failed", req.generation_id),
+                    )],
                     req.now_ms,
                 );
-                let _ = catalog.save_atomic(catalog_path);
+                return Err(Error::new(format!(
+                    "root member upload failed (orphan {oid}; {save_note}): {e}"
+                )));
             }
             return Err(e.into());
         }
@@ -217,15 +232,18 @@ pub fn capture_image_generation(
         (hex_encode(&hasher.finalize()), st.1)
     };
     if root_size == 0 || root_size != root_snap.bytes {
-        let _ = catalog.record_orphan(
-            root_snap.id.to_string(),
-            format!("generation {} root byte count mismatch", req.generation_id),
+        let save_note = persist_orphans(
+            catalog,
+            catalog_path,
+            &[(
+                root_snap.id.to_string(),
+                format!("generation {} root byte count mismatch", req.generation_id),
+            )],
             req.now_ms,
         );
-        let _ = catalog.save_atomic(catalog_path);
         return Err(Error::new(format!(
-            "root upload byte count {root_size} != store summary {} (recorded as orphan)",
-            root_snap.bytes
+            "root upload byte count {root_size} != store summary {} (orphan {}; {save_note})",
+            root_snap.bytes, root_snap.id
         )));
     }
 
@@ -292,25 +310,62 @@ pub fn capture_image_generation(
         published_at_ms: req.now_ms,
         secrets_warning_acknowledged: req.secrets_warning_acknowledged,
     };
-    if let Err(e) = catalog
+    // N2: stage publication on a clone so a failed save_atomic never leaves the failed
+    // generation committed in memory alongside orphan entries for the same IDs.
+    let mut candidate = catalog.clone();
+    let publish_res = candidate
         .publish_image(gen_rec, img_rec.clone())
-        .and_then(|()| catalog.save_atomic(catalog_path))
-    {
-        // Both members uploaded; record both as orphans so nothing is lost on catalog failure.
-        let _ = catalog.record_orphan(
-            root_snap.id.to_string(),
-            format!("generation {} catalog publish failed", req.generation_id),
-            req.now_ms,
-        );
-        let _ = catalog.record_orphan(
-            plat_snap.id.to_string(),
-            format!("generation {} catalog publish failed", req.generation_id),
-            req.now_ms,
-        );
-        let _ = catalog.save_atomic(catalog_path);
-        return Err(e);
+        .and_then(|()| candidate.save_atomic(catalog_path));
+    match publish_res {
+        Ok(()) => {
+            *catalog = candidate;
+            Ok(img_rec)
+        }
+        Err(e) => {
+            let save_note = persist_orphans(
+                catalog,
+                catalog_path,
+                &[
+                    (
+                        root_snap.id.to_string(),
+                        format!("generation {} catalog publish failed", req.generation_id),
+                    ),
+                    (
+                        plat_snap.id.to_string(),
+                        format!("generation {} catalog publish failed", req.generation_id),
+                    ),
+                ],
+                req.now_ms,
+            );
+            Err(Error::new(format!(
+                "catalog publish failed (orphans root={}, platform={}; {save_note}): {e}",
+                root_snap.id, plat_snap.id
+            )))
+        }
     }
-    Ok(img_rec)
+}
+
+/// Record orphan IDs on a clone, persist atomically, and update `catalog` only if the save
+/// succeeds. Returns a human-readable status note (never silently discards a save failure, N3).
+fn persist_orphans(
+    catalog: &mut InterimCatalog,
+    catalog_path: &Path,
+    entries: &[(String, String)],
+    now_ms: i64,
+) -> String {
+    let mut next = catalog.clone();
+    for (id, reason) in entries {
+        if let Err(e) = next.record_orphan(id.clone(), reason.clone(), now_ms) {
+            return format!("orphan record failed: {e}");
+        }
+    }
+    match next.save_atomic(catalog_path) {
+        Ok(()) => {
+            *catalog = next;
+            "orphans persisted to catalog".to_string()
+        }
+        Err(e) => format!("FAILED to persist orphans to catalog: {e}"),
+    }
 }
 
 /// Restored artefacts placed at `dest` after full digest verification.
@@ -414,14 +469,22 @@ pub fn restore_image_generation(
 }
 
 /// Reconcile **only** the exact snapshot IDs recorded in `catalog.orphans` (M1), holding
-/// [`CatalogLock`]. Never forgets unlisted repository snapshots that may belong to in-flight
-/// work, and never forgets an ID referenced by a committed generation.
+/// [`CatalogLock`] and verifying the caller's catalog matches the on-disk file (N1). Never
+/// forgets unlisted repository snapshots that may belong to in-flight work, and never forgets
+/// an ID referenced by a committed generation.
 pub fn reconcile_orphans(
     store: &Store,
     catalog: &mut InterimCatalog,
     catalog_path: &Path,
 ) -> Result<Vec<SnapshotId>> {
     let _lock = CatalogLock::try_acquire(catalog_path)?;
+    // N1: fail closed if another operation updated the catalog on disk since the caller loaded it.
+    let on_disk = InterimCatalog::load(catalog_path)?;
+    if &on_disk != catalog {
+        return Err(Error::new(
+            "interim catalog on disk changed since loaded; reload and retry",
+        ));
+    }
 
     let mut keep: BTreeSet<String> = BTreeSet::new();
     for gen_rec in catalog.generations.values() {
@@ -459,4 +522,20 @@ pub fn reconcile_orphans(
         .retain(|o| live_now.contains(&o.snapshot_id));
     catalog.save_atomic(catalog_path)?;
     Ok(to_forget)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_orphan_id_matches_castellan_store_error_format() {
+        let hex = "a1b2c3d4e5f60718".repeat(4);
+        let msg = format!(
+            "backup incomplete: 1 read error(s), 0 file(s) stored; snapshot {hex} is an orphan"
+        );
+        assert_eq!(extract_orphan_id(&msg).as_deref(), Some(hex.as_str()));
+        assert_eq!(extract_orphan_id("snapshot tooshort is an orphan"), None);
+        assert_eq!(extract_orphan_id("unrelated backend error"), None);
+    }
 }

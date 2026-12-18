@@ -155,6 +155,7 @@ impl InterimCatalog {
         if !valid_name(&self.tenant_id) {
             return Err(Error::new("invalid tenant_id in interim catalog"));
         }
+        let mut committed_ids = std::collections::BTreeSet::new();
         for (gid, gen_rec) in &self.generations {
             if gid != &gen_rec.id || !valid_name(gid) {
                 return Err(Error::new("mismatched or invalid generation_id"));
@@ -167,6 +168,8 @@ impl InterimCatalog {
             }
             gen_rec.root.validate()?;
             gen_rec.platform.validate()?;
+            committed_ids.insert(gen_rec.root.snapshot_id.as_str());
+            committed_ids.insert(gen_rec.platform.snapshot_id.as_str());
         }
         for (name, img) in &self.images {
             if name != &img.name || !valid_name(name) {
@@ -195,6 +198,12 @@ impl InterimCatalog {
         for orphan in &self.orphans {
             if !valid_sha256(&orphan.snapshot_id) {
                 return Err(Error::new("invalid orphan snapshot_id"));
+            }
+            if committed_ids.contains(orphan.snapshot_id.as_str()) {
+                return Err(Error::new(format!(
+                    "catalog invariant violated: orphan {} is also referenced by a committed generation",
+                    orphan.snapshot_id
+                )));
             }
         }
         Ok(())
@@ -363,6 +372,14 @@ mod tests {
 
         cat.publish_image(sample_gen(), sample_img()).unwrap();
         assert!(cat.publish_image(sample_gen(), sample_img()).is_err());
+
+        // N2: an orphan ID that overlaps a committed generation must fail validate().
+        let mut overlapping = cat.clone();
+        overlapping
+            .record_orphan("a".repeat(64), "overlap".into(), 1)
+            .unwrap();
+        let err = overlapping.validate().unwrap_err().to_string();
+        assert!(err.contains("committed generation"), "{err}");
 
         let _lock = CatalogLock::try_acquire(&path).unwrap();
         // Contention refused while held.

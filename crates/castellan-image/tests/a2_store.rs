@@ -261,6 +261,8 @@ fn a2_image_pipeline_and_tenant_isolation() -> Res<()> {
     println!("ASSERT PASS: corrupted kernel refused before store write");
 
     println!("\n=== A2-2 capture, publish, wipe local state, restore from S3 alone");
+    // N1: load a second handle BEFORE capture so it becomes stale once capture commits.
+    let mut stale_cat = InterimCatalog::load(&cat_path)?;
     let published = capture_image_generation(
         &store_a_node,
         &mut cat,
@@ -287,6 +289,49 @@ fn a2_image_pipeline_and_tenant_isolation() -> Res<()> {
     assert_eq!(published.base_squashfs_sha256, sq_good.sha256);
     assert_eq!(published.kernel_sha256, kernel_good.sha256);
     assert_eq!(store_a_node.list()?.len(), 2);
+
+    // N1: both capture and reconcile MUST refuse a stale catalog handle, leaving the on-disk
+    // committed image intact and adding zero snapshots to S3.
+    let stale_cap_err = capture_image_generation(
+        &store_a_node,
+        &mut stale_cat,
+        &cat_path,
+        &work,
+        &CaptureRequest {
+            image_name: "ubuntu-24.04-stale",
+            generation_id: "gen-stale",
+            rootfs_path: &rootfs_path,
+            kernel_path: &kernel_path,
+            kernel_pin: &kernel_pin,
+            squashfs_path: &sq_path,
+            squashfs_pin: &sq_pin,
+            arch: "x86_64",
+            cmdline: "console=ttyS0 reboot=k panic=1",
+            operator_confirmation: "op-confirm-stale",
+            published_by: "pr-human-1",
+            secrets_warning_acknowledged: true,
+            now_ms: 1_700_000_000_001,
+        },
+        Fault::None,
+    )
+    .unwrap_err();
+    assert!(
+        stale_cap_err.to_string().contains("changed since loaded"),
+        "{stale_cap_err}"
+    );
+    let stale_rec_err = reconcile_orphans(&store_a_maint, &mut stale_cat, &cat_path).unwrap_err();
+    assert!(
+        stale_rec_err.to_string().contains("changed since loaded"),
+        "{stale_rec_err}"
+    );
+    assert!(
+        InterimCatalog::load(&cat_path)?
+            .images
+            .contains_key("ubuntu-24.04-agent"),
+        "stale handle must not overwrite committed image on disk"
+    );
+    assert_eq!(store_a_node.list()?.len(), 2);
+    println!("ASSERT PASS: stale catalog handle refused on capture and reconcile; disk intact");
 
     // Keep a separate copy of the pinned squashfs outside build_dir for A2-3, then wipe ALL local
     // build files before restoring from S3 + catalog alone.
