@@ -1,6 +1,6 @@
 mode=gate
 + date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version && pg_ctl --version
-Fri Dec 18 03:57:29 UTC 2026
+Fri Dec 18 04:15:55 UTC 2026
 26.6.2
 arm64
 rustc 1.100.0 (0ef1bc386 2026-11-09)
@@ -20,15 +20,15 @@ rc=0
 d2ce05eb14caf91f018141656f5d6ed20179289071d64e3d6e6db6f93de6f6e0  Cargo.lock
 7079a889ab6d2f53ba8fe55e6d6a5f952560b51c5f59e2b006f68b36f5043475  src/adapter.rs
 b92af0a0bc480fafecbc749151b9296732f40cd8cc0538b3b5e5514cefa58ef2  src/auth.rs
-99dc476087ef8a89d046f113d61ca030aec26b75cb79adc0fb0895637e9d9431  src/catalog.rs
+3a83998f56d46c3045ae09284e6a5ba2c41184e5caf9ce2168fcc18439ec4e77  src/catalog.rs
 1507b20b2e234bc9dca65850680dccc68ebaa1d2253d3c1b7fd51a39f66bd6e3  src/cli.rs
 858b8929864ed4c63a028b591403af697df6ec20b4525ec1b117500c41f89f35  src/http.rs
 54269411dbfc75daf145ac46748e3bf8df76df8fc286afde3ce9397178fc1673  src/lib.rs
 93d69cc1c609b66acc65e97d96b6011703f25dda68ec2e568e68453c4328ae99  src/main.rs
-c23affca3b28662401b9b60c6a71d6430a3753345ad9530270c8c5af0216b728  tests/api.rs
+c8073f77e244033f874144fca773f0f88e58da3276564d54d39bd28831f662ab  tests/api.rs
 c374d5434a24f0404020f058d078dbc921dd14e1327ba1233900420e2adcafb7  migrations/0001_catalog.sql
 93ea786c76cf990f5a240fdb72f9c17174885ab30599e97d093713788ee1e74f  migrations/0002_approvals_leases.sql
-b85f5634222c2ef42940dfa145401325dbbbb629a729fb693dd9b5488932f4b2  migrations/0003_image_publication.sql
+eff0ee7e28987eb2d4876d7b0520b41255e43366ae09d6ec3097adc81fece5f8  migrations/0003_image_publication.sql
 6a848ee5888a5c3354ab8a2ff32e8927366b14dd71c75eb78b596a2046ee8f3e  gate.sh
 2ea34f5bb8408bd1df2405fc29f4fc40179234692d02b684e3cca5a90ad9d75e  red.py
 rc=0
@@ -36,42 +36,42 @@ rc=0
 rc=0
 + cargo clippy --locked --all-targets -- -D warnings
     Checking castellan-api v0.1.0 (/Users/rpw/castellan-work/api)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.87s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.39s
 rc=0
-throwaway Postgres 63911 created in a run-owned directory
+throwaway Postgres 50801 created in a run-owned directory
 + cargo test --locked --no-fail-fast -- --nocapture
    Compiling castellan-api v0.1.0 (/Users/rpw/castellan-work/api)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.27s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.26s
      Running unittests src/lib.rs (target/debug/build/castellan-api/c45998a123f234df/out/castellan_api-c45998a123f234df)
 
 running 26 tests
-test cli::tests::dashdash_passes_through_argv ... ok
 test auth::tests::same_is_byte_equality ... ok
-test cli::tests::flags_and_positionals_split ... ok
-test adapter::tests::destroy_removes_the_guest ... ok
-test adapter::tests::exec_is_capped_and_files_round_trip ... ok
-test adapter::tests::a_cap_inside_a_multi_byte_character_does_not_panic ... ok
-test adapter::tests::a_running_guest_is_not_captured ... ok
-test adapter::tests::a_stopped_guest_refuses_exec_put_and_get ... ok
+test cli::tests::dashdash_passes_through_argv ... ok
 test adapter::tests::stop_and_start_are_idempotent ... ok
+test adapter::tests::destroy_removes_the_guest ... ok
+test cli::tests::flags_and_positionals_split ... ok
+test adapter::tests::exec_is_capped_and_files_round_trip ... ok
+test adapter::tests::a_stopped_guest_refuses_exec_put_and_get ... ok
+test adapter::tests::a_running_guest_is_not_captured ... ok
 test cli::tests::paths_are_percent_encoded ... ok
+test adapter::tests::a_cap_inside_a_multi_byte_character_does_not_panic ... ok
 test adapter::tests::a_snapshot_outlives_its_isolate ... ok
+test auth::tests::tokens_parse_and_reject_junk ... ok
 test http::tests::now_is_milliseconds ... ok
 test http::tests::only_a_loopback_bind_is_accepted ... ok
-test auth::tests::tokens_parse_and_reject_junk ... ok
 test http::tests::resource_classes_are_validated_like_names ... ok
-test tests::destroyed_is_terminal ... ok
-test http::tests::paths_are_validated ... ok
-test http::tests::unknown_body_fields_are_refused ... ok
-test tests::hex_encodes ... ok
 test http::tests::bind_refuses_a_non_loopback_address ... ok
-castellan-api: accept: Too many open files (os error 24); retrying in 1 s
+test tests::destroyed_is_terminal ... ok
+test http::tests::unknown_body_fields_are_refused ... ok
+test http::tests::paths_are_validated ... ok
 
-thread 'http::tests::a_panicking_sweep_pass_is_restarted' (87600892) panicked at src/http.rs:1915:25:
+thread 'http::tests::a_panicking_sweep_pass_is_restarted' (87628868) panicked at src/http.rs:1915:25:
 injected sweep panic
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test tests::hex_encodes ... ok
+castellan-api: accept: Too many open files (os error 24); retrying in 1 s
 test http::tests::fingerprints_are_canonical ... ok
-castellan-api: ALERT: the periodic sweep panicked (task 3 panicked with message "injected sweep panic"); restarting it
+castellan-api: ALERT: the periodic sweep panicked (task 2 panicked with message "injected sweep panic"); restarting it
 castellan-api: ALERT: the periodic sweep ended; restarting it
 test http::tests::a_panicking_sweep_pass_is_restarted ... ok
 test http::tests::deadline_turns_a_slow_handler_into_504 ... ok
@@ -92,139 +92,139 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
 running 105 tests
 test a_cross_tenant_approval_is_invisible_and_ungated_rows_cannot_be_stored ... ok
-test a_concurrent_create_race_consumes_exactly_one_approval ... ok
 test a_cross_tenant_revoke_is_not_found ... ok
+test a_concurrent_create_race_consumes_exactly_one_approval ... ok
 test a_cross_tenant_child_row_is_refused_by_the_key ... ok
 castellan-api: adapter failure: snapshot_failed_sandbox_stopped
+test a_create_without_a_usable_approval_is_refused ... ok
+castellan-api: ALERT: clock unavailable: system clock is before the unix epoch; every request refuses until the clock is fixed
 castellan-api: snapshot commit failed: database error: db error
 test a_failed_capture_from_a_running_sandbox_leaves_it_stopped ... ok
 castellan-api: adapter failure: snapshot_not_published
-test a_create_without_a_usable_approval_is_refused ... ok
+test a_branch_counts_against_both_approval_counts_and_races ... ok
 test a_commit_failure_leaves_the_sandbox_stopped_and_publishes_nothing ... ok
 castellan-api: ALERT: clock unavailable: system clock is before the unix epoch; every request refuses until the clock is fixed
-test a_branch_counts_against_both_approval_counts_and_races ... ok
+castellan-api: ALERT: clock unavailable: system clock is before the unix epoch; every request refuses until the clock is fixed
 test a_branch_consumes_an_approval_and_takes_a_lease ... ok
 castellan-api: ALERT: clock unavailable: system clock is before the unix epoch; every request refuses until the clock is fixed
-castellan-api: ALERT: clock unavailable: system clock is before the unix epoch; every request refuses until the clock is fixed
-castellan-api: ALERT: clock unavailable: system clock is before the unix epoch; every request refuses until the clock is fixed
 test a_dead_clock_refuses_instead_of_never_expiring ... ok
-castellan-api: adapter failure: fence_attestation_failed
-castellan-api: adapter failure: injected
-test a_failed_create_and_a_destroy_release_the_lease ... ok
 castellan-api: adapter failure: injected
 castellan-api: adapter failure: injected
-test a_failed_destroy_leaves_a_retryable_row ... ok
+castellan-api: adapter failure: injected
 castellan-api: reconcile: database error: db error
 test a_failed_reconcile_refuses_to_serve ... ok
-castellan-api: adapter failure: injected
+test a_failed_destroy_leaves_a_retryable_row ... ok
+castellan-api: adapter failure: fence_attestation_failed
+test a_failed_create_and_a_destroy_release_the_lease ... ok
+castellan-api: adapter failure: snapshot_committed_restart_failed
 castellan-api: adapter failure: snapshot_failed_sandbox_stopped
+test a_failed_restart_leaves_the_row_stopped ... ok
+test a_failed_snapshot_publishes_nothing_and_restores_the_status ... ok
+castellan-api: adapter failure: injected
 castellan-api: adapter failure: injected
 test a_failed_start_undoes_the_claim_and_a_second_start_reaches_the_backend ... ok
-test a_failed_snapshot_publishes_nothing_and_restores_the_status ... ok
-castellan-api: adapter failure: snapshot_committed_restart_failed
-test a_failed_restart_leaves_the_row_stopped ... ok
 castellan-api: adapter failure: snapshot_failed_sandbox_running
 test a_first_exec_that_loses_the_claim_does_not_exec ... ok
+castellan-api: database error: db error
 castellan-api: adapter failure: fence_attestation_failed
 test a_failed_fence_destroys_the_guest_and_leaves_a_retryable_row ... ok
-castellan-api: database error: db error
+castellan-api: adapter failure: snapshot_failed_sandbox_running
+castellan-api: expired lease ls-hung could not destroy sb-hung: Adapter("adapter call exceeded the deadline")
 test a_multi_byte_argv_with_a_small_cap_does_not_break_the_adapter ... ok
+test a_failed_stop_leaves_the_booted_guest_and_the_row_alone ... ok
 
-thread 'tokio-rt-worker' (87601161) panicked at src/adapter.rs:275:13:
+thread 'tokio-rt-worker' (87629202) panicked at src/adapter.rs:275:13:
 injected adapter panic in destroy
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 castellan-api: expired lease ls-panic could not destroy sb-panic: Adapter("adapter task failed")
 castellan-api: ALERT: 1 expired lease(s) could not destroy their guest: ["sb-panic"]
-castellan-api: adapter failure: snapshot_failed_sandbox_running
-test a_failed_stop_leaves_the_booted_guest_and_the_row_alone ... ok
-castellan-api: expired lease ls-hung could not destroy sb-hung: Adapter("adapter call exceeded the deadline")
 test a_persistent_lease_is_not_swept ... ok
 
-thread 'tokio-rt-worker' (87601161) panicked at src/adapter.rs:275:13:
+thread 'tokio-rt-worker' (87629202) panicked at src/adapter.rs:275:13:
 injected adapter panic in destroy
 castellan-api: expired lease ls-panic could not destroy sb-panic: Adapter("adapter task failed")
 castellan-api: ALERT: 1 expired lease(s) could not destroy their guest: ["sb-panic"]
 test a_panicking_adapter_does_not_stop_the_sweep_loop ... ok
 castellan-api: expired lease ls-hung could not destroy sb-hung: Adapter("adapter call exceeded the deadline")
 castellan-api: ALERT: 1 expired lease(s) could not destroy their guest: ["sb-hung"]
-test a_ready_sandbox_start_moves_the_row_without_starting_a_booted_guest ... ok
 castellan-api: database error: db error
 test a_guest_the_catalog_refuses_is_destroyed ... ok
-test a_lease_that_expires_while_serving_is_revoked_and_destroyed ... ok
+test a_ready_sandbox_start_moves_the_row_without_starting_a_booted_guest ... ok
+test a_foreign_or_unknown_schema_version_is_refused_and_never_reset ... ok
 castellan-api: failed-row sweep could not destroy sb-hung-failed: Adapter("adapter call exceeded the deadline")
 castellan-api: ALERT: 1 failed row(s) could not destroy their guest: ["sb-hung-failed"]
-test a_foreign_or_unknown_schema_version_is_refused_and_never_reset ... ok
-test a_refused_gate_spends_no_key ... ok
-test a_reconciled_row_has_its_guest_stopped ... ok
+test a_lease_that_expires_while_serving_is_revoked_and_destroyed ... ok
 HTTP 404
 HTTP 404
 test a_refused_cli_get_exits_non_zero_and_writes_nothing ... ok
+test a_reconciled_row_has_its_guest_stopped ... ok
+test a_refused_gate_spends_no_key ... ok
 test a_hung_adapter_answers_a_deadline_and_the_server_keeps_serving ... ok
 test a_resource_class_is_validated_at_mint_create_and_branch ... ok
 test a_reused_key_on_a_second_target_is_a_conflict ... ok
 test a_revoked_approval_is_refused_at_use ... ok
 test a_revoked_lease_is_refused_before_it_expires ... ok
-castellan-api: expired lease ls-ecb44850e94213c7 could not destroy sb-4ef9cf526fa2fe84: Adapter("injected")
+castellan-api: expired lease ls-a4b67569ff28040e could not destroy sb-6e97245d4c89422e: Adapter("injected")
 test a_revoked_lease_withdraws_access_and_is_visible ... ok
 castellan-api: another control plane holds this catalog; refusing to start
 test a_second_control_plane_refuses_the_catalog ... ok
 castellan-api: adapter failure: injected
 test a_replay_answers_the_stored_snapshot_and_a_failed_create_frees_its_key ... ok
 test a_snapshot_can_be_branched_after_its_sandbox_is_destroyed ... ok
-test a_request_is_not_answered_while_the_catalog_is_wedged ... ok
 test a_snapshot_of_a_destroyed_row_cleans_up_its_claim ... ok
-test a_snapshot_of_a_running_sandbox_returns_it_to_running ... ok
 test a_snapshot_of_a_ready_sandbox_stops_the_booted_guest_first ... ok
+test a_request_is_not_answered_while_the_catalog_is_wedged ... ok
+test a_snapshot_of_a_running_sandbox_returns_it_to_running ... ok
 test a_snapshot_of_a_snapshotting_row_is_refused_and_spends_nothing ... ok
+test a_snapshot_stops_captures_and_starts_in_that_order ... ok
 test a_snapshot_of_a_stopped_row_does_not_stop_it_again ... ok
 test a_create_past_the_deadline_finishes_in_its_spawned_task ... ok
-test a_snapshot_stops_captures_and_starts_in_that_order ... ok
 test a_snapshot_that_loses_the_claim_captures_nothing ... ok
-test a_start_that_loses_the_claim_does_not_call_the_backend ... ok
-test a_widen_is_tenant_scoped_never_narrows_and_records_who ... ok
 test a_stopped_sandbox_can_be_started_again ... ok
+test a_start_that_loses_the_claim_does_not_call_the_backend ... ok
 test agent_cannot_mint_or_widen_an_approval ... ok
+test a_widen_is_tenant_scoped_never_narrows_and_records_who ... ok
 test a_wrong_secret_for_a_known_token_id_is_refused_without_disclosing_state ... ok
 test an_adapter_deadline_is_a_504 ... ok
 test an_agent_cannot_revoke_a_human_token_but_a_human_can ... ok
-test a_version_one_catalog_is_refused_and_left_alone ... ok
 test an_agent_lists_only_its_own_token ... ok
+test a_version_one_catalog_is_refused_and_left_alone ... ok
 test an_agent_writes_no_approval_row ... ok
-test an_idempotency_key_is_required_and_validated ... ok
-test an_expired_lease_withdraws_access_without_a_sweep ... ok
 castellan-api: adapter failure: injected
 test an_approval_counts_lifetime_and_concurrent_separately ... ok
+test an_expired_lease_withdraws_access_without_a_sweep ... ok
+test an_idempotency_key_is_required_and_validated ... ok
 test an_illegal_transition_is_refused_by_the_route ... ok
-test bootstrap_twice_reuses_the_tenant ... ok
-castellan-api: unfenced guest sb-9ec620a19fa127f4 could not be destroyed
+castellan-api: unfenced guest sb-b4de9834f7fd4317 could not be destroyed
 castellan-api: adapter failure: fence_failed_guest_running
 castellan-api: adapter failure: injected
 test an_unfenced_guest_that_cannot_be_destroyed_is_reported_as_still_running ... ok
-castellan-api: unfenced branch sb-e713b64efe029e8f could not be destroyed
+castellan-api: unfenced branch sb-12e11ad50722fff8 could not be destroyed
 castellan-api: adapter failure: fence_failed_guest_running
 test an_unfenced_branch_that_cannot_be_destroyed_is_reported ... ok
-test bootstrap_writes_the_first_tenant_and_its_token_works ... ok
-castellan-api: expired lease ls-04cef1f53bd8bd25 could not destroy sb-851ff24e621bcc69: Adapter("injected")
-test catalog_has_every_table_the_slice_names ... ok
+test bootstrap_twice_reuses_the_tenant ... ok
+castellan-api: expired lease ls-fdd9209cb1feb281 could not destroy sb-77e229d553fe5c67: Adapter("injected")
 test an_expired_lease_revokes_then_destroys ... ok
+test catalog_has_every_table_the_slice_names ... ok
+test bootstrap_writes_the_first_tenant_and_its_token_works ... ok
 HTTP 404
 test cli_creates_execs_and_shows_a_sandbox_over_real_http ... ok
 test lifecycle_edges_are_exactly_the_concept_state_diagram ... ok
 test cross_tenant_lookups_are_tenant_scoped ... ok
+test cross_tenant_snapshot_branch_file_and_lease_are_refused ... ok
 test health_reports_a_dead_catalog ... ok
 test duplicate_create_returns_the_same_sandbox_and_a_changed_payload_is_refused ... ok
-test cross_tenant_snapshot_branch_file_and_lease_are_refused ... ok
 test invalid_ttls_and_approval_limits_are_named ... ok
 test image_publication_requires_human_approval_and_is_single_use ... ok
-test lists_are_bounded_and_page_by_cursor ... ok
 test mint_refuses_impersonation_and_an_agent_without_an_expiry ... ok
-test missing_duplicate_malformed_unknown_expired_and_revoked_credentials_refuse ... ok
+test lists_are_bounded_and_page_by_cursor ... ok
 test one_active_lease_per_sandbox ... ok
 test oversized_body_and_unknown_routes_are_errors ... ok
+test missing_duplicate_malformed_unknown_expired_and_revoked_credentials_refuse ... ok
 test persistent_create_is_refused_until_a7 ... ok
 test restart_mid_create_reconciles_without_leaking_a_guest ... ok
-castellan-api: stop of reconciled row sb-serve: NotFound
 test health_waits_for_the_startup_reconcile ... ok
+castellan-api: stop of reconciled row sb-serve: NotFound
 test serve_reconciles_before_it_answers ... ok
 castellan-api: ALERT: sweep: expired lease(s) could not destroy their guest: clock unavailable: injected dead clock
 castellan-api: startup sweep: clock unavailable: injected dead clock
@@ -239,20 +239,20 @@ test the_cli_answers_the_approval_contract ... ok
 test the_exec_cap_and_argument_length_are_observed ... ok
 castellan-api: failed-row sweep could not destroy sb-f1: Adapter("injected")
 test the_route_guards_are_exercised ... ok
-test the_same_key_from_another_principal_creates_its_own_resource ... ok
 test the_catalog_carries_the_gate_keys_and_the_ceiling_checks ... ok
+test the_same_key_from_another_principal_creates_its_own_resource ... ok
 test token_issue_use_and_revoke ... ok
-test ttl_is_bounded_by_the_approval_and_unknown_fields_are_refused ... ok
 test the_failed_row_sweep_retries_a_failure_and_closes_a_clean_row ... ok
-test wrong_tenant_read_exec_and_delete_are_refused_as_not_found ... ok
+test ttl_is_bounded_by_the_approval_and_unknown_fields_are_refused ... ok
 test two_reservations_cannot_double_spend_an_approval ... ok
+test wrong_tenant_read_exec_and_delete_are_refused_as_not_found ... ok
 test the_listener_accepts_nothing_until_the_startup_sweep_finishes ... ok
 test a_hung_sweep_call_is_bounded ... ok
 test a_start_past_the_deadline_still_undoes_its_claim ... ok
 test a_snapshot_and_a_branch_past_the_deadline_finish_and_replay ... ok
 test the_shipped_listener_uses_the_m7_limits ... ok
 
-test result: ok. 105 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.97s
+test result: ok. 105 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.96s
 
    Doc-tests castellan_api
 
@@ -264,7 +264,7 @@ rc=0
 throwaway Postgres stopped; private run directory will be removed
 + cargo zigbuild --locked --release --target x86_64-unknown-linux-gnu
    Compiling castellan-api v0.1.0 (/Users/rpw/castellan-work/api)
-    Finished `release` profile [optimized] target(s) in 6.52s
+    Finished `release` profile [optimized] target(s) in 6.66s
 rc=0
 exit=0
 transport_exit=0

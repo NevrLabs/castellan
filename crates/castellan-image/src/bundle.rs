@@ -57,8 +57,10 @@ impl PlatformMeta {
                 self.boot_mode
             )));
         }
-        if !valid_name(&self.kernel_name) {
-            return Err(Error::new("invalid kernel_name"));
+        if !valid_name(&self.kernel_name)
+            || matches!(self.kernel_name.as_str(), "root.raw" | "platform.json")
+        {
+            return Err(Error::new("invalid or reserved kernel_name"));
         }
         if !valid_sha256(&self.kernel_sha256) {
             return Err(Error::new("invalid kernel_sha256"));
@@ -94,14 +96,18 @@ fn valid_mac(mac: &str) -> bool {
             .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// Pack `meta` and the kernel file at `kernel_path` into a bundle file at `out_path`.
-/// Streams the kernel file and verifies its exact size and SHA-256 against `meta`.
+/// Pack `meta` and the kernel file at `kernel_path` into a new bundle file at `out_path`
+/// (`O_CREAT | O_EXCL`, mode `0600` — never follows symlinks). Streams the kernel file and
+/// verifies its exact size and SHA-256 against `meta`. Removes `out_path` on any error.
 /// Returns the bundle's `(size, sha256)`.
 pub fn pack_platform_bundle(
     meta: &PlatformMeta,
     kernel_path: &Path,
     out_path: &Path,
 ) -> Result<(u64, String)> {
+    use std::fs::OpenOptions;
+    use std::os::unix::fs::OpenOptionsExt;
+
     meta.validate()?;
     let kmeta = std::fs::symlink_metadata(kernel_path)?;
     if !kmeta.file_type().is_file() {
@@ -113,59 +119,69 @@ pub fn pack_platform_bundle(
     }
 
     let mut kf = File::open(kernel_path)?;
-    let mut out = File::create(out_path)?;
-    let mut bundle_hasher = Sha256::new();
-    let mut kernel_hasher = Sha256::new();
-    let mut total_written: u64 = 0;
+    let mut out = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(out_path)?;
 
-    let mut write_chunk = |bytes: &[u8]| -> Result<()> {
-        out.write_all(bytes)?;
-        bundle_hasher.update(bytes);
-        total_written = total_written
-            .checked_add(bytes.len() as u64)
-            .ok_or_else(|| Error::new("bundle size overflow"))?;
-        Ok(())
-    };
+    let res = (|| -> Result<(u64, String)> {
+        let mut bundle_hasher = Sha256::new();
+        let mut kernel_hasher = Sha256::new();
+        let mut total_written: u64 = 0;
 
-    write_chunk(MAGIC)?;
-    write_chunk(&(json.len() as u32).to_be_bytes())?;
-    write_chunk(&json)?;
-    write_chunk(&meta.kernel_size.to_be_bytes())?;
+        let mut write_chunk = |bytes: &[u8]| -> Result<()> {
+            out.write_all(bytes)?;
+            bundle_hasher.update(bytes);
+            total_written = total_written
+                .checked_add(bytes.len() as u64)
+                .ok_or_else(|| Error::new("bundle size overflow"))?;
+            Ok(())
+        };
 
-    let mut buf = vec![0u8; 256 * 1024];
-    let mut kernel_read: u64 = 0;
-    loop {
-        let n = kf.read(&mut buf)?;
-        if n == 0 {
-            break;
+        write_chunk(MAGIC)?;
+        write_chunk(&(json.len() as u32).to_be_bytes())?;
+        write_chunk(&json)?;
+        write_chunk(&meta.kernel_size.to_be_bytes())?;
+
+        let mut buf = vec![0u8; 256 * 1024];
+        let mut kernel_read: u64 = 0;
+        loop {
+            let n = kf.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            kernel_read = kernel_read
+                .checked_add(n as u64)
+                .ok_or_else(|| Error::new("kernel size overflow"))?;
+            if kernel_read > MAX_KERNEL_BYTES {
+                return Err(Error::new("kernel exceeds MAX_KERNEL_BYTES"));
+            }
+            kernel_hasher.update(&buf[..n]);
+            write_chunk(&buf[..n])?;
         }
-        kernel_read = kernel_read
-            .checked_add(n as u64)
-            .ok_or_else(|| Error::new("kernel size overflow"))?;
-        if kernel_read > MAX_KERNEL_BYTES {
-            let _ = std::fs::remove_file(out_path);
-            return Err(Error::new("kernel exceeds MAX_KERNEL_BYTES"));
+        if kernel_read != meta.kernel_size {
+            return Err(Error::new(format!(
+                "kernel file size {kernel_read} != metadata kernel_size {}",
+                meta.kernel_size
+            )));
         }
-        kernel_hasher.update(&buf[..n]);
-        write_chunk(&buf[..n])?;
-    }
-    if kernel_read != meta.kernel_size {
+        let ksha = hex_encode(&kernel_hasher.finalize());
+        if ksha != meta.kernel_sha256 {
+            return Err(Error::new(format!(
+                "kernel sha256 {ksha} != metadata kernel_sha256 {}",
+                meta.kernel_sha256
+            )));
+        }
+        out.sync_all()?;
+        Ok((total_written, hex_encode(&bundle_hasher.finalize())))
+    })();
+
+    if res.is_err() {
+        drop(out);
         let _ = std::fs::remove_file(out_path);
-        return Err(Error::new(format!(
-            "kernel file size {kernel_read} != metadata kernel_size {}",
-            meta.kernel_size
-        )));
     }
-    let ksha = hex_encode(&kernel_hasher.finalize());
-    if ksha != meta.kernel_sha256 {
-        let _ = std::fs::remove_file(out_path);
-        return Err(Error::new(format!(
-            "kernel sha256 {ksha} != metadata kernel_sha256 {}",
-            meta.kernel_sha256
-        )));
-    }
-    out.sync_all()?;
-    Ok((total_written, hex_encode(&bundle_hasher.finalize())))
+    res
 }
 
 /// Unpack a platform bundle at `bundle_path`, verifying bounds, magic, metadata, exact kernel

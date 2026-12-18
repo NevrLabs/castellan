@@ -6,9 +6,10 @@
 //! loading credentials or spawning workers.
 
 use std::io::Write;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 static LOGGER: CustodyLogger = CustodyLogger;
+static INSTALL_LOCK: Mutex<()> = Mutex::new(());
 static INSTALLED: OnceLock<()> = OnceLock::new();
 
 struct CustodyLogger;
@@ -47,14 +48,18 @@ impl log::Log for CustodyLogger {
 
 /// Install the process-wide S-01 panic hook and `reqsign*` info-capped logger.
 ///
-/// Safe to call once at process start before loading credentials. Subsequent calls are no-ops.
-/// Returns `Err` if another logger was already installed before custody could be established.
+/// Serialized so concurrent startup calls are atomic and idempotent. Returns `Err` if another
+/// logger was already installed before custody could be established (the panic hook remains
+/// installed, failing closed).
 pub fn install_custody(max_level: log::LevelFilter) -> crate::Result<()> {
+    let _guard = INSTALL_LOCK
+        .lock()
+        .map_err(|_| crate::Error::new("S-01 custody lock poisoned"))?;
     if INSTALLED.get().is_some() {
         return Ok(());
     }
-    // Install the panic hook first so even a failure during startup never dumps payloads.
-    // Emits ONLY thread name and source location — never `info.payload()`.
+    // Install the panic hook first so even a failure during startup never dumps payloads
+    // or backtraces (ignores RUST_BACKTRACE). Emits ONLY thread name and source location.
     std::panic::set_hook(Box::new(|info| {
         let thread = std::thread::current();
         let name = thread.name().unwrap_or("<unnamed>");
@@ -75,7 +80,9 @@ pub fn install_custody(max_level: log::LevelFilter) -> crate::Result<()> {
     Ok(())
 }
 
-/// Verify at runtime that `reqsign_core::api` debug logging is blocked.
+/// Verify at runtime that custody was installed and `reqsign_core::api` debug/trace logging is
+/// blocked. Note: Rust provides no API to inspect whether a third-party dependency later replaced
+/// the global panic hook, so binaries must not permit dependencies to call `std::panic::set_hook`.
 pub fn custody_active() -> bool {
     INSTALLED.get().is_some()
         && !log::log_enabled!(target: "reqsign_core::api", log::Level::Debug)

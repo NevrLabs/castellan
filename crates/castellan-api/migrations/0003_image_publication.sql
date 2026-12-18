@@ -21,13 +21,16 @@ create table publication_approval (
   consumed_at                  bigint,
   created_at                   bigint not null,
   unique (tenant_id, id),
-  foreign key (tenant_id, issued_by)   references principal (tenant_id, id),
-  foreign key (tenant_id, snapshot_id) references snapshot (tenant_id, id)
+  constraint publication_approval_issued_by_fk
+    foreign key (tenant_id, issued_by)   references principal (tenant_id, id),
+  constraint publication_approval_snapshot_fk
+    foreign key (tenant_id, snapshot_id) references snapshot (tenant_id, id)
 );
 
 -- Bootstrap seed images have all three publication columns NULL; every image published from a
--- snapshot must carry its source snapshot (the implicit pin), its human publication approval,
--- and the publishing principal. No ungated snapshot-to-image publication can be stored.
+-- snapshot must carry its source snapshot (the implicit pin), its unique publication approval,
+-- and the publishing principal. Human issuer and snapshot/name matching are enforced inside
+-- `Db::publish_image` under `for update of pa`.
 alter table image
   add column source_snapshot_id text,
   add column publication_approval_id text,
@@ -36,6 +39,8 @@ alter table image
     foreign key (tenant_id, source_snapshot_id) references snapshot (tenant_id, id),
   add constraint image_publication_approval_fk
     foreign key (tenant_id, publication_approval_id) references publication_approval (tenant_id, id),
+  add constraint image_publication_approval_unique
+    unique (tenant_id, publication_approval_id),
   add constraint image_published_by_fk
     foreign key (tenant_id, published_by) references principal (tenant_id, id),
   add constraint image_publication_fields_consistent

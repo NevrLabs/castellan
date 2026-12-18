@@ -6788,7 +6788,98 @@ async fn image_publication_requires_human_approval_and_is_single_use() {
     assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(body["error"], "publication_approval_expired");
 
-    // 10. Two concurrent publish requests racing on one grant consume it exactly once.
+    // 10. Cross-tenant publish, revoke, and delete are all refused; agent-issued DB row is
+    // refused with `publication_approval_not_human`.
+    let (st, xt_grant) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/approvals/publications",
+            Some(&fx.human),
+            Some(json!({
+                "snapshot_id": snap_id,
+                "image_name": "ubuntu-24.04-xt",
+                "secrets_warning_acknowledged": true,
+                "expires_at": expires,
+            })),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{xt_grant}");
+    let xt_id = id(&xt_grant);
+
+    // Other tenant cannot revoke or use tenant-1's publication grant.
+    let (st, _) = send(
+        &app,
+        request(
+            "DELETE",
+            &format!("/v1/approvals/publications/{xt_id}"),
+            Some(&fx.other),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, body) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/images/publish",
+            Some(&fx.other),
+            Some(json!({
+                "snapshot_id": snap_id,
+                "name": "ubuntu-24.04-xt",
+                "approval": xt_id,
+            })),
+            Some("k-pub-xt"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], "publication_approval_invalid");
+
+    // Other tenant cannot delete tenant-1's image.
+    let (st, _) = send(
+        &app,
+        request("DELETE", "/v1/images/img-1", Some(&fx.other), None, None),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Hand-inserted agent-issued publication approval row is refused at publish time.
+    let raw_c = raw(&url).await;
+    raw_c
+        .execute(
+            "insert into publication_approval
+               (id, tenant_id, issued_by, snapshot_id, image_name,
+                secrets_warning_acknowledged, expires_at, created_at)
+             values ('pub-agent-row', 't1', 'p-agent', $1, 'ubuntu-24.04-agent-row', true, $2, 1)",
+            &[&snap_id, &expires],
+        )
+        .await
+        .unwrap();
+    let (st, body) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/images/publish",
+            Some(&fx.human),
+            Some(json!({
+                "snapshot_id": snap_id,
+                "name": "ubuntu-24.04-agent-row",
+                "approval": "pub-agent-row",
+            })),
+            Some("k-pub-agent-row"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], "publication_approval_not_human");
+
+    // 11. Two concurrent publish requests over TWO independent Postgres connections racing on
+    // one grant contend on `for update of pa` and consume the grant exactly once (m10).
     let (st, race_grant) = send(
         &app,
         request(
@@ -6807,8 +6898,12 @@ async fn image_publication_requires_human_approval_and_is_single_use() {
     .await;
     assert_eq!(st, StatusCode::CREATED, "{race_grant}");
     let race_id = id(&race_grant);
+    let app_conn_a =
+        castellan_api::http::router(Db::open(&url).await.unwrap(), Arc::new(FakeAdapter::new()));
+    let app_conn_b =
+        castellan_api::http::router(Db::open(&url).await.unwrap(), Arc::new(FakeAdapter::new()));
     let r1 = send(
-        &app,
+        &app_conn_a,
         request(
             "POST",
             "/v1/images/publish",
@@ -6822,7 +6917,7 @@ async fn image_publication_requires_human_approval_and_is_single_use() {
         ),
     );
     let r2 = send(
-        &app,
+        &app_conn_b,
         request(
             "POST",
             "/v1/images/publish",

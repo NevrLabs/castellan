@@ -1,0 +1,120 @@
+mode=gate
++ date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version
+Fri Dec 18 04:17:00 UTC 2026
+26.6.2
+arm64
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+binary: rustc
+commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+commit-date: 2026-11-09
+host: aarch64-apple-darwin
+release: 1.100.0
+LLVM version: 23.1.5
+cargo 1.100.0 (3acc79c0c 2026-11-05)
+cargo-zigbuild 0.24.1
+0.17.1
+rc=0
++ shasum -a 256 Cargo.toml Cargo.lock src/*.rs src/bin/*.rs tests/*.rs gate.sh ../castellan-store/Cargo.toml ../castellan-store/Cargo.lock ../castellan-store/src/lib.rs
+52644b8ad951b1fe9f46eee4f7a01ce006167e875dff17864f24b440e4ad7a20  Cargo.toml
+90e51549865f5020b1e492174bd50ab6e2d539f7b15d63556a538d7d37b97c5b  Cargo.lock
+6b41d2d00e51a2c5eb95ac0cddd9a7b9f9365637793e50b05c0fa9c0bd6fea2c  src/bundle.rs
+1e317ce9e7b8080333921916674bdaddd985768e1f70268001c95aff9c0eb0de  src/custody.rs
+2c4f9c36db79e9dfc27d975907a06749a29639cbb3fda3f514fc2802d82dd1bb  src/interim.rs
+a51d4291dfe484af8c312b0dae78ee88ec7d47a6e7a030a13fd46df9e2a2b3d3  src/lib.rs
+5b2760ed084e80553e34becc08e1a003beb4980ab923745fce45eff71f3d833c  src/pins.rs
+a26dc68355e781210a4bea506627f48cdce4738a6616f2dc1ec004b0f0e1c2bc  src/pipeline.rs
+def6fd056c5593a9084caadf0d48410a8afd7fcb44fab7d50fde20c1df4c2b93  src/bin/custody_probe.rs
+2fdd848f2a2f30cbffd4a8ea9a32a30dcf1b6567a66e290c80eb628d17aa395a  tests/a2_store.rs
+58aec42a6435e0178abd6ac1e2bfeeab13ee4ff5e3aee20e0de54ed685d76477  gate.sh
+9c73aaa9a12749a7033e632ee639a6ec54cfc554db5a7241e25e2b9a6638060a  ../castellan-store/Cargo.toml
+c8932902118666592a2f304abdebca9931bc2212d1e6606b897ca58e32693e53  ../castellan-store/Cargo.lock
+98752f227c6e0789a993b822c2408301dc61054b7fe782fe77318b236336809e  ../castellan-store/src/lib.rs
+rc=0
++ cargo fmt --check
+rc=0
++ cargo clippy --locked --all-targets -- -D warnings
+    Checking castellan-image v0.1.0 (/Users/rpw/castellan-work/castellan-image)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.93s
+rc=0
+seaweedfs multi-tenant buckets create: ok
++ cargo test --locked --release --no-fail-fast -- --include-ignored --nocapture
+   Compiling castellan-image v0.1.0 (/Users/rpw/castellan-work/castellan-image)
+    Finished `release` profile [optimized] target(s) in 3.27s
+     Running unittests src/lib.rs (target/release/build/castellan-image/dca1679aec100fc8/out/castellan_image-dca1679aec100fc8)
+
+running 7 tests
+test custody::tests::reqsign_debug_and_trace_are_blocked ... ok
+test pins::tests::upstream_pins_have_valid_format ... ok
+test pins::tests::assembly_plan_refuses_relative_and_traversal_paths ... ok
+test pins::tests::assembly_plan_strips_ssh_and_uses_no_mount ... ok
+test pins::tests::verify_pin_accepts_exact_and_refuses_corrupt_or_truncated ... ok
+test interim::tests::refuses_unconfirmed_or_unacknowledged_publish_and_roundtrips_atomically ... ok
+test bundle::tests::pack_and_unpack_round_trip_and_reject_tamper ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running unittests src/bin/custody_probe.rs (target/release/build/castellan-image/33e34b8124c6f868/out/custody_probe-33e34b8124c6f868)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/a2_store.rs (target/release/build/castellan-image/75e11fc23ca4a895/out/a2_store-75e11fc23ca4a895)
+
+running 2 tests
+
+=== A2-0 init tenant-a and tenant-b repositories
+castellan [WARN opendal::services]: service=s3 name=tenant-a path=config: stat failed NotFound (persistent) at stat, context: { service_operation: HeadObject, uri: http://127.0.0.1:18333/tenant-a/repo/config, response: Parts { status: 404, version: HTTP/1.1, headers: {"accept-ranges": "bytes", "content-length": "272", "content-type": "application/xml", "server": "SeaweedFS 30GB 4.54", "vary": "Origin", "x-amz-request-id": "18F23E0F06544210DB823965", "date": "Fri, 18 Dec 2026 04:17:15 GMT"} }, service: s3, path: config }
+test s01_subprocess_custody_redacts_panic_and_blocks_reqsign_debug ... ok
+castellan [WARN opendal::services]: service=s3 name=tenant-b path=config: stat failed NotFound (persistent) at stat, context: { service_operation: HeadObject, uri: http://127.0.0.1:18333/tenant-b/repo/config, response: Parts { status: 404, version: HTTP/1.1, headers: {"accept-ranges": "bytes", "content-length": "272", "content-type": "application/xml", "server": "SeaweedFS 30GB 4.54", "vary": "Origin", "x-amz-request-id": "18F23E0F2B0C4468E72A3EC5", "date": "Fri, 18 Dec 2026 04:17:16 GMT"} }, service: s3, path: config }
+
+=== A2-1 corrupted download refused before build or store write
+ASSERT PASS: corrupted squashfs refused before store write
+ASSERT PASS: corrupted kernel refused before store write
+
+=== A2-2 capture, publish, wipe local state, restore from S3 alone
+ASSERT PASS: wiped local build dir and restored byte-identical image from S3
+
+=== A2-3 partial failure -> recorded orphans only reconciled (in-flight preserved)
+castellan [WARN rustic_core::progress]: error: archival : Error: Error while backing up ``
+Failed to read from reader in iterator (kind: related to input/output operations): caused by: injected platform member upload failure
+ASSERT PASS: partial failure published nothing; only recorded orphans reconciled; in-flight preserved
+
+=== A2-4 corrupt/tampered restore leaves no partial file at final path
+ASSERT PASS: failed restore cleaned up staging and left no partial target
+
+=== A2-5 multi-tenant S3 credential isolation (real SeaweedFS)
+MEASURED (M2, SeaweedFS 4.54): node-a Write:tenant-a same-tenant forget => PERMITTED (SeaweedFS bundles DeleteObject under Write; same-tenant delete separation requires R2/IAM split)
+castellan [WARN opendal::services]: service=s3 name=tenant-a path=config: stat failed PermissionDenied (persistent) at stat, context: { service_operation: HeadObject, uri: http://127.0.0.1:18333/tenant-a/repo/config, response: Parts { status: 403, version: HTTP/1.1, headers: {"accept-ranges": "bytes", "content-length": "256", "content-type": "application/xml", "server": "SeaweedFS 30GB 4.54", "vary": "Origin", "x-amz-request-id": "18F23E104032E7B00F72DF97", "date": "Fri, 18 Dec 2026 04:17:20 GMT"} }, service: s3, path: config }
+ASSERT PASS: wrong-tenant S3 credential refused on open
+castellan [WARN opendal::services]: service=s3 name=tenant-b path=config: stat failed PermissionDenied (persistent) at stat, context: { service_operation: HeadObject, uri: http://127.0.0.1:18333/tenant-b/repo/config, response: Parts { status: 403, version: HTTP/1.1, headers: {"accept-ranges": "bytes", "content-length": "256", "content-type": "application/xml", "server": "SeaweedFS 30GB 4.54", "vary": "Origin", "x-amz-request-id": "18F23E1040384E80CF9AC089", "date": "Fri, 18 Dec 2026 04:17:20 GMT"} }, service: s3, path: config }
+castellan [WARN opendal::services]: service=s3 name=tenant-b path=config: stat failed PermissionDenied (persistent) at stat, context: { service_operation: HeadObject, uri: http://127.0.0.1:18333/tenant-b/sneaky/config, response: Parts { status: 403, version: HTTP/1.1, headers: {"accept-ranges": "bytes", "content-length": "260", "content-type": "application/xml", "server": "SeaweedFS 30GB 4.54", "vary": "Origin", "x-amz-request-id": "18F23E10403C7500BD37FB6F", "date": "Fri, 18 Dec 2026 04:17:20 GMT"} }, service: s3, path: config }
+castellan [WARN opendal::services]: service=s3 name=tenant-b deleted=1: delete failed PermissionDenied (persistent) at delete, context: { service_operation: DeleteObject, uri: http://127.0.0.1:18333/tenant-b/repo/snapshots/3a5777289e32d31813e74a1629193048e1819f92b6fb648863ce319757cfa389, response: Parts { status: 403, version: HTTP/1.1, headers: {"accept-ranges": "bytes", "content-length": "392", "content-type": "application/xml", "server": "SeaweedFS 30GB 4.54", "vary": "Origin", "x-amz-request-id": "18F23E1040411498D3447514", "date": "Fri, 18 Dec 2026 04:17:20 GMT"} }, service: s3, deleted: 0 } => S3Error { code: "AccessDenied", message: "Access Denied.", resource: "/tenant-b/repo/snapshots/3a5777289e32d31813e74a1629193048e1819f92b6fb648863ce319757cfa389", request_id: "18F23E1040411498D3447514" }
+ASSERT PASS: node-a credential refused open/init/direct-DELETE on tenant-b bucket
+castellan [WARN opendal::services]: service=s3 name=shared-tenants path=config: stat failed NotFound (persistent) at stat, context: { service_operation: HeadObject, uri: http://127.0.0.1:18333/shared-tenants/tenant-a/config, response: Parts { status: 404, version: HTTP/1.1, headers: {"accept-ranges": "bytes", "content-length": "292", "content-type": "application/xml", "server": "SeaweedFS 30GB 4.54", "vary": "Origin", "x-amz-request-id": "18F23E104ABE17E05757A8A0", "date": "Fri, 18 Dec 2026 04:17:20 GMT"} }, service: s3, path: config }
+castellan [WARN opendal::services]: service=s3 name=shared-tenants path=config: stat failed NotFound (persistent) at stat, context: { service_operation: HeadObject, uri: http://127.0.0.1:18333/shared-tenants/tenant-b/config, response: Parts { status: 404, version: HTTP/1.1, headers: {"accept-ranges": "bytes", "content-length": "292", "content-type": "application/xml", "server": "SeaweedFS 30GB 4.54", "vary": "Origin", "x-amz-request-id": "18F23E10628ABEA007645600", "date": "Fri, 18 Dec 2026 04:17:21 GMT"} }, service: s3, path: config }
+castellan [WARN opendal::services]: service=s3 name=shared-tenants path=config: stat failed PermissionDenied (persistent) at stat, context: { service_operation: HeadObject, uri: http://127.0.0.1:18333/shared-tenants/tenant-b/config, response: Parts { status: 403, version: HTTP/1.1, headers: {"accept-ranges": "bytes", "content-length": "276", "content-type": "application/xml", "server": "SeaweedFS 30GB 4.54", "vary": "Origin", "x-amz-request-id": "18F23E10795B754873AEA834", "date": "Fri, 18 Dec 2026 04:17:21 GMT"} }, service: s3, path: config }
+castellan [WARN opendal::services]: service=s3 name=shared-tenants path=config: stat failed PermissionDenied (persistent) at stat, context: { service_operation: HeadObject, uri: http://127.0.0.1:18333/shared-tenants/tenant-b/sub/config, response: Parts { status: 403, version: HTTP/1.1, headers: {"accept-ranges": "bytes", "content-length": "284", "content-type": "application/xml", "server": "SeaweedFS 30GB 4.54", "vary": "Origin", "x-amz-request-id": "18F23E107960768855B08857", "date": "Fri, 18 Dec 2026 04:17:21 GMT"} }, service: s3, path: config }
+castellan [WARN opendal::services]: service=s3 name=shared-tenants path=snapshots/eeedc3f89ac7f3d03a54c3710d2585d610dd76aec637496ce259f7279b03dfea range=0-: read failed PermissionDenied (persistent) at read, context: { service_operation: GetObject, uri: http://127.0.0.1:18333/shared-tenants/tenant-b/snapshots/eeedc3f89ac7f3d03a54c3710d2585d610dd76aec637496ce259f7279b03dfea, response: Parts { status: 403, version: HTTP/1.1, headers: {"accept-ranges": "bytes", "content-length": "412", "content-type": "application/xml", "server": "SeaweedFS 30GB 4.54", "vary": "Origin", "x-amz-request-id": "18F23E107964F6E0C59FB0A6", "date": "Fri, 18 Dec 2026 04:17:21 GMT"} }, service: s3, path: snapshots/eeedc3f89ac7f3d03a54c3710d2585d610dd76aec637496ce259f7279b03dfea, range: 0- } => S3Error { code: "AccessDenied", message: "Access Denied.", resource: "/shared-tenants/tenant-b/snapshots/eeedc3f89ac7f3d03a54c3710d2585d610dd76aec637496ce259f7279b03dfea", request_id: "18F23E107964F6E0C59FB0A6" }
+castellan [WARN opendal::services]: service=s3 name=shared-tenants path=snapshots/ listed=0: list failed PermissionDenied (persistent) at list, context: { service_operation: ListObjectsV2, uri: http://127.0.0.1:18333/shared-tenants?list-type=2&prefix=tenant-b/snapshots/, response: Parts { status: 403, version: HTTP/1.1, headers: {"accept-ranges": "bytes", "content-length": "234", "content-type": "application/xml", "server": "SeaweedFS 30GB 4.54", "vary": "Origin", "x-amz-request-id": "18F23E1079680FD84B3A66BE", "date": "Fri, 18 Dec 2026 04:17:21 GMT"} }, service: s3, path: snapshots/, listed: 0 } => S3Error { code: "AccessDenied", message: "Access Denied.", resource: "/shared-tenants", request_id: "18F23E1079680FD84B3A66BE" }
+castellan [ERROR rustic_backend::opendal]: error listing Snapshot: PermissionDenied (persistent) at list, context: { service_operation: ListObjectsV2, uri: http://127.0.0.1:18333/shared-tenants?list-type=2&prefix=tenant-b/snapshots/, response: Parts { status: 403, version: HTTP/1.1, headers: {"accept-ranges": "bytes", "content-length": "234", "content-type": "application/xml", "server": "SeaweedFS 30GB 4.54", "vary": "Origin", "x-amz-request-id": "18F23E1079680FD84B3A66BE", "date": "Fri, 18 Dec 2026 04:17:21 GMT"} }, service: s3, path: snapshots/, listed: 0 } => S3Error { code: "AccessDenied", message: "Access Denied.", resource: "/shared-tenants", request_id: "18F23E1079680FD84B3A66BE" }
+castellan [WARN opendal::services]: service=s3 name=shared-tenants deleted=1: delete failed PermissionDenied (persistent) at delete, context: { service_operation: DeleteObject, uri: http://127.0.0.1:18333/shared-tenants/tenant-b/snapshots/eeedc3f89ac7f3d03a54c3710d2585d610dd76aec637496ce259f7279b03dfea, response: Parts { status: 403, version: HTTP/1.1, headers: {"accept-ranges": "bytes", "content-length": "412", "content-type": "application/xml", "server": "SeaweedFS 30GB 4.54", "vary": "Origin", "x-amz-request-id": "18F23E10796B6F2061A1EAF4", "date": "Fri, 18 Dec 2026 04:17:21 GMT"} }, service: s3, deleted: 0 } => S3Error { code: "AccessDenied", message: "Access Denied.", resource: "/shared-tenants/tenant-b/snapshots/eeedc3f89ac7f3d03a54c3710d2585d610dd76aec637496ce259f7279b03dfea", request_id: "18F23E10796B6F2061A1EAF4" }
+ASSERT PASS: wrong-prefix S3 credential refused open/init/direct-GET/list/direct-DELETE outside tenant prefix
+test a2_image_pipeline_and_tenant_isolation ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.58s
+
+   Doc-tests castellan_image
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+rc=0
+seaweedfs stopped; private run directory will be removed
++ cargo zigbuild --locked --release --target x86_64-unknown-linux-gnu
+   Compiling castellan-image v0.1.0 (/Users/rpw/castellan-work/castellan-image)
+    Finished `release` profile [optimized] target(s) in 4.38s
+rc=0
+exit=0
+transport_exit=0

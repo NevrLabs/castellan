@@ -459,9 +459,25 @@ impl Db {
                                  on a.attrelid = c.confrelid and a.attnum = k.attnum)
                             = array['tenant_id', 'id'])
                     and exists (select 1 from pg_constraint
+                                where conname = 'image_publication_approval_unique'
+                                  and contype = 'u'
+                                  and conrelid = 'image'::regclass)
+                    and exists (select 1 from pg_constraint
                                 where conname = 'image_publication_fields_consistent'
                                   and contype = 'c'
-                                  and conrelid = 'image'::regclass)",
+                                  and conrelid = 'image'::regclass
+                                  and pg_get_constraintdef(oid) like '%publication_approval_id%'
+                                  and pg_get_constraintdef(oid) like '%source_snapshot_id%')
+                    and exists (select 1 from pg_constraint
+                                where conname = 'publication_approval_issued_by_fk'
+                                  and contype = 'f'
+                                  and conrelid = 'publication_approval'::regclass
+                                  and confrelid = 'principal'::regclass)
+                    and exists (select 1 from pg_constraint
+                                where conname = 'publication_approval_snapshot_fk'
+                                  and contype = 'f'
+                                  and conrelid = 'publication_approval'::regclass
+                                  and confrelid = 'snapshot'::regclass)",
                 &[],
             )
             .await
@@ -1665,7 +1681,13 @@ impl Db {
             ],
         )
         .await
-        .map_err(db)?;
+        .map_err(|e| {
+            if e.code() == Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION) {
+                Error::Conflict("image_already_exists")
+            } else {
+                db(e)
+            }
+        })?;
         tx.commit().await.map_err(db)?;
         Ok(Reserve::New)
     }
