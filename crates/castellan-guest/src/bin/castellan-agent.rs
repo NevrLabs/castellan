@@ -46,9 +46,12 @@ fn main() {
         .ok()
         .and_then(|p| p.parse::<u32>().ok())
         .unwrap_or(1024);
-    let mut machine_id_path = std::env::var_os("CASTELLAN_MACHINE_ID_PATH").map(PathBuf::from);
-    let mut agent_identity_path =
-        std::env::var_os("CASTELLAN_AGENT_IDENTITY_PATH").map(PathBuf::from);
+    let mut machine_id_path = std::env::var_os("CASTELLAN_MACHINE_ID_PATH")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let mut agent_identity_path = std::env::var_os("CASTELLAN_AGENT_IDENTITY_PATH")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--port" {
@@ -82,10 +85,24 @@ fn main() {
     }
 
     let hooks = match (machine_id_path, agent_identity_path) {
-        (Some(m), Some(a)) => AgentHooks::File(FileIdentityHooks {
-            machine_id_path: m,
-            agent_identity_path: a,
-        }),
+        (Some(m), Some(a)) => {
+            let valid = |p: &std::path::Path| {
+                p.is_absolute()
+                    && !p
+                        .components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir))
+            };
+            if !valid(&m) || !valid(&a) || m == a {
+                eprintln!(
+                    "castellan-agent: identity paths must be distinct absolute paths without '..'"
+                );
+                std::process::exit(2);
+            }
+            AgentHooks::File(FileIdentityHooks {
+                machine_id_path: m,
+                agent_identity_path: a,
+            })
+        }
         (None, None) => AgentHooks::Unwired(Unwired),
         _ => {
             eprintln!(

@@ -598,9 +598,9 @@ pub fn reconcile_orphans(
 }
 
 /// Generate a fresh locally-administered unicast MAC address from `/dev/urandom`, distinct
-/// from `avoid_mac` if provided.
-fn generate_fresh_mac(avoid_mac: Option<&str>) -> Result<String> {
-    for _ in 0..16 {
+/// from every MAC in `avoid` (parent MAC plus every already-recorded branch MAC).
+fn generate_fresh_mac(avoid: &BTreeSet<String>) -> Result<String> {
+    for _ in 0..32 {
         let mut raw = [0u8; 6];
         File::open("/dev/urandom")?.read_exact(&mut raw)?;
         // Set locally administered bit (0x02), clear multicast bit (0x01).
@@ -609,7 +609,7 @@ fn generate_fresh_mac(avoid_mac: Option<&str>) -> Result<String> {
             "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
             raw[0], raw[1], raw[2], raw[3], raw[4], raw[5]
         );
-        if valid_local_unicast_mac(&mac) && avoid_mac != Some(mac.as_str()) {
+        if valid_local_unicast_mac(&mac) && !avoid.contains(&mac) {
             return Ok(mac);
         }
     }
@@ -655,12 +655,12 @@ pub fn capture_isolate_snapshot(
             "invalid snapshot capture identifiers or timestamp",
         ));
     }
-    if !catalog.images.contains_key(req.parent_image_name) {
-        return Err(Error::new(format!(
+    let parent_img = catalog.images.get(req.parent_image_name).ok_or_else(|| {
+        Error::new(format!(
             "parent image {:?} not found in catalog",
             req.parent_image_name
-        )));
-    }
+        ))
+    })?;
     if catalog.snapshots.contains_key(req.snapshot_id) {
         return Err(Error::new(format!(
             "snapshot {:?} already exists in catalog",
@@ -675,6 +675,12 @@ pub fn capture_isolate_snapshot(
     }
 
     let kernel = verify_pin(req.kernel_path, req.kernel_pin)?;
+    if kernel.sha256 != parent_img.kernel_sha256 {
+        return Err(Error::new(format!(
+            "snapshot kernel sha256 {} != parent image {:?} kernel_sha256 {}",
+            kernel.sha256, req.parent_image_name, parent_img.kernel_sha256
+        )));
+    }
     let root_meta = std::fs::symlink_metadata(req.rootfs_path)?;
     if !root_meta.file_type().is_file() || root_meta.len() == 0 {
         return Err(Error::new("rootfs image must be a non-empty regular file"));
@@ -965,9 +971,16 @@ pub fn branch_from_snapshot(
                 meta.kernel_sha256, parent_img.kernel_sha256
             )));
         }
-        // Regenerate branch identity: fresh 128-bit machine-id, fresh 256-bit agent id,
-        // fresh locally-administered unicast MAC guaranteed distinct from the parent's MAC.
-        let fresh_mac = generate_fresh_mac(meta.mac.as_deref())?;
+        // Regenerate host-staged branch identity: fresh locally-administered unicast MAC enforced
+        // directly in `platform.json` (distinct from parent and every recorded branch), plus
+        // host-staged 128-bit `machine_id` and 256-bit `agent_id` in `branch-identity.json`.
+        // `root.raw` is never host-mounted or mutated (concept §4.2 / ADR 0011 Scope limits).
+        let mut avoid_macs: BTreeSet<String> =
+            catalog.branches.values().map(|b| b.mac.clone()).collect();
+        if let Some(ref pmac) = meta.mac {
+            avoid_macs.insert(pmac.clone());
+        }
+        let fresh_mac = generate_fresh_mac(&avoid_macs)?;
         meta.mac = Some(fresh_mac.clone());
         meta.validate()?;
 
@@ -994,7 +1007,10 @@ pub fn branch_from_snapshot(
 
         File::open(&final_stage)?.sync_all()?;
         std::fs::rename(&final_stage, dest)?;
-        File::open(parent)?.sync_all()?;
+        if let Err(e) = File::open(parent).and_then(|d| d.sync_all()) {
+            let _ = std::fs::remove_dir_all(dest);
+            return Err(e.into());
+        }
         Ok((meta, identity))
     })();
 

@@ -74,7 +74,7 @@ pub struct FileIdentityHooks {
 }
 
 impl FileIdentityHooks {
-    fn write_random_hex(path: &Path, num_bytes: usize, mode: u32) -> Result<(), Refusal> {
+    fn validate_path(path: &Path) -> Result<(), Refusal> {
         if !path.is_absolute()
             || path
                 .components()
@@ -93,6 +93,11 @@ impl FileIdentityHooks {
                 ));
             }
         }
+        Ok(())
+    }
+
+    fn write_random_hex(path: &Path, num_bytes: usize, mode: u32) -> Result<(), Refusal> {
+        Self::validate_path(path)?;
         let mut raw = vec![0u8; num_bytes];
         File::open("/dev/urandom")
             .and_then(|mut f| f.read_exact(&mut raw))
@@ -124,6 +129,10 @@ impl GuestHooks for FileIdentityHooks {
                 "machine_id_path and agent_identity_path must be distinct",
             ));
         }
+        // Validate both target paths before mutating either file so an invalid second path never
+        // leaves machine-id half-rotated.
+        Self::validate_path(&self.machine_id_path)?;
+        Self::validate_path(&self.agent_identity_path)?;
         Self::write_random_hex(&self.machine_id_path, 16, 0o444)?;
         Self::write_random_hex(&self.agent_identity_path, 32, 0o600)?;
         Ok(())

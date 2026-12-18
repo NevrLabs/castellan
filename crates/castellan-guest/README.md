@@ -118,9 +118,11 @@ otherwise stay blocked mid-put with its temp file open.
 - `put` writes to a random temp name in the target directory, then renames. The temp suffix is
   about 60 bytes, so a target name with no room left for it is refused with `BAD_ARG` before the
   stream starts, rather than failing with `ENAMETOOLONG`.
-- After the rename the parent directory is synced, but a failure to open or sync it is not an
-  error: the bytes are already at the final path and the node gets `OK`. A3's snapshot path decides
-  whether an unproven-durable rename must fail instead.
+- After the rename the parent directory is synced, and a failure to open or sync it is an
+  error (ADR 0011, O7): a `put` followed by an isolate stop and `stopped` snapshot must not
+  report `OK` if the directory entry rename was not synced to the guest filesystem. Note that if
+  the parent directory cannot be opened or synced after rename, `put` returns `IO` error even
+  though the renamed file is already present at the final path.
 - Guest-side reads have no idle deadline: the node is the trusted side, and an idle bound belongs
   to the mux/transport layer (A1). The guest's response writes are bounded per write by the 5 s
   timeout; a node that reads very slowly can therefore still stretch a single response, which is
@@ -130,14 +132,18 @@ otherwise stay blocked mid-put with its temp file open.
 ## Hooks
 
 `GuestHooks` is the seam for A3. `reset_identity` and `quiesce(Freeze | Thaw)` are defined here,
-served over the wire, and unit-tested with fakes that record the order they were called in. A
-refusal carries a wire code, so "not wired" (`UNIMPLEMENTED`) is distinguishable from "failed"
-(`IO`). The binary ships `Unwired`, which refuses both hooks with `UNIMPLEMENTED`; identity
-reset's first real consumer is the branch path (A3), quiesce's is `fs-quiesced` capture.
+served over the wire, and unit-tested. A refusal carries a wire code, so "not wired"
+(`UNIMPLEMENTED`) is distinguishable from "failed" (`IO`).
 
-**Open item for the live half:** concept §8 row A0 says the identity-reset hook runs inside the
-microVM. With `Unwired` it cannot, so that line is not true until A3 (or a minimal machine-id
-reset) is wired. It is recorded here because this branch may not edit `docs/plan/BUILD-MAP.md`.
+- **O5 (`FileIdentityHooks`):** A3 adds `FileIdentityHooks` implementing `reset_identity` against
+  configured absolute paths (`machine_id_path`, mode `0444`; `agent_identity_path`, mode `0600`),
+  refusing identical paths, relative/`..` paths, and symlinks. `castellan-agent` wires
+  `FileIdentityHooks` when both `--machine-id-path` and `--agent-identity-path` (or
+  `CASTELLAN_MACHINE_ID_PATH` + `CASTELLAN_AGENT_IDENTITY_PATH`) are configured, and defaults to
+  `Unwired` when omitted. `quiesce` remains `UNIMPLEMENTED` until `fs-quiesced` exists.
+- **Open item for the live half:** running `castellan-agent` with `FileIdentityHooks` inside a
+  booted Firecracker microVM and coupling its rotated in-guest identity to the host's branch record
+  remains open until the live A0/A3/A5 boot path runs (ADR 0011 Scope limits).
 
 ## Gate
 

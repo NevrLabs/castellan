@@ -285,7 +285,44 @@ fn a3_stopped_snapshot_branch_identity_and_orphan_reconcile() -> Res<()> {
     assert!(err.to_string().contains("digest mismatch"), "{err}");
     assert!(!bad_dest.exists());
     assert!(!bad_cat.branches.contains_key("br-a3-bad"));
-    println!("ASSERT PASS: failed branch restore left zero partial files at destination");
+    // Verify no `.branch-stage-*` or `.restore-stage-*` staging directories leaked in `work`.
+    for entry in std::fs::read_dir(&work)? {
+        let name = entry?.file_name();
+        let s = name.to_string_lossy();
+        assert!(
+            !s.starts_with(".branch-stage-") && !s.starts_with(".restore-stage-"),
+            "leaked staging directory: {s}"
+        );
+    }
+    println!("ASSERT PASS: failed branch restore left zero partial files or staging directories");
+
+    println!("\n=== A3-4 CrashFallback snapshot records consistency='crash'");
+    let crash_snap = capture_isolate_snapshot(
+        &store_node,
+        &mut cat,
+        &cat_path,
+        &work,
+        &SnapshotCaptureRequest {
+            snapshot_id: "sn-a3-crash",
+            isolate_id: "iso-a3-br1",
+            snapshot_name: "crash-fallback",
+            generation_id: "gen-snap-crash",
+            parent_image_name: "ubuntu-24.04-agent",
+            power_state: IsolatePowerState::CrashFallback,
+            rootfs_path: &br1.rootfs_path,
+            kernel_path: &br1.kernel_path,
+            kernel_pin: &kernel_pin,
+            arch: "x86_64",
+            cmdline: "console=ttyS0 reboot=k panic=1",
+            mac: Some(&br1.identity.mac),
+            created_by: "pr-human-1",
+            now_ms: 1_700_000_000_600,
+        },
+        Fault::None,
+    )?;
+    assert_eq!(crash_snap.consistency, "crash");
+    assert_eq!(cat.generations["gen-snap-crash"].consistency, "crash");
+    println!("ASSERT PASS: CrashFallback recorded consistency='crash'");
 
     std::fs::remove_dir_all(&work)?;
     Ok(())

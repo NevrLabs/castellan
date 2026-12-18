@@ -7171,6 +7171,56 @@ async fn m11_interim_catalog_migration_populated_and_failed_preserves_file() {
     ));
     assert_eq!(sha(&corrupt_path), corrupt_sha_before);
 
+    // 1b. Negative controls across every `validate_interim` branch: v1 version, bad SHA-256,
+    //     bad MAC (multicast), dangling branch source_snapshot_id, conflicting isolate parent.
+    let mut bad_v1 = populated.clone();
+    bad_v1["version"] = json!(1);
+    let bad_v1_path = dir.join("bad-v1.json");
+    std::fs::write(&bad_v1_path, serde_json::to_vec(&bad_v1).unwrap()).unwrap();
+    assert!(matches!(
+        castellan_api::migrate::migrate_interim_catalog(&db, &bad_v1_path, "v1-co", "op").await,
+        Err(Error::BadRequest("interim_catalog_version_unsupported"))
+    ));
+
+    let mut bad_sha = populated.clone();
+    bad_sha["images"]["ubuntu-24.04-agent"]["kernel_sha256"] = json!("not-a-sha256");
+    let bad_sha_path = dir.join("bad-sha.json");
+    std::fs::write(&bad_sha_path, serde_json::to_vec(&bad_sha).unwrap()).unwrap();
+    assert!(matches!(
+        castellan_api::migrate::migrate_interim_catalog(&db, &bad_sha_path, "sha-co", "op").await,
+        Err(Error::BadRequest("interim_catalog_invalid"))
+    ));
+
+    let mut bad_mac = populated.clone();
+    bad_mac["branches"]["br-mig-1"]["mac"] = json!("01:aa:bb:cc:dd:ee"); // multicast bit set
+    let bad_mac_path = dir.join("bad-mac.json");
+    std::fs::write(&bad_mac_path, serde_json::to_vec(&bad_mac).unwrap()).unwrap();
+    assert!(matches!(
+        castellan_api::migrate::migrate_interim_catalog(&db, &bad_mac_path, "mac-co", "op").await,
+        Err(Error::BadRequest("interim_catalog_invalid"))
+    ));
+
+    let mut bad_ref = populated.clone();
+    bad_ref["branches"]["br-mig-1"]["source_snapshot_id"] = json!("sn-does-not-exist");
+    let bad_ref_path = dir.join("bad-ref.json");
+    std::fs::write(&bad_ref_path, serde_json::to_vec(&bad_ref).unwrap()).unwrap();
+    assert!(matches!(
+        castellan_api::migrate::migrate_interim_catalog(&db, &bad_ref_path, "ref-co", "op").await,
+        Err(Error::BadRequest("interim_catalog_invalid"))
+    ));
+
+    let mut bad_parent = populated.clone();
+    bad_parent["images"]["other-img"] = populated["images"]["ubuntu-24.04-agent"].clone();
+    bad_parent["images"]["other-img"]["name"] = json!("other-img");
+    bad_parent["snapshots"]["sn-mig-crash"]["parent_image_name"] = json!("other-img");
+    let bad_parent_path = dir.join("bad-parent.json");
+    std::fs::write(&bad_parent_path, serde_json::to_vec(&bad_parent).unwrap()).unwrap();
+    assert!(matches!(
+        castellan_api::migrate::migrate_interim_catalog(&db, &bad_parent_path, "par-co", "op")
+            .await,
+        Err(Error::BadRequest("interim_catalog_invalid"))
+    ));
+
     // Zero tenants created by the failed migrations.
     let raw_c = raw(&url).await;
     assert_eq!(count(&raw_c, "select count(*) from tenant").await, 0);
@@ -7191,11 +7241,185 @@ async fn m11_interim_catalog_migration_populated_and_failed_preserves_file() {
     assert_eq!(report.tenant_id, "tn-interim-a");
     assert_eq!(report.images_migrated, 1);
     assert_eq!(report.snapshots_migrated, 2);
+    assert_eq!(report.members_migrated, 4);
+    assert_eq!(report.branches_migrated, 1);
     assert_eq!(
         sha(&pop_path),
         pop_sha_before,
         "migration modified the interim file"
     );
+
+    // 2b. Verify zero dropped custody metadata (M2): image_provenance, snapshot_member (4 rows),
+    //     branch (br-mig-1), and original snapshot creator principal name ('pr-local-op').
+    let prov = raw_c
+        .query_one(
+            "select generation_id, root_repo_snapshot_id, root_sha256, root_size_bytes,
+                    platform_repo_snapshot_id, platform_sha256, platform_size_bytes,
+                    base_squashfs_sha256, kernel_sha256, operator_confirmation,
+                    published_by_name, secrets_warning_acknowledged
+             from image_provenance where tenant_id = 'tn-interim-a'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(prov.get::<_, String>(0), "gen-img-1");
+    assert_eq!(prov.get::<_, String>(1), "a".repeat(64));
+    assert_eq!(prov.get::<_, String>(2), "b".repeat(64));
+    assert_eq!(prov.get::<_, i64>(3), 2_097_152);
+    assert_eq!(prov.get::<_, String>(4), "c".repeat(64));
+    assert_eq!(prov.get::<_, String>(5), "d".repeat(64));
+    assert_eq!(prov.get::<_, i64>(6), 262_144);
+    assert_eq!(prov.get::<_, String>(7), "e".repeat(64));
+    assert_eq!(prov.get::<_, String>(8), "f".repeat(64));
+    assert_eq!(prov.get::<_, String>(9), "op-m11-confirm");
+    assert_eq!(prov.get::<_, String>(10), "pr-local-op");
+    assert!(prov.get::<_, bool>(11));
+
+    assert_eq!(
+        count(
+            &raw_c,
+            "select count(*) from snapshot_member where tenant_id = 'tn-interim-a'"
+        )
+        .await,
+        4
+    );
+    let root_m = raw_c
+        .query_one(
+            "select repo_snapshot_id, sha256, size_bytes from snapshot_member
+             where tenant_id = 'tn-interim-a' and snapshot_id = 'sn-mig-stopped' and member_kind = 'root'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(root_m.get::<_, String>(0), "1".repeat(64));
+    assert_eq!(root_m.get::<_, String>(1), "2".repeat(64));
+    assert_eq!(root_m.get::<_, i64>(2), 2_097_152);
+
+    let br_row = raw_c
+        .query_one(
+            "select snapshot_id, sandbox_id from branch
+             where tenant_id = 'tn-interim-a' and id = 'br-mig-1'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(br_row.get::<_, String>(0), "sn-mig-stopped");
+    assert_eq!(br_row.get::<_, String>(1), "iso-mig-2");
+
+    let creator_name: String = raw_c
+        .query_one(
+            "select p.name from snapshot s join principal p
+               on p.tenant_id = s.tenant_id and p.id = s.created_by
+             where s.tenant_id = 'tn-interim-a' and s.id = 'sn-mig-stopped'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(creator_name, "pr-local-op");
+
+    // 2c. True mid-transaction Postgres failure & rollback proof (M3):
+    //     A brand-new tenant with a valid populated interim catalog whose snapshot id collides
+    //     with the already-committed global PK `sn-mig-stopped` executes tenant/principal/token/
+    //     image/image_provenance/approval/sandbox inserts FIRST, then fails on `insert into
+    //     snapshot`. Postgres MUST roll back every earlier insert and leave the file intact.
+    let mut colliding = populated.clone();
+    colliding["tenant_id"] = json!("tn-midtx-fail");
+    colliding["snapshots"]["sn-mig-stopped"]["isolate_id"] = json!("iso-midtx-1");
+    colliding["snapshots"]["sn-mig-crash"]["isolate_id"] = json!("iso-midtx-1");
+    colliding["branches"]["br-mig-1"]["isolate_id"] = json!("iso-midtx-2");
+    let collide_path = dir.join("colliding-midtx.json");
+    std::fs::write(
+        &collide_path,
+        serde_json::to_vec_pretty(&colliding).unwrap(),
+    )
+    .unwrap();
+    let collide_sha_before = sha(&collide_path);
+
+    let midtx_err = castellan_api::migrate::migrate_interim_catalog(
+        &db,
+        &collide_path,
+        "midtx-fail-tenant",
+        "midtx-human",
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(midtx_err, Error::Db(_)),
+        "expected DB constraint failure mid-transaction, got {midtx_err:?}"
+    );
+    assert_eq!(
+        sha(&collide_path),
+        collide_sha_before,
+        "mid-tx failed migration modified the interim file"
+    );
+    assert_eq!(
+        count(
+            &raw_c,
+            "select count(*) from tenant where id = 'tn-midtx-fail'"
+        )
+        .await,
+        0,
+        "mid-tx rollback leaked tenant row"
+    );
+    assert_eq!(
+        count(
+            &raw_c,
+            "select count(*) from principal where tenant_id = 'tn-midtx-fail'"
+        )
+        .await,
+        0,
+        "mid-tx rollback leaked principal rows"
+    );
+    assert_eq!(
+        count(
+            &raw_c,
+            "select count(*) from image where tenant_id = 'tn-midtx-fail'"
+        )
+        .await,
+        0,
+        "mid-tx rollback leaked image rows"
+    );
+    assert_eq!(
+        count(
+            &raw_c,
+            "select count(*) from image_provenance where tenant_id = 'tn-midtx-fail'"
+        )
+        .await,
+        0,
+        "mid-tx rollback leaked image_provenance rows"
+    );
+    assert_eq!(
+        count(
+            &raw_c,
+            "select count(*) from sandbox where tenant_id = 'tn-midtx-fail'"
+        )
+        .await,
+        0,
+        "mid-tx rollback leaked sandbox rows"
+    );
+
+    // 2d. Holding the interim `<path>.lock` sidecar lock refuses concurrent migration.
+    {
+        let lock_file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("populated.json.lock"))
+            .unwrap();
+        lock_file.try_lock().unwrap();
+        assert!(matches!(
+            castellan_api::migrate::migrate_interim_catalog(
+                &db,
+                &pop_path,
+                "locked-tenant",
+                "locked-human",
+            )
+            .await,
+            Err(Error::Conflict("interim_catalog_locked"))
+        ));
+    }
 
     // 3. Re-running migration into the same tenant fails cleanly (Conflict) without touching
     //    either Postgres or the interim file.
