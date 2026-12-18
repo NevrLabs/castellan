@@ -1,0 +1,19 @@
+[package]
+name = "castellan-fence"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+license = "Apache-2.0 OR MIT"
+description = "Castellan A5 offline egress fence: per-isolate nftables rule generation and structural verification, tenant-bound egress proxy policy, host-side fence_verify decider, and branch quarantine flow"
+
+[lib]
+name = "castellan_fence"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+
+[profile.release]
+strip = true
