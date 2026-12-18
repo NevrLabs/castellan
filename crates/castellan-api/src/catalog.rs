@@ -16,7 +16,7 @@ use tokio_postgres::{Client, NoTls, Transaction};
 
 use crate::{Error, Result, Status, now_ms};
 
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 3;
 
 /// Session advisory-lock key: one `serve` per catalog. Arbitrary but stable ("CASTELLA").
 const INSTANCE_LOCK_KEY: i64 = 0x4341_5354_454c_4c41;
@@ -25,6 +25,8 @@ const DDL: &str = concat!(
     include_str!("../migrations/0001_catalog.sql"),
     "\n",
     include_str!("../migrations/0002_approvals_leases.sql"),
+    "\n",
+    include_str!("../migrations/0003_image_publication.sql"),
 );
 
 /// The exact shape this build writes. Startup compares it with the live catalog, so a
@@ -65,7 +67,18 @@ const EXPECTED_COLUMNS: &[(&str, &[&str])] = &[
             "created_at",
         ],
     ),
-    ("image", &["id", "tenant_id", "name", "created_at"]),
+    (
+        "image",
+        &[
+            "id",
+            "tenant_id",
+            "name",
+            "created_at",
+            "source_snapshot_id",
+            "publication_approval_id",
+            "published_by",
+        ],
+    ),
     (
         "job",
         &[
@@ -94,6 +107,21 @@ const EXPECTED_COLUMNS: &[(&str, &[&str])] = &[
     (
         "principal",
         &["id", "tenant_id", "kind", "name", "created_at"],
+    ),
+    (
+        "publication_approval",
+        &[
+            "id",
+            "tenant_id",
+            "issued_by",
+            "snapshot_id",
+            "image_name",
+            "secrets_warning_acknowledged",
+            "expires_at",
+            "revoked_at",
+            "consumed_at",
+            "created_at",
+        ],
     ),
     (
         "sandbox",
@@ -215,6 +243,33 @@ pub struct Approval {
     /// Who last raised a ceiling, and when. `issued_by` stays the minter.
     pub widened_by: Option<String>,
     pub widened_at: Option<i64>,
+    pub created_at: i64,
+}
+
+/// One human-issued grant authorising publication of a specific committed snapshot as a named
+/// image, with retained-secrets warning acknowledgment (concept §9, A2).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PublicationApproval {
+    pub id: String,
+    pub issued_by: String,
+    pub snapshot_id: String,
+    pub image_name: String,
+    pub secrets_warning_acknowledged: bool,
+    pub expires_at: i64,
+    pub revoked_at: Option<i64>,
+    pub consumed_at: Option<i64>,
+    pub created_at: i64,
+}
+
+/// One image in the tenant catalog. Published images carry their source snapshot (implicit pin),
+/// publication approval, and publisher.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ImageRow {
+    pub id: String,
+    pub name: String,
+    pub source_snapshot_id: Option<String>,
+    pub publication_approval_id: Option<String>,
+    pub published_by: Option<String>,
     pub created_at: i64,
 }
 
@@ -387,7 +442,26 @@ impl Db {
                     and exists (select 1 from pg_constraint
                                 where conname = 'approval_widened_by_fk' and contype = 'f'
                                   and conrelid = 'approval'::regclass
-                                  and confrelid = 'principal'::regclass)",
+                                  and confrelid = 'principal'::regclass)
+                    and exists (
+                      select 1 from pg_constraint c
+                      where c.conname = 'image_publication_approval_fk' and c.contype = 'f'
+                        and c.conrelid = 'image'::regclass
+                        and c.confrelid = 'publication_approval'::regclass
+                        and (select array_agg(a.attname::text order by k.ord)
+                               from unnest(c.conkey) with ordinality as k(attnum, ord)
+                               join pg_attribute a
+                                 on a.attrelid = c.conrelid and a.attnum = k.attnum)
+                            = array['tenant_id', 'publication_approval_id']
+                        and (select array_agg(a.attname::text order by k.ord)
+                               from unnest(c.confkey) with ordinality as k(attnum, ord)
+                               join pg_attribute a
+                                 on a.attrelid = c.confrelid and a.attnum = k.attnum)
+                            = array['tenant_id', 'id'])
+                    and exists (select 1 from pg_constraint
+                                where conname = 'image_publication_fields_consistent'
+                                  and contype = 'c'
+                                  and conrelid = 'image'::regclass)",
                 &[],
             )
             .await
@@ -395,7 +469,7 @@ impl Db {
             .get(0);
         if !gated {
             return Err(Error::Schema(
-                "catalog version 2 does not gate every sandbox by an approval (approval_id not null, sandbox_approval_fk on (tenant_id, approval_id) -> approval (tenant_id, id), approval_widened_by_fk); refusing"
+                "catalog version 3 does not enforce the approval and publication gates (approval_id not null, sandbox_approval_fk, approval_widened_by_fk, image_publication_approval_fk, image_publication_fields_consistent); refusing"
                     .into(),
             ));
         }
@@ -1354,6 +1428,341 @@ impl Db {
             .await
             .map_err(db)?;
         Ok(())
+    }
+
+    /// One publication approval row in this tenant.
+    pub async fn publication_approval(
+        &self,
+        tenant: &str,
+        id: &str,
+    ) -> Result<Option<PublicationApproval>> {
+        let client = self.client.lock().await;
+        let row = client
+            .query_opt(
+                "select id, issued_by, snapshot_id, image_name, secrets_warning_acknowledged,
+                        expires_at, revoked_at, consumed_at, created_at
+                 from publication_approval
+                 where tenant_id = $1 and id = $2",
+                &[&tenant, &id],
+            )
+            .await
+            .map_err(db)?;
+        Ok(row.map(|r| PublicationApproval {
+            id: r.get(0),
+            issued_by: r.get(1),
+            snapshot_id: r.get(2),
+            image_name: r.get(3),
+            secrets_warning_acknowledged: r.get(4),
+            expires_at: r.get(5),
+            revoked_at: r.get(6),
+            consumed_at: r.get(7),
+            created_at: r.get(8),
+        }))
+    }
+
+    /// Mint a human-only image publication grant for a committed snapshot in this tenant.
+    pub async fn mint_publication_approval(
+        &self,
+        tenant: &str,
+        issued_by: &str,
+        snapshot_id: &str,
+        image_name: &str,
+        expires_at: i64,
+    ) -> Result<PublicationApproval> {
+        let id = format!("pub-{}", crate::random_hex(8));
+        let now = self.now()?;
+        let client = self.client.lock().await;
+        let committed = client
+            .query_opt(
+                "select 1 from snapshot
+                 where tenant_id = $1 and id = $2 and state = 'committed'",
+                &[&tenant, &snapshot_id],
+            )
+            .await
+            .map_err(db)?
+            .is_some();
+        if !committed {
+            return Err(Error::NotFound);
+        }
+        client
+            .execute(
+                "insert into publication_approval
+                   (id, tenant_id, issued_by, snapshot_id, image_name,
+                    secrets_warning_acknowledged, expires_at, created_at)
+                 values ($1, $2, $3, $4, $5, true, $6, $7)",
+                &[
+                    &id,
+                    &tenant,
+                    &issued_by,
+                    &snapshot_id,
+                    &image_name,
+                    &expires_at,
+                    &now,
+                ],
+            )
+            .await
+            .map_err(db)?;
+        drop(client);
+        self.publication_approval(tenant, &id)
+            .await?
+            .ok_or_else(|| Error::Db("publication approval vanished after insert".into()))
+    }
+
+    /// Withdraw a publication grant. Refuses future publish attempts naming it.
+    pub async fn revoke_publication_approval(&self, tenant: &str, id: &str) -> Result<Revoked> {
+        let now = self.now()?;
+        let client = self.client.lock().await;
+        let changed = client
+            .execute(
+                "update publication_approval set revoked_at = $3
+                 where tenant_id = $1 and id = $2 and revoked_at is null",
+                &[&tenant, &id, &now],
+            )
+            .await
+            .map_err(db)?;
+        if changed == 1 {
+            return Ok(Revoked::Now);
+        }
+        let exists = client
+            .query_opt(
+                "select 1 from publication_approval where tenant_id = $1 and id = $2",
+                &[&tenant, &id],
+            )
+            .await
+            .map_err(db)?
+            .is_some();
+        Ok(if exists {
+            Revoked::Already
+        } else {
+            Revoked::Unknown
+        })
+    }
+
+    /// Publish a committed snapshot as a named image by atomically consuming a human-issued
+    /// publication approval under `for update` (concept §9, BUILD-MAP `Publication grant`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn publish_image(
+        &self,
+        tenant: &str,
+        principal: &str,
+        key: &str,
+        operation: &str,
+        fingerprint: &str,
+        id: &str,
+        snapshot_id: &str,
+        image_name: &str,
+        approval_id: Option<&str>,
+    ) -> Result<Reserve> {
+        let mut client = self.client.lock().await;
+        let tx = client
+            .build_transaction()
+            .isolation_level(tokio_postgres::IsolationLevel::ReadCommitted)
+            .start()
+            .await
+            .map_err(db)?;
+        if let Some(prior) = replay(&tx, tenant, principal, key, operation, fingerprint).await? {
+            return Ok(Reserve::Replay(prior));
+        }
+        let now = self.now()?;
+        if !claim(&tx, tenant, principal, key, operation, fingerprint, id, now).await? {
+            return match replay(&tx, tenant, principal, key, operation, fingerprint).await? {
+                Some(prior) => Ok(Reserve::Replay(prior)),
+                None => Err(Error::Conflict("idempotency_race")),
+            };
+        }
+        let approval_id = approval_id.ok_or(Error::BadRequest("publication_approval_required"))?;
+        let row = tx
+            .query_opt(
+                "select p.kind, pa.snapshot_id, pa.image_name, pa.secrets_warning_acknowledged,
+                        pa.expires_at, pa.revoked_at, pa.consumed_at
+                 from publication_approval pa
+                 join principal p on p.id = pa.issued_by and p.tenant_id = pa.tenant_id
+                 where pa.tenant_id = $1 and pa.id = $2
+                 for update of pa",
+                &[&tenant, &approval_id],
+            )
+            .await
+            .map_err(db)?;
+        let Some(row) = row else {
+            return Err(Error::Forbidden("publication_approval_invalid"));
+        };
+        let issuer_kind: String = row.get(0);
+        let grant_snapshot: String = row.get(1);
+        let grant_name: String = row.get(2);
+        let warning_ack: bool = row.get(3);
+        let expires_at: i64 = row.get(4);
+        let revoked_at: Option<i64> = row.get(5);
+        let consumed_at: Option<i64> = row.get(6);
+
+        if revoked_at.is_some() {
+            return Err(Error::Forbidden("publication_approval_revoked"));
+        }
+        if consumed_at.is_some() {
+            return Err(Error::Conflict("publication_approval_consumed"));
+        }
+        if issuer_kind != "human" {
+            return Err(Error::Forbidden("publication_approval_not_human"));
+        }
+        if expires_at <= now {
+            return Err(Error::Forbidden("publication_approval_expired"));
+        }
+        if !warning_ack {
+            return Err(Error::Forbidden("secrets_warning_not_acknowledged"));
+        }
+        if grant_snapshot != snapshot_id {
+            return Err(Error::Forbidden("publication_approval_wrong_snapshot"));
+        }
+        if grant_name != image_name {
+            return Err(Error::Forbidden("publication_approval_wrong_image_name"));
+        }
+        let committed = tx
+            .query_opt(
+                "select 1 from snapshot
+                 where tenant_id = $1 and id = $2 and state = 'committed'",
+                &[&tenant, &snapshot_id],
+            )
+            .await
+            .map_err(db)?
+            .is_some();
+        if !committed {
+            return Err(Error::NotFound);
+        }
+        let name_taken = tx
+            .query_opt(
+                "select 1 from image where tenant_id = $1 and name = $2",
+                &[&tenant, &image_name],
+            )
+            .await
+            .map_err(db)?
+            .is_some();
+        if name_taken {
+            return Err(Error::Conflict("image_already_exists"));
+        }
+        let updated = tx
+            .execute(
+                "update publication_approval set consumed_at = $3
+                 where tenant_id = $1 and id = $2 and consumed_at is null",
+                &[&tenant, &approval_id, &now],
+            )
+            .await
+            .map_err(db)?;
+        if updated != 1 {
+            return Err(Error::Conflict("publication_approval_consumed"));
+        }
+        tx.execute(
+            "insert into image
+               (id, tenant_id, name, created_at, source_snapshot_id,
+                publication_approval_id, published_by)
+             values ($1, $2, $3, $4, $5, $6, $7)",
+            &[
+                &id,
+                &tenant,
+                &image_name,
+                &now,
+                &snapshot_id,
+                &approval_id,
+                &principal,
+            ],
+        )
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(Reserve::New)
+    }
+
+    /// One image in this tenant, by id.
+    pub async fn image(&self, tenant: &str, id: &str) -> Result<Option<ImageRow>> {
+        let client = self.client.lock().await;
+        let row = client
+            .query_opt(
+                "select id, name, source_snapshot_id, publication_approval_id,
+                        published_by, created_at
+                 from image where tenant_id = $1 and id = $2",
+                &[&tenant, &id],
+            )
+            .await
+            .map_err(db)?;
+        Ok(row.map(row_to_image))
+    }
+
+    /// Tenant images, newest first, with keyset paging.
+    pub async fn images(
+        &self,
+        tenant: &str,
+        limit: i64,
+        after: After<'_>,
+    ) -> Result<Vec<ImageRow>> {
+        let (after_at, after_id) = split_after(after);
+        let client = self.client.lock().await;
+        let rows = client
+            .query(
+                "select id, name, source_snapshot_id, publication_approval_id,
+                        published_by, created_at
+                 from image
+                 where tenant_id = $1
+                   and ($2::bigint is null or (created_at, id) < ($2::bigint, $3::text))
+                 order by created_at desc, id desc
+                 limit $4",
+                &[&tenant, &after_at, &after_id, &limit],
+            )
+            .await
+            .map_err(db)?;
+        Ok(rows.into_iter().map(row_to_image).collect())
+    }
+
+    /// Delete an image (unpinning its source snapshot, concept §5.5). Refuses `image_in_use`
+    /// while any sandbox or approval still references it.
+    pub async fn delete_image(&self, tenant: &str, id: &str) -> Result<()> {
+        let mut client = self.client.lock().await;
+        let tx = client.transaction().await.map_err(db)?;
+        let exists = tx
+            .query_opt(
+                "select 1 from image where tenant_id = $1 and id = $2 for update",
+                &[&tenant, &id],
+            )
+            .await
+            .map_err(db)?
+            .is_some();
+        if !exists {
+            return Err(Error::NotFound);
+        }
+        let in_use: bool = tx
+            .query_one(
+                "select exists (select 1 from sandbox where tenant_id = $1 and image_id = $2)
+                     or exists (select 1 from approval where tenant_id = $1 and image_id = $2)",
+                &[&tenant, &id],
+            )
+            .await
+            .map_err(db)?
+            .get(0);
+        if in_use {
+            return Err(Error::Conflict("image_in_use"));
+        }
+        tx.execute(
+            "delete from idempotency where tenant_id = $1 and resource_id = $2",
+            &[&tenant, &id],
+        )
+        .await
+        .map_err(db)?;
+        tx.execute(
+            "delete from image where tenant_id = $1 and id = $2",
+            &[&tenant, &id],
+        )
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(())
+    }
+}
+
+fn row_to_image(r: tokio_postgres::Row) -> ImageRow {
+    ImageRow {
+        id: r.get(0),
+        name: r.get(1),
+        source_snapshot_id: r.get(2),
+        publication_approval_id: r.get(3),
+        published_by: r.get(4),
+        created_at: r.get(5),
     }
 }
 

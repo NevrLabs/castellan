@@ -6026,7 +6026,7 @@ async fn a_version_one_catalog_is_refused_and_left_alone() {
         Err(Error::Schema(m)) => {
             assert!(m.contains("version 1"), "{m}");
             assert!(
-                m.contains("this build expects 2"),
+                m.contains(&format!("this build expects {SCHEMA_VERSION}")),
                 "the refusal is not the version refusal: {m}"
             );
         }
@@ -6335,4 +6335,512 @@ async fn the_shipped_listener_uses_the_m7_limits() {
         created.elapsed()
     );
     server.abort();
+}
+
+// ---------------------------------------------------------------------------------------
+// Slice A2: human-only image publication grant (schema v3, BUILD-MAP Publication grant N3)
+// ---------------------------------------------------------------------------------------
+
+/// Schema v3 refuses a v2 catalog without migrating or rewriting its stamp, and enforces
+/// the structural check constraint preventing any snapshot-published image without an approval.
+#[tokio::test]
+async fn schema_v3_refuses_v2_and_enforces_publication_constraint() {
+    let url = fresh_db().await;
+    let client = raw(&url).await;
+    let v1 = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/migrations/0001_catalog.sql"
+    ))
+    .unwrap();
+    let v2 = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/migrations/0002_approvals_leases.sql"
+    ))
+    .unwrap();
+    client.batch_execute(&format!("{v1}\n{v2}")).await.unwrap();
+    match Db::open(&url).await {
+        Err(Error::Schema(m)) => {
+            assert!(m.contains("version 2"), "{m}");
+            assert!(m.contains("this build expects 3"), "{m}");
+        }
+        Err(other) => panic!("expected schema v2 refusal, got {other:?}"),
+        Ok(_) => panic!("a version-2 catalog was accepted by schema v3"),
+    }
+    let version: i32 = client
+        .query_one("select version from castellan_schema", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(version, 2, "the refusal rewrote the v2 stamp");
+
+    // Structural check constraint on v3: no snapshot-published image may lack an approval id.
+    let v3_url = fresh_db().await;
+    let (app, _) = app(&v3_url).await;
+    let fx = seed(&v3_url).await;
+    let (_, created) = create(&app, &fx.human, "k-c1").await;
+    let (_, snap) = snapshot_of(&app, &fx.human, &id(&created), "s1", "k-s1").await;
+    let snap_id = id(&snap);
+    let c3 = raw(&v3_url).await;
+    let err = c3
+        .execute(
+            "insert into image (id, tenant_id, name, created_at, source_snapshot_id)
+             values ('img-ungated', 't1', 'sneaky-img', 1, $1)",
+            &[&snap_id],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.code().cloned(),
+        Some(tokio_postgres::error::SqlState::CHECK_VIOLATION),
+        "{err}"
+    );
+}
+
+/// BUILD-MAP Publication grant (A4b review 2 N3): publishing an image requires a recorded
+/// human approval with retained-secrets acknowledgment; agent mint/revoke/delete is refused;
+/// missing, unknown, cross-tenant, revoked, expired, wrong-snapshot, wrong-name, and already
+/// consumed approvals are all refused; idempotent replay works; concurrent publish consumes
+/// the grant exactly once; deleting an in-use image is refused while deleting an unused image
+/// unpins cleanly.
+#[tokio::test]
+async fn image_publication_requires_human_approval_and_is_single_use() {
+    let url = fresh_db().await;
+    let (app, db) = app(&url).await;
+    let fx = seed(&url).await;
+
+    let (st, created) = create(&app, &fx.human, "k-create").await;
+    assert_eq!(st, StatusCode::CREATED, "{created}");
+    let (st, snap) = snapshot_of(&app, &fx.human, &id(&created), "golden", "k-snap").await;
+    assert_eq!(st, StatusCode::CREATED, "{snap}");
+    let snap_id = id(&snap);
+
+    let expires = castellan_api::now_ms() + 3_600_000;
+
+    // 1. Agent cannot mint a publication approval.
+    let (st, body) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/approvals/publications",
+            Some(&fx.agent),
+            Some(json!({
+                "snapshot_id": snap_id,
+                "image_name": "ubuntu-24.04-custom",
+                "secrets_warning_acknowledged": true,
+                "expires_at": expires,
+            })),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], "agent_cannot_approve");
+
+    // 2. Human without retained-secrets warning acknowledgment is refused.
+    let (st, body) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/approvals/publications",
+            Some(&fx.human),
+            Some(json!({
+                "snapshot_id": snap_id,
+                "image_name": "ubuntu-24.04-custom",
+                "secrets_warning_acknowledged": false,
+                "expires_at": expires,
+            })),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "secrets_warning_required");
+
+    // 3. Publish without approval is refused.
+    let (st, body) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/images/publish",
+            Some(&fx.human),
+            Some(json!({
+                "snapshot_id": snap_id,
+                "name": "ubuntu-24.04-custom",
+            })),
+            Some("k-pub-no-apr"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "publication_approval_required");
+
+    // 4. Cross-tenant human cannot mint approval for tenant-1's snapshot (404).
+    let (st, body) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/approvals/publications",
+            Some(&fx.other),
+            Some(json!({
+                "snapshot_id": snap_id,
+                "image_name": "ubuntu-24.04-custom",
+                "secrets_warning_acknowledged": true,
+                "expires_at": expires,
+            })),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{body}");
+
+    // 5. Human mints a grant, then revokes it -> publish with revoked grant is refused.
+    let (st, rev_grant) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/approvals/publications",
+            Some(&fx.human),
+            Some(json!({
+                "snapshot_id": snap_id,
+                "image_name": "ubuntu-24.04-revoked",
+                "secrets_warning_acknowledged": true,
+                "expires_at": expires,
+            })),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{rev_grant}");
+    let rev_id = id(&rev_grant);
+
+    // Agent cannot revoke it.
+    let (st, body) = send(
+        &app,
+        request(
+            "DELETE",
+            &format!("/v1/approvals/publications/{rev_id}"),
+            Some(&fx.agent),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+
+    let (st, _) = send(
+        &app,
+        request(
+            "DELETE",
+            &format!("/v1/approvals/publications/{rev_id}"),
+            Some(&fx.human),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, body) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/images/publish",
+            Some(&fx.human),
+            Some(json!({
+                "snapshot_id": snap_id,
+                "name": "ubuntu-24.04-revoked",
+                "approval": rev_id,
+            })),
+            Some("k-pub-revoked"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], "publication_approval_revoked");
+
+    // 6. Human mints a real grant -> wrong image name & wrong snapshot refused.
+    let (st, grant) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/approvals/publications",
+            Some(&fx.human),
+            Some(json!({
+                "snapshot_id": snap_id,
+                "image_name": "ubuntu-24.04-custom",
+                "secrets_warning_acknowledged": true,
+                "expires_at": expires,
+            })),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{grant}");
+    let grant_id = id(&grant);
+
+    let (st, body) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/images/publish",
+            Some(&fx.human),
+            Some(json!({
+                "snapshot_id": snap_id,
+                "name": "wrong-name",
+                "approval": grant_id,
+            })),
+            Some("k-pub-wrong-name"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], "publication_approval_wrong_image_name");
+
+    let (st, body) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/images/publish",
+            Some(&fx.human),
+            Some(json!({
+                "snapshot_id": "sn-nonexistent",
+                "name": "ubuntu-24.04-custom",
+                "approval": grant_id,
+            })),
+            Some("k-pub-wrong-snap"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], "publication_approval_wrong_snapshot");
+
+    // 7. Happy publish + idempotent replay + second publish with fresh key refused (consumed).
+    let (st, published) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/images/publish",
+            Some(&fx.human),
+            Some(json!({
+                "snapshot_id": snap_id,
+                "name": "ubuntu-24.04-custom",
+                "approval": grant_id,
+            })),
+            Some("k-pub-ok"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{published}");
+    let pub_img_id = id(&published);
+    assert_eq!(published["name"], "ubuntu-24.04-custom");
+    assert_eq!(published["source_snapshot_id"], snap_id);
+    assert_eq!(published["publication_approval_id"], grant_id);
+
+    // Replay with the same idempotency key returns 200 with the same image even though consumed.
+    let (st, replayed) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/images/publish",
+            Some(&fx.human),
+            Some(json!({
+                "snapshot_id": snap_id,
+                "name": "ubuntu-24.04-custom",
+                "approval": grant_id,
+            })),
+            Some("k-pub-ok"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{replayed}");
+    assert_eq!(id(&replayed), pub_img_id);
+
+    // Fresh key attempting to reuse the consumed grant is refused 409.
+    let (st, body) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/images/publish",
+            Some(&fx.human),
+            Some(json!({
+                "snapshot_id": snap_id,
+                "name": "ubuntu-24.04-custom",
+                "approval": grant_id,
+            })),
+            Some("k-pub-reuse"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "publication_approval_consumed");
+
+    // 8. List images is tenant-scoped; agent cannot delete image; human can delete unreferenced
+    // image (unpinning snapshot), and in-use image deletion is refused.
+    let (st, list) = send(
+        &app,
+        request("GET", "/v1/images", Some(&fx.human), None, None),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{list}");
+    assert!(
+        list.as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["id"] == pub_img_id)
+    );
+    let (st, other_list) = send(
+        &app,
+        request("GET", "/v1/images", Some(&fx.other), None, None),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{other_list}");
+    assert!(
+        !other_list
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["id"] == pub_img_id)
+    );
+
+    // Agent cannot delete an image.
+    let (st, body) = send(
+        &app,
+        request(
+            "DELETE",
+            &format!("/v1/images/{pub_img_id}"),
+            Some(&fx.agent),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+
+    // Seed image is in use by sandbox + approval -> delete refused 409 image_in_use.
+    let (st, body) = send(
+        &app,
+        request("DELETE", "/v1/images/img-1", Some(&fx.human), None, None),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "image_in_use");
+
+    // Unreferenced published image deletes cleanly.
+    let (st, body) = send(
+        &app,
+        request(
+            "DELETE",
+            &format!("/v1/images/{pub_img_id}"),
+            Some(&fx.human),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(db.image("t1", &pub_img_id).await.unwrap().is_none());
+
+    // 9. Expired publication approval is refused.
+    let clock_ms = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(castellan_api::now_ms()));
+    let clk = clock_ms.clone();
+    let db2 = Db::open_with_clock(
+        &url,
+        Arc::new(move || Ok(clk.load(std::sync::atomic::Ordering::SeqCst))),
+    )
+    .await
+    .unwrap();
+    let app2 = castellan_api::http::router(db2, Arc::new(FakeAdapter::new()));
+    let exp = clock_ms.load(std::sync::atomic::Ordering::SeqCst) + 5_000;
+    let (st, exp_grant) = send(
+        &app2,
+        request(
+            "POST",
+            "/v1/approvals/publications",
+            Some(&fx.human),
+            Some(json!({
+                "snapshot_id": snap_id,
+                "image_name": "ubuntu-24.04-exp",
+                "secrets_warning_acknowledged": true,
+                "expires_at": exp,
+            })),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{exp_grant}");
+    let exp_id = id(&exp_grant);
+    clock_ms.fetch_add(10_000, std::sync::atomic::Ordering::SeqCst);
+    let (st, body) = send(
+        &app2,
+        request(
+            "POST",
+            "/v1/images/publish",
+            Some(&fx.human),
+            Some(json!({
+                "snapshot_id": snap_id,
+                "name": "ubuntu-24.04-exp",
+                "approval": exp_id,
+            })),
+            Some("k-pub-exp"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], "publication_approval_expired");
+
+    // 10. Two concurrent publish requests racing on one grant consume it exactly once.
+    let (st, race_grant) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/approvals/publications",
+            Some(&fx.human),
+            Some(json!({
+                "snapshot_id": snap_id,
+                "image_name": "ubuntu-24.04-race",
+                "secrets_warning_acknowledged": true,
+                "expires_at": expires,
+            })),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{race_grant}");
+    let race_id = id(&race_grant);
+    let r1 = send(
+        &app,
+        request(
+            "POST",
+            "/v1/images/publish",
+            Some(&fx.human),
+            Some(json!({
+                "snapshot_id": snap_id,
+                "name": "ubuntu-24.04-race",
+                "approval": race_id,
+            })),
+            Some("k-pub-race-1"),
+        ),
+    );
+    let r2 = send(
+        &app,
+        request(
+            "POST",
+            "/v1/images/publish",
+            Some(&fx.human),
+            Some(json!({
+                "snapshot_id": snap_id,
+                "name": "ubuntu-24.04-race",
+                "approval": race_id,
+            })),
+            Some("k-pub-race-2"),
+        ),
+    );
+    let ((s1, b1), (s2, b2)) = tokio::join!(r1, r2);
+    let mut statuses = [s1, s2];
+    statuses.sort();
+    assert_eq!(
+        statuses,
+        [StatusCode::CREATED, StatusCode::CONFLICT],
+        "race results: ({s1}, {b1}) vs ({s2}, {b2})"
+    );
 }
