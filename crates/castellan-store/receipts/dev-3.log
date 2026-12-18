@@ -1,0 +1,137 @@
+mode=dev
++ date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version
+Fri Nov 20 07:43:23 UTC 2026
+26.6.2
+arm64
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+binary: rustc
+commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+commit-date: 2026-11-09
+host: aarch64-apple-darwin
+release: 1.100.0
+LLVM version: 23.1.5
+cargo 1.100.0 (3acc79c0c 2026-11-05)
+cargo-zigbuild 0.24.1
+0.17.1
+rc=0
++ shasum -a 256 Cargo.toml Cargo.lock src/lib.rs tests/p1.rs verify.sh
+9c73aaa9a12749a7033e632ee639a6ec54cfc554db5a7241e25e2b9a6638060a  Cargo.toml
+c8932902118666592a2f304abdebca9931bc2212d1e6606b897ca58e32693e53  Cargo.lock
+6a3164e0ad4e580a458a429c5b05b2224f9f32462d09e2435ab31be34a6c44bc  src/lib.rs
+1cc3faa95bedd5e1e4a7824a9a251dcafc1eda0d88a9ee5386a9996bf085468b  tests/p1.rs
+24cd968f6d59a528b1624a1d63acfc40d29c46437e9fee144bee9bc57da9d8aa  verify.sh
+rc=0
++ test -f Cargo.lock || { cp ~/castellan-p1/Cargo.lock . && cargo metadata --format-version 1 >/dev/null; }
+rc=0
++ cargo fmt
+rc=0
+seaweedfs started in a run-owned directory; bucket create: ok
++ cargo test --locked --release --no-fail-fast -- --include-ignored --nocapture
+   Compiling castellan-store v0.1.0 (/Users/rpw/castellan-work/store)
+    Finished `release` profile [optimized] target(s) in 6.26s
+     Running unittests src/lib.rs (target/release/build/castellan-store/d6005d48a0703c68/out/castellan_store-d6005d48a0703c68)
+
+running 5 tests
+
+thread 'tests::an_engine_panic_becomes_an_error' (27859675) panicked at src/lib.rs:686:42:
+boom pw-value
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test tests::empty_secrets_are_refused_before_any_request ... ok
+test tests::debug_and_errors_never_show_secrets ... ok
+test tests::member_names_hosts_and_tags_are_validated ... ok
+test tests::snapshot_id_is_full_hex ... ok
+test tests::an_engine_panic_becomes_an_error ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/p1.rs (target/release/build/castellan-store/9bccd23603a9cbe9/out/p1-9bccd23603a9cbe9)
+
+running 1 test
+image sha256=e808f7601334029cb2313691e85b603e01038a574b8955c0d01a3af23c4dabf1 apparent=3221225472 alloc_kib=1243744
+
+=== P1-1 init with fixed 1 MiB chunks and fixed 32 MiB packs
+layout read back from the repository: Layout { fixed_chunks: true, chunk_size: 1048576, pack_size: 33554432, pack_growfactor: 0 }
+ASSERT PASS: repository config read back: fixed-size chunker, 1 MiB chunks, 32 MiB data packs, growfactor 0
+ASSERT PASS: init refuses a root that already holds a repository
+ASSERT PASS: open with a wrong tenant password is refused; error text holds no secret
+ASSERT PASS: open with a wrong S3 secret is refused; error text holds no secret
+
+=== P1-2 backups: gen1 and gen2 from a file, branch from a stream
+gen1 BackupSummary { id: 1f501b7bc0f774323df618ec8538f6143e3491e85bdf1ac4f781a66151034af1, parent: None, bytes: 3221225472, data_blobs: 1097, data_added_packed: 272807405 } wall_s=1.60
+ASSERT PASS: gen1 read 3221225472 B, packed 272807405 B < 400,000,000 B
+gen2 BackupSummary { id: d218102bd56328b7b4ead5fb68412b821dd121d57b4414a10188fc812f64e416, parent: Some(1f501b7bc0f774323df618ec8538f6143e3491e85bdf1ac4f781a66151034af1), bytes: 3221225472, data_blobs: 200, data_added_packed: 209770192 } wall_s=1.32
+ASSERT PASS: gen2 packed 209770192 B within [200,215] MiB; parent = gen1 (same host field)
+branch BackupSummary { id: e534fde35707346cf3e16b2817c65c8e402ffe6cca3cafa4628013dc6da5563c, parent: None, bytes: 3221225472, data_blobs: 100, data_added_packed: 104903247 } wall_s=1.18
+ASSERT PASS: branch from a stream read 3221225472 B, packed 104903247 B within [100,108] MiB (shares gen1's chunks)
+usage Usage { live_packed_bytes: 587480844, data_packs: 20, largest_data_pack: 33894590 }
+ASSERT PASS: largest of 20 data packs is 33894590 B <= 36 MiB (target 32 MiB, growfactor 0)
+ASSERT PASS: list returns the 3 member snapshots with their host field and tags
+
+=== P1-3 restore without a client cache, sparse by content
+restore gen2 wall_s=0.79 file=rs2/a.raw
+ASSERT PASS: gen2 restore byte-identical (SHA-256)
+ASSERT PASS: sparse restore allocates 1308672 KiB < 1,700,000 KiB
+ASSERT PASS: restore refuses a destination that already exists
+ASSERT PASS: stream-backed branch restores byte-identical under its member name
+
+=== P1-4 range reads across chunk and partition boundaries (no restore)
+ASSERT PASS: range read 0+4096 = 4096 B equals source (protective MBR + GPT header)
+ASSERT PASS: range read 1048476+200 = 200 B equals source (first chunk boundary)
+ASSERT PASS: range read 524287488+1024 = 1024 B equals source (into a changed region)
+ASSERT PASS: range read 576716790+20 = 20 B equals source (out of a changed region)
+ASSERT PASS: range read 814743675+3670016 = 3670016 B equals source (spans 4 chunks)
+ASSERT PASS: range read 3221225372+1000 = 100 B equals source (clamped at end of file)
+ASSERT PASS: range read 3221225482+10 = 0 B equals source (past end of file)
+ASSERT PASS: range read 134215680+4096 = 4096 B equals source (partition 0 start (LBA 262144))
+ASSERT PASS: range read 3220174848+4096 = 4096 B equals source (partition 0 end (LBA 6289407))
+ASSERT PASS: range read 1046528+4096 = 4096 B equals source (partition 1 start (LBA 2048))
+ASSERT PASS: range read 134215680+4096 = 4096 B equals source (partition 1 end (LBA 262143))
+ASSERT PASS: range read 1048476+200 = 200 B equals source (stream member, first chunk boundary)
+ASSERT PASS: range read 1258290688+1024 = 1024 B equals source (stream member, into its changed region)
+ASSERT PASS: range read 3221225372+1000 = 100 B equals source (stream member, clamped at end)
+
+=== P1-5 exact-ID forget, then two-phase prune
+ASSERT PASS: forget with one unknown ID is refused and removes nothing
+ASSERT PASS: branch e534fde35707346cf3e16b2817c65c8e402ffe6cca3cafa4628013dc6da5563c forgotten by exact ID; gen1 and gen2 kept
+phase 1 (keep_marked 23 h): marked=5 deleted=0 pack_files=23 unreferenced=0
+ASSERT PASS: phase 1: 5 pack(s) marked, all 23 pack files kept
+phase 2 (keep_marked 0): marked=3 deleted=5 written=2 pack_files=20
+ASSERT PASS: phase 2 deleted exactly the 5 pack(s) phase 1 marked, compared by ID
+phase 2 also repacked: wrote 2 pack(s), marked 3 replaced pack(s) for a later run
+ASSERT PASS: pack files reconcile: 23 before - 5 deleted + 2 written = 20 after; nothing deleted stays marked
+live payload 587480844 -> 480186340: freed 107294504 B; branch added 104903247 B
+ASSERT PASS: freed live payload within [branch - 1 MiB, branch + 8 MiB]
+ASSERT PASS: check with all pack data read: no errors, 0 warning(s)
+ASSERT PASS: gen1 still restores byte-identical after the purge
+test p1 has been running for over 60 seconds
+ASSERT PASS: gen2 still restores byte-identical after the purge
+
+=== Streams: odd length, and a source that fails mid-upload
+ASSERT PASS: stream of 2621563 B (not a chunk multiple) restores and range-reads identical
+ASSERT PASS: a second stream under the same host field and name stores its own bytes
+failing stream: returned Err: backup incomplete: 1 read error(s), 0 file(s) stored; snapshot 3aca82fe6ab80057a7d160177b1f30e5ce49801ee824cd0a9bc4c97c30236a4c is an orphan
+ASSERT PASS: a stream that fails mid-upload returns an error, never a snapshot ID
+orphan snapshots left by the failed stream: 1
+ASSERT PASS: the failed stream's orphan (if any) is listed and forgotten by exact ID
+
+=== Secrets and logs
+ASSERT PASS: no S3 secret or tenant password in 4808 log records (all targets at trace, reqsign capped at info)
+ASSERT PASS: open is refused while debug logging is enabled for reqsign_core
+ASSERT PASS: upstream pin: with reqsign debug logging on, 2 record(s) carry the S3 secret: ["DEBUG reqsign_core::api"]
+
+=== 0 check(s) failed
+test p1 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 64.83s
+
+   Doc-tests castellan_store
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+rc=0
++ rm -rf target/tmp/p1-*
+rc=0
+seaweedfs stopped; run directory removed
+exit=0

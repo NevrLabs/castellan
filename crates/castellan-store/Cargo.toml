@@ -1,0 +1,17 @@
+[package]
+name = "castellan-store"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Castellan tenant repository: member snapshots over rustic_core on S3"
+
+# Versions are the ones the P1 spike locked (docs/spikes/2026-11-18-p1-library/Cargo.lock).
+[dependencies]
+rustic_core = "=0.14.0"
+rustic_backend = { version = "=0.8.0", default-features = false, features = ["opendal"] }
+bytesize = "=2.7.0"
+log = "=0.4.35"
+serde_json = "=1.0.154"
+
+[dev-dependencies]
+sha2 = "=0.10.9"

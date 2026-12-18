@@ -1,0 +1,1255 @@
+9c73aaa9a12749a7033e632ee639a6ec54cfc554db5a7241e25e2b9a6638060a  Cargo.toml
+c8932902118666592a2f304abdebca9931bc2212d1e6606b897ca58e32693e53  Cargo.lock
+25c50af1e75fc43d86f4e4e6baecc5b55d75cc5045891d494166947ed5397b21  src/lib.rs
+503d6e84fdaa8b86ba58d86e988c091593727368aac48201bf9d2f80e900e04b  tests/p1.rs
+1f19df12b7d66c789c5e19d1b99fa350fe15ad6a079d0ae6ca5cd4a4f51581e3  verify.sh
+a24502ec8f31846b383b6c0229d03e7d3329ca35cafb4c3f3faef9ca93c0ffb0  runner.sh
+Cargo.toml: OK
+Cargo.lock: OK
+src/lib.rs: OK
+tests/p1.rs: OK
+verify.sh: OK
+runner.sh: OK
+workspace=/Users/rpw/castellan-store-range.eXRYKYPr
+mode=gate
++ date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version
+Sun Nov 22 17:51:02 UTC 2026
+26.6.2
+arm64
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+binary: rustc
+commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+commit-date: 2026-11-09
+host: aarch64-apple-darwin
+release: 1.100.0
+LLVM version: 23.1.5
+cargo 1.100.0 (3acc79c0c 2026-11-05)
+cargo-zigbuild 0.24.1
+0.17.1
+rc=0
++ shasum -a 256 Cargo.toml Cargo.lock src/lib.rs tests/p1.rs verify.sh
+9c73aaa9a12749a7033e632ee639a6ec54cfc554db5a7241e25e2b9a6638060a  Cargo.toml
+c8932902118666592a2f304abdebca9931bc2212d1e6606b897ca58e32693e53  Cargo.lock
+25c50af1e75fc43d86f4e4e6baecc5b55d75cc5045891d494166947ed5397b21  src/lib.rs
+503d6e84fdaa8b86ba58d86e988c091593727368aac48201bf9d2f80e900e04b  tests/p1.rs
+1f19df12b7d66c789c5e19d1b99fa350fe15ad6a079d0ae6ca5cd4a4f51581e3  verify.sh
+rc=0
++ cargo fmt --check
+rc=0
++ cargo clippy --locked --all-targets -- -D warnings
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling libc v0.2.191
+    Checking cfg-if v1.0.5
+    Checking typenum v1.20.1
+   Compiling version_check v0.9.5
+    Checking bytes v1.12.2
+   Compiling serde_core v1.0.229
+    Checking memchr v2.8.3
+    Checking smallvec v1.16.6
+    Checking subtle v2.6.1
+   Compiling serde v1.0.229
+    Checking zeroize v1.9.2
+   Compiling libm v0.2.16
+    Checking pin-project-lite v0.2.17
+   Compiling generic-array v0.14.7
+   Compiling autocfg v1.5.1
+    Checking const-oid v0.9.6
+    Checking itoa v1.0.19
+    Checking log v0.4.35
+    Checking stable_deref_trait v1.2.1
+   Compiling zerocopy v0.8.63
+   Compiling num-traits v0.2.19
+    Checking cmov v0.5.4
+    Checking hybrid-array v0.4.15
+    Checking ctutils v0.4.8
+    Checking const-oid v0.10.3
+    Checking futures-core v0.3.34
+    Checking http v1.5.0
+    Checking base64ct v1.8.3
+    Checking crypto-common v0.2.2
+    Checking block-buffer v0.12.1
+    Checking percent-encoding v2.3.2
+    Checking pem-rfc7468 v0.7.0
+   Compiling zmij v1.0.23
+    Checking base64 v0.23.1
+    Checking digest v0.11.3
+   Compiling anyhow v1.0.104
+    Checking der v0.7.10
+   Compiling serde_json v1.0.154
+    Checking futures-sink v0.3.34
+    Checking futures-channel v0.3.34
+   Compiling syn v3.0.10
+    Checking spki v0.7.3
+    Checking futures-task v0.3.34
+    Checking futures-io v0.3.34
+    Checking slab v0.4.12
+    Checking hmac v0.13.0
+    Checking spin v0.9.9
+   Compiling num-bigint-dig v0.8.6
+    Checking hashbrown v0.17.1
+    Checking lazy_static v1.5.1
+    Checking jiff-core v0.1.8
+    Checking rand_core v0.10.1
+   Compiling getrandom v0.4.3
+    Checking errno v0.3.15
+    Checking getrandom v0.2.17
+    Checking signal-hook-registry v1.4.8
+    Checking mio v1.2.5
+    Checking crypto-common v0.1.7
+    Checking block-padding v0.3.3
+    Checking inout v0.1.4
+    Checking block-buffer v0.10.4
+    Checking socket2 v0.6.5
+    Checking cipher v0.4.4
+    Checking digest v0.10.7
+   Compiling synstructure v0.14.0
+    Checking cpufeatures v0.2.17
+    Checking rand_core v0.6.4
+    Checking aes v0.8.4
+    Checking hmac v0.12.1
+    Checking sha2 v0.10.9
+    Checking pbkdf2 v0.12.2
+    Checking salsa20 v0.10.2
+    Checking cbc v0.1.2
+    Checking cpufeatures v0.3.1
+   Compiling serde_derive v1.0.229
+   Compiling tokio-macros v2.7.2
+   Compiling zerofrom-derive v0.1.8
+   Compiling yoke-derive v0.8.4
+    Checking tokio v1.54.1
+    Checking scrypt v0.11.0
+   Compiling futures-macro v0.3.34
+    Checking zerofrom v0.1.8
+   Compiling displaydoc v0.2.7
+   Compiling zerovec-derive v0.11.7
+    Checking futures-util v0.3.34
+    Checking pkcs5 v0.7.1
+    Checking num-integer v0.1.47
+    Checking num-iter v0.1.46
+    Checking pkcs8 v0.10.2
+    Checking sha2 v0.11.1
+    Checking pkcs1 v0.7.5
+    Checking signature v2.2.0
+    Checking jiff v0.2.46
+    Checking sha1 v0.11.0
+    Checking ppv-lite86 v0.2.21
+    Checking asyncband v0.7.4
+    Checking form_urlencoded v1.2.2
+    Checking writeable v0.6.4
+    Checking rand_chacha v0.3.1
+    Checking litemap v0.8.3
+    Checking rand v0.8.8
+    Checking utf_types v1.0.0
+   Compiling syn v2.0.119
+    Checking utf8_iter v1.1.0
+   Compiling icu_normalizer_data v2.4.0
+   Compiling icu_properties_data v2.4.0
+    Checking md-5 v0.11.0
+   Compiling jobserver v0.1.35
+   Compiling find-msvc-tools v0.1.15
+   Compiling shlex v2.0.1
+    Checking once_cell v1.21.4
+   Compiling cc v1.11.2
+   Compiling pkg-config v0.3.34
+    Checking rsa v0.9.10
+    Checking uuid v1.29.3
+    Checking bitflags v2.13.2
+   Compiling strsim v0.11.1
+   Compiling ident_case v1.0.1
+   Compiling crunchy v0.2.4
+    Checking scopeguard v1.2.0
+   Compiling fs_extra v1.3.0
+   Compiling dunce v1.0.5
+   Compiling tiny-keccak v2.0.2
+   Compiling cmake v0.1.58
+   Compiling crossbeam-utils v0.8.23
+   Compiling aws-lc-sys v0.47.0
+    Checking yoke v0.8.4
+   Compiling thiserror v2.0.21
+   Compiling rustix v1.1.6
+    Checking hex v0.4.3
+    Checking reqsign-core v3.3.2
+    Checking futures-executor v0.3.34
+    Checking quick-xml v0.42.0
+    Checking futures v0.3.34
+   Compiling ring v0.17.14
+   Compiling thiserror-impl v2.0.21
+    Checking hashbrown v0.14.5
+   Compiling aws-lc-rs v1.19.0
+    Checking core-foundation-sys v0.8.7
+   Compiling fnv v1.0.7
+    Checking rustls-pki-types v1.16.0
+    Checking untrusted v0.9.0
+    Checking fastrand v2.5.0
+    Checking reqsign-file-read-tokio v3.0.7
+   Compiling rustls v0.23.46
+   Compiling parking_lot_core v0.9.12
+    Checking lock_api v0.4.14
+    Checking aho-corasick v1.1.5
+    Checking regex-syntax v0.8.12
+   Compiling either v1.19.0
+   Compiling rustversion v1.0.23
+   Compiling tracing-attributes v0.1.31
+    Checking regex-automata v0.4.19
+    Checking tracing-core v0.1.36
+    Checking http-body v1.1.0
+   Compiling getrandom v0.3.4
+   Compiling httparse v1.10.1
+    Checking thin-vec v0.2.21
+   Compiling const-random-macro v0.1.16
+    Checking vec-strings v0.4.8
+    Checking const-random v0.1.18
+    Checking zerovec v0.11.9
+    Checking zerotrie v0.2.5
+    Checking tempfile v3.27.0
+    Checking tracing v0.1.44
+    Checking core-foundation v0.10.1
+    Checking security-framework-sys v2.17.0
+    Checking ssh_format_error v0.1.0
+   Compiling pin-project-internal v1.1.13
+    Checking foldhash v0.2.0
+    Checking tower-service v0.3.3
+    Checking ryu v1.0.23
+    Checking equivalent v1.0.3
+    Checking try-lock v0.2.5
+   Compiling crossbeam-epoch v0.9.21
+    Checking want v0.3.2
+    Checking serde_urlencoded v0.7.1
+    Checking pin-project v1.1.13
+    Checking dlv-list v0.5.2
+    Checking arc-swap v1.9.5
+    Checking ordered-multimap v0.7.3
+    Checking rust-ini v0.21.3
+    Checking security-framework v3.7.0
+    Checking parking_lot v0.12.5
+   Compiling darling_core v0.21.3
+   Compiling zstd-sys v2.1.3+zstd.1.5.7
+    Checking lock_api v0.5.0
+    Checking tinystr v0.8.5
+    Checking potential_utf v0.1.6
+    Checking icu_collections v2.4.0
+    Checking icu_locale_core v2.4.0
+    Checking parking_lot_core v0.10.0
+    Checking pem v4.0.0
+    Checking allocator-api2 v0.2.21
+    Checking atomic-waker v1.1.2
+    Checking awaitable-error v0.1.0
+   Compiling crossbeam-deque v0.8.8
+    Checking shell-escape v0.1.5
+    Checking hashbrown v0.16.1
+    Checking icu_provider v2.4.0
+    Checking hyper v1.12.0
+    Checking openssh-sftp-protocol-error v0.1.1
+    Checking openssh v0.11.6
+    Checking icu_properties v2.4.0
+    Checking icu_normalizer v2.4.0
+   Compiling darling_macro v0.21.3
+    Checking reqsign-azure-storage v3.3.0
+    Checking parking_lot v0.13.0
+   Compiling regex v1.13.2
+    Checking rand_core v0.9.5
+    Checking reqsign-aws-core v3.2.0
+    Checking ssh_format v0.14.2
+   Compiling itertools v0.15.0
+   Compiling darling_core v0.20.11
+    Checking tokio-util v0.7.20
+    Checking idna_adapter v1.2.2
+    Checking idna v1.1.0
+    Checking url v2.5.8
+   Compiling darling_core v0.24.1
+    Checking opendal-core v0.59.5
+   Compiling num-derive v0.5.1
+    Checking sync_wrapper v1.0.2
+   Compiling unicode-segmentation v1.13.3
+    Checking tower-layer v0.3.3
+    Checking web-time v1.1.0
+   Compiling portable-atomic v1.15.0
+    Checking ipnet v2.12.2
+    Checking tower v0.5.3
+    Checking openssh-sftp-protocol v0.26.1
+    Checking hyper-util v0.1.21
+   Compiling convert_case v0.10.0
+   Compiling prost-derive v0.14.6
+    Checking triomphe v0.1.17
+   Compiling darling_macro v0.20.11
+    Checking concurrent_arena v0.1.12
+    Checking reqsign-aws-v4 v3.3.1
+   Compiling lazy-regex-proc_macros v3.6.2
+    Checking rand_chacha v0.9.0
+   Compiling darling v0.21.3
+    Checking openssh-sftp-error v0.5.1
+    Checking awaitable v0.4.1
+    Checking iana-time-zone v0.1.65
+    Checking tokio-io-utility v0.7.6
+   Compiling derive_destructure2 v0.1.3
+   Compiling async-trait v0.1.92
+   Compiling darling_macro v0.24.1
+    Checking inout v0.2.6
+   Compiling cfg_aliases v0.2.2
+   Compiling binrw_derive v0.15.2
+   Compiling rayon-core v1.13.0
+   Compiling zstd-safe v8.3.0
+   Compiling unicode-xid v0.2.6
+   Compiling derive_more-impl v2.1.1
+   Compiling darling v0.24.1
+    Checking opendal-service-azure-common v0.59.5
+    Checking prost v0.14.6
+   Compiling nix v0.32.0
+    Checking cipher v0.5.2
+    Checking lazy-regex v3.6.2
+    Checking openssh-sftp-client-lowlevel v0.7.4
+    Checking chrono v0.4.45
+    Checking rand v0.9.5
+   Compiling darling v0.20.11
+    Checking tower-http v0.6.11
+    Checking dashmap v6.2.1
+    Checking xattr v1.7.0
+    Checking http-body-util v0.1.5
+    Checking quanta v0.12.6
+    Checking spinning_top v0.3.1
+    Checking backon v1.6.0
+    Checking ordered-float v2.10.1
+    Checking universal-hash v0.5.1
+    Checking bstr v1.13.1
+    Checking opaque-debug v0.3.1
+    Checking same-file v1.0.6
+   Compiling binrw v0.15.2
+    Checking futures-timer v3.0.4
+    Checking option-ext v0.2.0
+    Checking spin v0.10.1
+    Checking nonzero_ext v0.3.0
+   Compiling owo-colors v4.4.0
+   Compiling filetime v0.2.30
+   Compiling heck v0.5.0
+   Compiling strum_macros v0.28.0
+    Checking crc-fast v1.10.0
+   Compiling serde_with_macros v3.24.0
+    Checking governor v0.10.4
+    Checking dirs-sys v0.5.0
+    Checking globset v0.4.21
+    Checking walkdir v2.5.0
+    Checking serde-value v0.7.0
+    Checking poly1305 v0.8.0
+    Checking ghac v0.3.0
+    Checking derive_more v2.1.1
+   Compiling enumset_derive v0.15.1
+    Checking salsa20 v0.11.0
+    Checking opendal-service-azblob v0.59.5
+    Checking reqsign-google v3.2.0
+    Checking itertools v0.14.0
+    Checking openssh-sftp-client v0.15.12
+    Checking rustls-native-certs v0.8.5
+    Checking reqsign-aliyun-oss v3.2.0
+    Checking crossbeam-channel v0.5.17
+    Checking reqsign-huaweicloud-obs v3.0.7
+    Checking reqsign-tencent-cos v3.0.7
+   Compiling enum-map-derive v0.17.0
+   Compiling cached_proc_macro v2.0.0
+    Checking ctr v0.9.2
+    Checking aead v0.5.2
+    Checking chacha20 v0.10.2
+    Checking pbkdf2 v0.13.0
+    Checking array-init v2.1.0
+    Checking cached_proc_macro_types v1.0.0
+   Compiling linktime-proc-macro v0.2.3
+    Checking tinyvec v1.13.3
+    Checking link-section v0.19.4
+    Checking bytemuck v1.25.2
+    Checking enum-map v2.7.3
+    Checking rand v0.10.4
+    Checking runtime-format v0.1.3
+    Checking scrypt v0.12.0
+    Checking aes256ctr_poly1305aes v0.2.1
+    Checking opendal-service-sftp v0.59.5
+    Checking opendal-service-cos v0.59.5
+    Checking opendal-service-oss v0.59.5
+    Checking ctor v1.0.14
+    Checking opendal-service-obs v0.59.5
+    Checking cached v2.0.2
+    Checking pariter v0.6.0
+    Checking opendal-service-gcs v0.59.5
+    Checking opendal-service-ghac v0.59.5
+    Checking enumset v1.1.15
+    Checking serde-aux v4.7.0
+    Checking ignore v0.4.34
+    Checking serde_with v3.24.0
+    Checking lockable v0.2.0
+    Checking strum v0.28.0
+    Checking dirs v7.0.0
+    Checking opendal-layer-throttle v0.59.5
+    Checking opendal-service-s3 v0.59.5
+    Checking rayon v1.12.0
+    Checking opendal-layer-retry v0.59.5
+    Checking opendal-service-fs v0.59.5
+   Compiling derive_setters v0.1.9
+    Checking opendal-service-azdls v0.59.5
+    Checking opendal-service-azfile v0.59.5
+    Checking opendal-layer-timeout v0.59.5
+    Checking opendal-layer-logging v0.59.5
+    Checking opendal-service-dropbox v0.59.5
+    Checking opendal-service-webdav v0.59.5
+    Checking opendal-service-http v0.59.5
+    Checking opendal-service-pcloud v0.59.5
+    Checking opendal-service-webhdfs v0.59.5
+    Checking opendal-service-ipmfs v0.59.5
+    Checking opendal-layer-concurrent-limit v0.59.5
+    Checking opendal-service-swift v0.59.5
+    Checking opendal-service-onedrive v0.59.5
+    Checking opendal-service-gdrive v0.59.5
+    Checking opendal-service-yandex-disk v0.59.5
+    Checking opendal-service-b2 v0.59.5
+    Checking quick_cache v0.7.0
+    Checking cachedir v0.3.1
+    Checking gethostname v1.1.0
+    Checking integer-sqrt v0.1.5
+    Checking shell-words v1.1.1
+    Checking path-dedot v4.0.1
+    Checking rustic_cdc v0.3.1
+    Checking bytesize v2.7.0
+    Checking ecow v0.3.1
+    Checking typed-path v0.13.0
+    Checking zstd v0.14.4
+    Checking rustic_core v0.14.0
+    Checking rustls-webpki v0.103.17
+    Checking tokio-rustls v0.26.6
+    Checking rustls-platform-verifier v0.7.1
+    Checking hyper-rustls v0.27.10
+    Checking suppaftp v10.0.2
+    Checking reqwest v0.13.5
+    Checking opendal-http-transport-reqwest v0.59.5
+    Checking opendal-service-ftp v0.59.5
+    Checking opendal v0.59.5
+    Checking rustic_backend v0.8.0
+    Checking castellan-store v0.1.0 (/Users/rpw/castellan-store-range.eXRYKYPr)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 29.92s
+rc=0
+seaweedfs started in a run-owned directory; bucket create: ok
++ cargo test --locked --release --no-fail-fast -- --include-ignored --nocapture
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling libc v0.2.191
+   Compiling cfg-if v1.0.5
+   Compiling typenum v1.20.1
+   Compiling version_check v0.9.5
+   Compiling serde_core v1.0.229
+   Compiling bytes v1.12.2
+   Compiling memchr v2.8.3
+   Compiling smallvec v1.16.6
+   Compiling subtle v2.6.1
+   Compiling serde v1.0.229
+   Compiling zeroize v1.9.2
+   Compiling generic-array v0.14.7
+   Compiling autocfg v1.5.1
+   Compiling libm v0.2.16
+   Compiling pin-project-lite v0.2.17
+   Compiling num-traits v0.2.19
+   Compiling const-oid v0.9.6
+   Compiling itoa v1.0.19
+   Compiling log v0.4.35
+   Compiling hybrid-array v0.4.15
+   Compiling zerocopy v0.8.63
+   Compiling stable_deref_trait v1.2.1
+   Compiling cmov v0.5.4
+   Compiling const-oid v0.10.3
+   Compiling ctutils v0.4.8
+   Compiling futures-core v0.3.34
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
+   Compiling http v1.5.0
+   Compiling anyhow v1.0.104
+   Compiling percent-encoding v2.3.2
+   Compiling base64ct v1.8.3
+   Compiling syn v3.0.10
+   Compiling base64 v0.23.1
+   Compiling digest v0.11.3
+   Compiling pem-rfc7468 v0.7.0
+   Compiling zmij v1.0.23
+   Compiling crypto-common v0.1.7
+   Compiling block-padding v0.3.3
+   Compiling block-buffer v0.10.4
+   Compiling inout v0.1.4
+   Compiling errno v0.3.15
+   Compiling getrandom v0.2.17
+   Compiling cipher v0.4.4
+   Compiling mio v1.2.5
+   Compiling signal-hook-registry v1.4.8
+   Compiling socket2 v0.6.5
+   Compiling digest v0.10.7
+   Compiling cpufeatures v0.2.17
+   Compiling rand_core v0.6.4
+   Compiling hmac v0.12.1
+   Compiling aes v0.8.4
+   Compiling pbkdf2 v0.12.2
+   Compiling sha2 v0.10.9
+   Compiling salsa20 v0.10.2
+   Compiling der v0.7.10
+   Compiling serde_json v1.0.154
+   Compiling futures-sink v0.3.34
+   Compiling scrypt v0.11.0
+   Compiling futures-channel v0.3.34
+   Compiling cbc v0.1.2
+   Compiling cpufeatures v0.3.1
+   Compiling slab v0.4.12
+   Compiling futures-task v0.3.34
+   Compiling futures-io v0.3.34
+   Compiling num-integer v0.1.47
+   Compiling hmac v0.13.0
+   Compiling num-bigint-dig v0.8.6
+   Compiling hashbrown v0.17.1
+   Compiling spin v0.9.9
+   Compiling lazy_static v1.5.1
+   Compiling sha2 v0.11.1
+   Compiling jiff-core v0.1.8
+   Compiling num-iter v0.1.46
+   Compiling rand_core v0.10.1
+   Compiling spki v0.7.3
+   Compiling getrandom v0.4.3
+   Compiling pkcs5 v0.7.1
+   Compiling signature v2.2.0
+   Compiling asyncband v0.7.4
+   Compiling jiff v0.2.46
+   Compiling pkcs8 v0.10.2
+   Compiling synstructure v0.14.0
+   Compiling pkcs1 v0.7.5
+   Compiling sha1 v0.11.0
+   Compiling form_urlencoded v1.2.2
+   Compiling ppv-lite86 v0.2.21
+   Compiling writeable v0.6.4
+   Compiling litemap v0.8.3
+   Compiling utf_types v1.0.0
+   Compiling rand_chacha v0.3.1
+   Compiling syn v2.0.119
+   Compiling icu_normalizer_data v2.4.0
+   Compiling utf8_iter v1.1.0
+   Compiling icu_properties_data v2.4.0
+   Compiling uuid v1.29.3
+   Compiling rand v0.8.8
+   Compiling md-5 v0.11.0
+   Compiling serde_derive v1.0.229
+   Compiling tokio-macros v2.7.2
+   Compiling zerofrom-derive v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling displaydoc v0.2.7
+   Compiling futures-macro v0.3.34
+   Compiling zerovec-derive v0.11.7
+   Compiling tokio v1.54.1
+   Compiling futures-util v0.3.34
+   Compiling jobserver v0.1.35
+   Compiling zerofrom v0.1.8
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.15
+   Compiling once_cell v1.21.4
+   Compiling pkg-config v0.3.34
+   Compiling cc v1.11.2
+   Compiling bitflags v2.13.2
+   Compiling rsa v0.9.10
+   Compiling strsim v0.11.1
+   Compiling ident_case v1.0.1
+   Compiling fs_extra v1.3.0
+   Compiling dunce v1.0.5
+   Compiling scopeguard v1.2.0
+   Compiling crunchy v0.2.4
+   Compiling tiny-keccak v2.0.2
+   Compiling crossbeam-utils v0.8.23
+   Compiling yoke v0.8.4
+   Compiling cmake v0.1.58
+   Compiling aws-lc-sys v0.47.0
+   Compiling hex v0.4.3
+   Compiling quick-xml v0.42.0
+   Compiling zerovec v0.11.9
+   Compiling zerotrie v0.2.5
+   Compiling reqsign-core v3.3.2
+   Compiling futures-executor v0.3.34
+   Compiling futures v0.3.34
+   Compiling thiserror v2.0.21
+   Compiling rustix v1.1.6
+   Compiling ring v0.17.14
+   Compiling thiserror-impl v2.0.21
+   Compiling hashbrown v0.14.5
+   Compiling aws-lc-rs v1.19.0
+   Compiling tinystr v0.8.5
+   Compiling potential_utf v0.1.6
+   Compiling icu_collections v2.4.0
+   Compiling icu_locale_core v2.4.0
+   Compiling const-random-macro v0.1.16
+   Compiling core-foundation-sys v0.8.7
+   Compiling fnv v1.0.7
+   Compiling const-random v0.1.18
+   Compiling rustls-pki-types v1.16.0
+   Compiling icu_provider v2.4.0
+   Compiling untrusted v0.9.0
+   Compiling fastrand v2.5.0
+   Compiling icu_properties v2.4.0
+   Compiling icu_normalizer v2.4.0
+   Compiling dlv-list v0.5.2
+   Compiling reqsign-file-read-tokio v3.0.7
+   Compiling rustls v0.23.46
+   Compiling parking_lot_core v0.9.12
+   Compiling ordered-multimap v0.7.3
+   Compiling lock_api v0.4.14
+   Compiling aho-corasick v1.1.5
+   Compiling regex-syntax v0.8.12
+   Compiling rustversion v1.0.23
+   Compiling either v1.19.0
+   Compiling idna_adapter v1.2.2
+   Compiling rust-ini v0.21.3
+   Compiling idna v1.1.0
+   Compiling tempfile v3.27.0
+   Compiling tracing-attributes v0.1.31
+   Compiling url v2.5.8
+   Compiling tracing-core v0.1.36
+   Compiling http-body v1.1.0
+   Compiling httparse v1.10.1
+   Compiling opendal-core v0.59.5
+   Compiling regex-automata v0.4.19
+   Compiling thin-vec v0.2.21
+   Compiling getrandom v0.3.4
+   Compiling vec-strings v0.4.8
+   Compiling tracing v0.1.44
+   Compiling security-framework-sys v2.17.0
+   Compiling core-foundation v0.10.1
+   Compiling pin-project-internal v1.1.13
+   Compiling ssh_format_error v0.1.0
+   Compiling try-lock v0.2.5
+   Compiling ryu v1.0.23
+   Compiling equivalent v1.0.3
+   Compiling tower-service v0.3.3
+   Compiling crossbeam-epoch v0.9.21
+   Compiling foldhash v0.2.0
+   Compiling serde_urlencoded v0.7.1
+   Compiling arc-swap v1.9.5
+   Compiling pin-project v1.1.13
+   Compiling want v0.3.2
+   Compiling security-framework v3.7.0
+   Compiling openssh-sftp-protocol-error v0.1.1
+   Compiling parking_lot v0.12.5
+   Compiling darling_core v0.21.3
+   Compiling zstd-sys v2.1.3+zstd.1.5.7
+   Compiling lock_api v0.5.0
+   Compiling parking_lot_core v0.10.0
+   Compiling pem v4.0.0
+   Compiling allocator-api2 v0.2.21
+   Compiling atomic-waker v1.1.2
+   Compiling awaitable-error v0.1.0
+   Compiling crossbeam-deque v0.8.8
+   Compiling shell-escape v0.1.5
+   Compiling hashbrown v0.16.1
+   Compiling openssh v0.11.6
+   Compiling hyper v1.12.0
+   Compiling reqsign-azure-storage v3.3.0
+   Compiling parking_lot v0.13.0
+   Compiling darling_macro v0.21.3
+   Compiling regex v1.13.2
+   Compiling opendal-service-azure-common v0.59.5
+   Compiling triomphe v0.1.17
+   Compiling rand_core v0.9.5
+   Compiling reqsign-aws-core v3.2.0
+   Compiling ssh_format v0.14.2
+   Compiling itertools v0.15.0
+   Compiling darling_core v0.20.11
+   Compiling tokio-util v0.7.20
+   Compiling darling_core v0.24.1
+   Compiling num-derive v0.5.1
+   Compiling sync_wrapper v1.0.2
+   Compiling tower-layer v0.3.3
+   Compiling ipnet v2.12.2
+   Compiling unicode-segmentation v1.13.3
+   Compiling web-time v1.1.0
+   Compiling portable-atomic v1.15.0
+   Compiling convert_case v0.10.0
+   Compiling darling_macro v0.20.11
+   Compiling hyper-util v0.1.21
+   Compiling openssh-sftp-protocol v0.26.1
+   Compiling darling_macro v0.24.1
+   Compiling tower v0.5.3
+   Compiling prost-derive v0.14.6
+   Compiling reqsign-aws-v4 v3.3.1
+   Compiling lazy-regex-proc_macros v3.6.2
+   Compiling concurrent_arena v0.1.12
+   Compiling rand_chacha v0.9.0
+   Compiling darling v0.21.3
+   Compiling openssh-sftp-error v0.5.1
+   Compiling awaitable v0.4.1
+   Compiling iana-time-zone v0.1.65
+   Compiling tokio-io-utility v0.7.6
+   Compiling derive_destructure2 v0.1.3
+   Compiling async-trait v0.1.92
+   Compiling inout v0.2.6
+   Compiling binrw_derive v0.15.2
+   Compiling rayon-core v1.13.0
+   Compiling zstd-safe v8.3.0
+   Compiling unicode-xid v0.2.6
+   Compiling cfg_aliases v0.2.2
+   Compiling derive_more-impl v2.1.1
+   Compiling nix v0.32.0
+   Compiling cipher v0.5.2
+   Compiling openssh-sftp-client-lowlevel v0.7.4
+   Compiling chrono v0.4.45
+   Compiling lazy-regex v3.6.2
+   Compiling prost v0.14.6
+   Compiling rand v0.9.5
+   Compiling tower-http v0.6.11
+   Compiling darling v0.24.1
+   Compiling darling v0.20.11
+   Compiling http-body-util v0.1.5
+   Compiling dashmap v6.2.1
+   Compiling spinning_top v0.3.1
+   Compiling backon v1.6.0
+   Compiling xattr v1.7.0
+   Compiling quanta v0.12.6
+   Compiling ordered-float v2.10.1
+   Compiling universal-hash v0.5.1
+   Compiling bstr v1.13.1
+   Compiling same-file v1.0.6
+   Compiling binrw v0.15.2
+   Compiling futures-timer v3.0.4
+   Compiling option-ext v0.2.0
+   Compiling nonzero_ext v0.3.0
+   Compiling spin v0.10.1
+   Compiling owo-colors v4.4.0
+   Compiling filetime v0.2.30
+   Compiling heck v0.5.0
+   Compiling opaque-debug v0.3.1
+   Compiling poly1305 v0.8.0
+   Compiling strum_macros v0.28.0
+   Compiling crc-fast v1.10.0
+   Compiling cached_proc_macro v2.0.0
+   Compiling globset v0.4.21
+   Compiling governor v0.10.4
+   Compiling dirs-sys v0.5.0
+   Compiling serde_with_macros v3.24.0
+   Compiling walkdir v2.5.0
+   Compiling serde-value v0.7.0
+   Compiling ghac v0.3.0
+   Compiling derive_more v2.1.1
+   Compiling openssh-sftp-client v0.15.12
+   Compiling salsa20 v0.11.0
+   Compiling enumset_derive v0.15.1
+   Compiling reqsign-google v3.2.0
+   Compiling itertools v0.14.0
+   Compiling opendal-service-azblob v0.59.5
+   Compiling rustls-native-certs v0.8.5
+   Compiling reqsign-aliyun-oss v3.2.0
+   Compiling crossbeam-channel v0.5.17
+   Compiling reqsign-tencent-cos v3.0.7
+   Compiling reqsign-huaweicloud-obs v3.0.7
+   Compiling enum-map-derive v0.17.0
+   Compiling chacha20 v0.10.2
+   Compiling pbkdf2 v0.13.0
+   Compiling ctr v0.9.2
+   Compiling aead v0.5.2
+   Compiling linktime-proc-macro v0.2.3
+   Compiling link-section v0.19.4
+   Compiling array-init v2.1.0
+   Compiling cached_proc_macro_types v1.0.0
+   Compiling tinyvec v1.13.3
+   Compiling bytemuck v1.25.2
+   Compiling cached v2.0.2
+   Compiling ctor v1.0.14
+   Compiling runtime-format v0.1.3
+   Compiling aes256ctr_poly1305aes v0.2.1
+   Compiling scrypt v0.12.0
+   Compiling enum-map v2.7.3
+   Compiling rand v0.10.4
+   Compiling opendal-service-oss v0.59.5
+   Compiling opendal-service-obs v0.59.5
+   Compiling pariter v0.6.0
+   Compiling opendal-service-cos v0.59.5
+   Compiling opendal-service-ghac v0.59.5
+   Compiling opendal-service-s3 v0.59.5
+   Compiling opendal-service-gcs v0.59.5
+   Compiling lockable v0.2.0
+   Compiling enumset v1.1.15
+   Compiling opendal-service-sftp v0.59.5
+   Compiling zstd v0.14.4
+   Compiling rayon v1.12.0
+   Compiling strum v0.28.0
+   Compiling serde_with v3.24.0
+   Compiling serde-aux v4.7.0
+   Compiling ignore v0.4.34
+   Compiling opendal-layer-throttle v0.59.5
+   Compiling dirs v7.0.0
+   Compiling opendal-service-fs v0.59.5
+   Compiling opendal-layer-retry v0.59.5
+   Compiling derive_setters v0.1.9
+   Compiling opendal-service-azdls v0.59.5
+   Compiling opendal-service-azfile v0.59.5
+   Compiling opendal-service-ipmfs v0.59.5
+   Compiling opendal-service-onedrive v0.59.5
+   Compiling opendal-service-pcloud v0.59.5
+   Compiling opendal-service-webhdfs v0.59.5
+   Compiling opendal-layer-logging v0.59.5
+   Compiling opendal-service-gdrive v0.59.5
+   Compiling opendal-service-swift v0.59.5
+   Compiling opendal-service-http v0.59.5
+   Compiling opendal-service-yandex-disk v0.59.5
+   Compiling opendal-service-b2 v0.59.5
+   Compiling opendal-layer-timeout v0.59.5
+   Compiling opendal-service-dropbox v0.59.5
+   Compiling opendal-service-webdav v0.59.5
+   Compiling opendal-layer-concurrent-limit v0.59.5
+   Compiling quick_cache v0.7.0
+   Compiling cachedir v0.3.1
+   Compiling gethostname v1.1.0
+   Compiling integer-sqrt v0.1.5
+   Compiling bytesize v2.7.0
+   Compiling shell-words v1.1.1
+   Compiling path-dedot v4.0.1
+   Compiling rustic_cdc v0.3.1
+   Compiling ecow v0.3.1
+   Compiling typed-path v0.13.0
+   Compiling rustic_core v0.14.0
+   Compiling rustls-webpki v0.103.17
+   Compiling tokio-rustls v0.26.6
+   Compiling rustls-platform-verifier v0.7.1
+   Compiling hyper-rustls v0.27.10
+   Compiling suppaftp v10.0.2
+   Compiling reqwest v0.13.5
+   Compiling opendal-service-ftp v0.59.5
+   Compiling opendal-http-transport-reqwest v0.59.5
+   Compiling opendal v0.59.5
+   Compiling rustic_backend v0.8.0
+   Compiling castellan-store v0.1.0 (/Users/rpw/castellan-store-range.eXRYKYPr)
+    Finished `release` profile [optimized] target(s) in 1m 04s
+     Running unittests src/lib.rs (build/release/build/castellan-store/d6005d48a0703c68/out/castellan_store-d6005d48a0703c68)
+
+running 5 tests
+
+thread 'tests::an_engine_panic_becomes_an_error' (32502147) panicked at src/lib.rs:695:42:
+boom pw-value
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test tests::empty_secrets_are_refused_before_any_request ... ok
+test tests::member_names_hosts_and_tags_are_validated ... ok
+test tests::an_engine_panic_becomes_an_error ... ok
+test tests::debug_and_errors_never_show_secrets ... ok
+test tests::snapshot_id_is_full_hex ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/p1.rs (build/release/build/castellan-store/9bccd23603a9cbe9/out/p1-9bccd23603a9cbe9)
+
+running 1 test
+image sha256=e808f7601334029cb2313691e85b603e01038a574b8955c0d01a3af23c4dabf1 apparent=3221225472 alloc_kib=1243744
+
+=== P1-1 init with fixed 1 MiB chunks and fixed 32 MiB packs
+layout read back from the repository: Layout { fixed_chunks: true, chunk_size: 1048576, pack_size: 33554432, pack_growfactor: 0 }
+ASSERT PASS: repository config read back: fixed-size chunker, 1 MiB chunks, 32 MiB data packs, growfactor 0
+ASSERT PASS: init refuses a root that already holds a repository
+ASSERT PASS: open with a wrong tenant password is refused; error text holds no secret
+ASSERT PASS: open with a wrong S3 secret is refused; error text holds no secret
+
+=== P1-2 backups: gen1 and gen2 from a file, branch from a stream
+gen1 BackupSummary { id: 263d814433719c04db83f0f5edbf8e9b58edfaa0a0c4c73b573ae0a64de9663f, parent: None, bytes: 3221225472, data_blobs: 1097, data_added_packed: 272807406 } wall_s=1.70
+ASSERT PASS: gen1 read 3221225472 B, packed 272807406 B < 400,000,000 B
+gen2 BackupSummary { id: ab004eb58d0a95127cceb548ccf84a356ea701fdd15fb95490245e69efd5c632, parent: Some(263d814433719c04db83f0f5edbf8e9b58edfaa0a0c4c73b573ae0a64de9663f), bytes: 3221225472, data_blobs: 200, data_added_packed: 209770217 } wall_s=1.53
+ASSERT PASS: gen2 packed 209770217 B within [200,215] MiB; parent = gen1 (same host field)
+branch BackupSummary { id: 58dd5ec6a0d067eefcbb63ea93adeee4900c99dadc6e39f0a9a6896762469c88, parent: None, bytes: 3221225472, data_blobs: 100, data_added_packed: 104903234 } wall_s=1.24
+ASSERT PASS: branch from a stream read 3221225472 B, packed 104903234 B within [100,108] MiB (shares gen1's chunks)
+usage Usage { live_packed_bytes: 587480857, data_packs: 20, largest_data_pack: 33894590 }
+ASSERT PASS: largest of 20 data packs is 33894590 B <= 36 MiB (target 32 MiB, growfactor 0)
+ASSERT PASS: list returns the 3 member snapshots with their host field and tags
+
+=== P1-3 restore without a client cache, sparse by content
+restore gen2 wall_s=0.93 file=rs2/a.raw
+ASSERT PASS: gen2 restore byte-identical (SHA-256)
+ASSERT PASS: sparse restore allocates 1307648 KiB < 1,700,000 KiB
+ASSERT PASS: restore refuses a destination that already exists
+ASSERT PASS: stream-backed branch restores byte-identical under its member name
+
+=== P1-4 range reads across chunk and partition boundaries (no restore)
+ASSERT PASS: range read 0+4096 = 4096 B equals source (protective MBR + GPT header)
+ASSERT PASS: range read 1048476+200 = 200 B equals source (first chunk boundary)
+ASSERT PASS: range read 524287488+1024 = 1024 B equals source (into a changed region)
+ASSERT PASS: range read 576716790+20 = 20 B equals source (out of a changed region)
+ASSERT PASS: range read 814743675+3670016 = 3670016 B equals source (spans 4 chunks)
+ASSERT PASS: range read 3221225372+1000 = 100 B equals source (clamped at end of file)
+ASSERT PASS: range read 3221225482+10 = 0 B equals source (past end of file)
+ASSERT PASS: range read 134215680+4096 = 4096 B equals source (partition 0 start (LBA 262144))
+ASSERT PASS: range read 3220174848+4096 = 4096 B equals source (partition 0 end (LBA 6289407))
+ASSERT PASS: range read 1046528+4096 = 4096 B equals source (partition 1 start (LBA 2048))
+ASSERT PASS: range read 134215680+4096 = 4096 B equals source (partition 1 end (LBA 262143))
+ASSERT PASS: range read 1048476+200 = 200 B equals source (stream member, first chunk boundary)
+ASSERT PASS: range read 1258290688+1024 = 1024 B equals source (stream member, into its changed region)
+ASSERT PASS: range read 3221225372+1000 = 100 B equals source (stream member, clamped at end)
+
+=== P1-5 exact-ID forget, then two-phase prune
+ASSERT PASS: forget with one unknown ID is refused and removes nothing
+ASSERT PASS: branch 58dd5ec6a0d067eefcbb63ea93adeee4900c99dadc6e39f0a9a6896762469c88 forgotten by exact ID; gen1 and gen2 kept
+phase 1 (keep_marked 23 h): marked=5 deleted=0 pack_files=23 unreferenced=0
+ASSERT PASS: phase 1: 5 pack(s) marked, all 23 pack files kept
+phase 2 (keep_marked 0): marked=3 deleted=5 written=2 pack_files=20
+ASSERT PASS: phase 2 deleted exactly the 5 pack(s) phase 1 marked, compared by ID
+phase 2 also repacked: wrote 2 pack(s), marked 3 replaced pack(s) for a later run
+ASSERT PASS: pack files reconcile: 23 before - 5 deleted + 2 written = 20 after; nothing deleted stays marked
+live payload 587480857 -> 480336803: freed 107144054 B; branch added 104903234 B
+ASSERT PASS: freed live payload within [branch - 1 MiB, branch + 8 MiB]
+ASSERT PASS: check with all pack data read: no errors, 0 warning(s)
+ASSERT PASS: gen1 still restores byte-identical after the purge
+test p1 has been running for over 60 seconds
+ASSERT PASS: gen2 still restores byte-identical after the purge
+
+=== Streams: odd length, and a source that fails mid-upload
+ASSERT PASS: stream of 2621563 B (not a chunk multiple) restores and range-reads identical
+ASSERT PASS: a second stream under the same host field and name stores its own bytes
+failing stream: returned Err: backup incomplete: 1 read error(s), 0 file(s) stored; snapshot 3d6e633aab63f263a61ad743c8b1b7a58fc5c8a096cb72bc98b2c1f331bf434f is an orphan
+ASSERT PASS: a stream that fails mid-upload returns an error, never a snapshot ID
+orphan snapshots left by the failed stream: 1
+ASSERT PASS: the failed stream's orphan (if any) is listed and forgotten by exact ID
+
+=== Secrets and logs
+ASSERT PASS: no S3 secret or tenant password in 4934 log records (all targets at trace, reqsign capped at info)
+ASSERT PASS: open is refused while debug logging is enabled for reqsign_core
+ASSERT PASS: upstream pin: with reqsign debug logging on, 2 record(s) carry the S3 secret: ["DEBUG reqsign_core::api"]
+
+=== 0 check(s) failed
+test p1 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 65.50s
+
+   Doc-tests castellan_store
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+rc=0
+seaweedfs stopped; private run directory will be removed
++ cargo zigbuild --locked --release --target x86_64-unknown-linux-gnu
+   Compiling cfg-if v1.0.5
+   Compiling typenum v1.20.1
+   Compiling bytes v1.12.2
+   Compiling memchr v2.8.3
+   Compiling smallvec v1.16.6
+   Compiling libc v0.2.191
+   Compiling serde_core v1.0.229
+   Compiling subtle v2.6.1
+   Compiling generic-array v0.14.7
+   Compiling serde v1.0.229
+   Compiling zeroize v1.9.2
+   Compiling pin-project-lite v0.2.17
+   Compiling libm v0.2.16
+   Compiling num-traits v0.2.19
+   Compiling const-oid v0.9.6
+   Compiling itoa v1.0.19
+   Compiling log v0.4.35
+   Compiling stable_deref_trait v1.2.1
+   Compiling cpufeatures v0.2.17
+   Compiling zerocopy v0.8.63
+   Compiling cmov v0.5.4
+   Compiling futures-core v0.3.34
+   Compiling const-oid v0.10.3
+   Compiling base64ct v1.8.3
+   Compiling ctutils v0.4.8
+   Compiling http v1.5.0
+   Compiling percent-encoding v2.3.2
+   Compiling pem-rfc7468 v0.7.0
+   Compiling hybrid-array v0.4.15
+   Compiling zerofrom v0.1.8
+   Compiling cpufeatures v0.3.1
+   Compiling base64 v0.23.1
+   Compiling crypto-common v0.1.7
+   Compiling block-padding v0.3.3
+   Compiling block-buffer v0.10.4
+   Compiling inout v0.1.4
+   Compiling digest v0.10.7
+   Compiling block-buffer v0.12.1
+   Compiling getrandom v0.2.17
+   Compiling errno v0.3.15
+   Compiling cipher v0.4.4
+   Compiling mio v1.2.5
+   Compiling signal-hook-registry v1.4.8
+   Compiling socket2 v0.6.5
+   Compiling crypto-common v0.2.2
+   Compiling rand_core v0.6.4
+   Compiling aes v0.8.4
+   Compiling hmac v0.12.1
+   Compiling zmij v1.0.23
+   Compiling tokio v1.54.1
+   Compiling salsa20 v0.10.2
+   Compiling pbkdf2 v0.12.2
+   Compiling sha2 v0.10.9
+   Compiling yoke v0.8.4
+   Compiling der v0.7.10
+   Compiling futures-sink v0.3.34
+   Compiling serde_json v1.0.154
+   Compiling digest v0.11.3
+   Compiling futures-channel v0.3.34
+   Compiling scrypt v0.11.0
+   Compiling cbc v0.1.2
+   Compiling futures-task v0.3.34
+   Compiling futures-io v0.3.34
+   Compiling slab v0.4.12
+   Compiling zerovec v0.11.9
+   Compiling hmac v0.13.0
+   Compiling futures-util v0.3.34
+   Compiling num-integer v0.1.47
+   Compiling hashbrown v0.17.1
+   Compiling spin v0.9.9
+   Compiling num-bigint-dig v0.8.6
+   Compiling sha2 v0.11.1
+   Compiling lazy_static v1.5.1
+   Compiling jiff-core v0.1.8
+   Compiling spki v0.7.3
+   Compiling num-iter v0.1.46
+   Compiling rand_core v0.10.1
+   Compiling pkcs5 v0.7.1
+   Compiling getrandom v0.4.3
+   Compiling hex v0.4.3
+   Compiling signature v2.2.0
+   Compiling ppv-lite86 v0.2.21
+   Compiling anyhow v1.0.104
+   Compiling jiff v0.2.46
+   Compiling rand_chacha v0.3.1
+   Compiling pkcs8 v0.10.2
+   Compiling rand v0.8.8
+   Compiling pkcs1 v0.7.5
+   Compiling asyncband v0.7.4
+   Compiling tinystr v0.8.5
+   Compiling sha1 v0.11.0
+   Compiling form_urlencoded v1.2.2
+   Compiling writeable v0.6.4
+   Compiling utf_types v1.0.0
+   Compiling litemap v0.8.3
+   Compiling utf8_iter v1.1.0
+   Compiling potential_utf v0.1.6
+   Compiling zerotrie v0.2.5
+   Compiling icu_locale_core v2.4.0
+   Compiling icu_normalizer_data v2.4.0
+   Compiling icu_properties_data v2.4.0
+   Compiling icu_collections v2.4.0
+   Compiling futures-executor v0.3.34
+   Compiling quick-xml v0.42.0
+   Compiling uuid v1.29.3
+   Compiling futures v0.3.34
+   Compiling md-5 v0.11.0
+   Compiling once_cell v1.21.4
+   Compiling rsa v0.9.10
+   Compiling bitflags v2.13.2
+   Compiling scopeguard v1.2.0
+   Compiling crossbeam-utils v0.8.23
+   Compiling aws-lc-sys v0.47.0
+   Compiling rustix v1.1.6
+   Compiling thiserror v2.0.21
+   Compiling hashbrown v0.14.5
+   Compiling linux-raw-sys v0.12.1
+   Compiling icu_provider v2.4.0
+   Compiling icu_normalizer v2.4.0
+   Compiling icu_properties v2.4.0
+   Compiling reqsign-core v3.3.2
+   Compiling idna_adapter v1.2.2
+   Compiling idna v1.1.0
+   Compiling url v2.5.8
+   Compiling ring v0.17.14
+   Compiling const-random v0.1.18
+   Compiling rustls-pki-types v1.16.0
+   Compiling opendal-core v0.59.5
+   Compiling untrusted v0.9.0
+   Compiling fastrand v2.5.0
+   Compiling dlv-list v0.5.2
+   Compiling reqsign-file-read-tokio v3.0.7
+   Compiling parking_lot_core v0.9.12
+   Compiling lock_api v0.4.14
+   Compiling aho-corasick v1.1.5
+   Compiling ordered-multimap v0.7.3
+   Compiling regex-syntax v0.8.12
+   Compiling rust-ini v0.21.3
+   Compiling tempfile v3.27.0
+   Compiling tracing-core v0.1.36
+   Compiling http-body v1.1.0
+   Compiling thin-vec v0.2.21
+   Compiling httparse v1.10.1
+   Compiling getrandom v0.3.4
+   Compiling tracing v0.1.44
+   Compiling ssh_format_error v0.1.0
+   Compiling vec-strings v0.4.8
+   Compiling foldhash v0.2.0
+   Compiling regex-automata v0.4.19
+   Compiling ryu v1.0.23
+   Compiling tower-service v0.3.3
+   Compiling try-lock v0.2.5
+   Compiling equivalent v1.0.3
+   Compiling crossbeam-epoch v0.9.21
+   Compiling want v0.3.2
+   Compiling serde_urlencoded v0.7.1
+   Compiling openssh-sftp-protocol-error v0.1.1
+   Compiling pin-project v1.1.13
+   Compiling arc-swap v1.9.5
+   Compiling parking_lot v0.12.5
+   Compiling lock_api v0.5.0
+   Compiling parking_lot_core v0.10.0
+   Compiling pem v4.0.0
+   Compiling atomic-waker v1.1.2
+   Compiling openssl-probe v0.2.2
+   Compiling awaitable-error v0.1.0
+   Compiling allocator-api2 v0.2.21
+   Compiling shell-escape v0.1.5
+   Compiling crossbeam-deque v0.8.8
+   Compiling opendal-service-azure-common v0.59.5
+   Compiling openssh v0.11.6
+   Compiling hashbrown v0.16.1
+   Compiling rustls-native-certs v0.8.5
+   Compiling hyper v1.12.0
+   Compiling reqsign-azure-storage v3.3.0
+   Compiling parking_lot v0.13.0
+   Compiling zstd-sys v2.1.3+zstd.1.5.7
+   Compiling triomphe v0.1.17
+   Compiling rand_core v0.9.5
+   Compiling reqsign-aws-core v3.2.0
+   Compiling ssh_format v0.14.2
+   Compiling tokio-util v0.7.20
+   Compiling sync_wrapper v1.0.2
+   Compiling tower-layer v0.3.3
+   Compiling either v1.19.0
+   Compiling ipnet v2.12.2
+   Compiling web-time v1.1.0
+   Compiling hyper-util v0.1.21
+   Compiling reqsign-aws-v4 v3.3.1
+   Compiling portable-atomic v1.15.0
+   Compiling tower v0.5.3
+   Compiling openssh-sftp-protocol v0.26.1
+   Compiling rand_chacha v0.9.0
+   Compiling concurrent_arena v0.1.12
+   Compiling regex v1.13.2
+   Compiling openssh-sftp-error v0.5.1
+   Compiling awaitable v0.4.1
+   Compiling tokio-io-utility v0.7.6
+   Compiling raw-cpuid v11.6.0
+   Compiling inout v0.2.6
+   Compiling iana-time-zone v0.1.65
+   Compiling rayon-core v1.13.0
+   Compiling chrono v0.4.45
+   Compiling cipher v0.5.2
+   Compiling openssh-sftp-client-lowlevel v0.7.4
+   Compiling lazy-regex v3.6.2
+   Compiling rand v0.9.5
+   Compiling prost v0.14.6
+   Compiling tower-http v0.6.11
+   Compiling quanta v0.12.6
+   Compiling http-body-util v0.1.5
+   Compiling dashmap v6.2.1
+   Compiling spinning_top v0.3.1
+   Compiling backon v1.6.0
+   Compiling xattr v1.7.0
+   Compiling ordered-float v2.10.1
+   Compiling universal-hash v0.5.1
+   Compiling bstr v1.13.1
+   Compiling same-file v1.0.6
+   Compiling opaque-debug v0.3.1
+   Compiling option-ext v0.2.0
+   Compiling spin v0.10.1
+   Compiling nonzero_ext v0.3.0
+   Compiling futures-timer v3.0.4
+   Compiling filetime v0.2.30
+   Compiling crc-fast v1.10.0
+   Compiling zstd-safe v8.3.0
+   Compiling governor v0.10.4
+   Compiling globset v0.4.21
+   Compiling dirs-sys v0.5.0
+   Compiling walkdir v2.5.0
+   Compiling poly1305 v0.8.0
+   Compiling binrw v0.15.2
+   Compiling serde-value v0.7.0
+   Compiling ghac v0.3.0
+   Compiling openssh-sftp-client v0.15.12
+   Compiling salsa20 v0.11.0
+   Compiling derive_more v2.1.1
+   Compiling nix v0.32.0
+   Compiling reqsign-google v3.2.0
+   Compiling itertools v0.14.0
+   Compiling opendal-service-azblob v0.59.5
+   Compiling reqsign-aliyun-oss v3.2.0
+   Compiling reqsign-tencent-cos v3.0.7
+   Compiling reqsign-huaweicloud-obs v3.0.7
+   Compiling crossbeam-channel v0.5.17
+   Compiling chacha20 v0.10.2
+   Compiling pbkdf2 v0.13.0
+   Compiling ctr v0.9.2
+   Compiling aead v0.5.2
+   Compiling bytemuck v1.25.2
+   Compiling cached_proc_macro_types v1.0.0
+   Compiling tinyvec v1.13.3
+   Compiling link-section v0.19.4
+   Compiling array-init v2.1.0
+   Compiling ctor v1.0.14
+   Compiling aes256ctr_poly1305aes v0.2.1
+   Compiling cached v2.0.2
+   Compiling runtime-format v0.1.3
+   Compiling scrypt v0.12.0
+   Compiling rand v0.10.4
+   Compiling enum-map v2.7.3
+   Compiling pariter v0.6.0
+   Compiling opendal-service-s3 v0.59.5
+   Compiling opendal-service-obs v0.59.5
+   Compiling opendal-service-gcs v0.59.5
+   Compiling lockable v0.2.0
+   Compiling opendal-service-oss v0.59.5
+   Compiling opendal-service-ghac v0.59.5
+   Compiling opendal-service-cos v0.59.5
+   Compiling opendal-service-sftp v0.59.5
+   Compiling rayon v1.12.0
+   Compiling enumset v1.1.15
+   Compiling serde_with v3.24.0
+   Compiling serde-aux v4.7.0
+   Compiling ignore v0.4.34
+   Compiling dirs v7.0.0
+   Compiling strum v0.28.0
+   Compiling opendal-layer-throttle v0.59.5
+   Compiling zstd v0.14.4
+   Compiling opendal-layer-retry v0.59.5
+   Compiling opendal-service-fs v0.59.5
+   Compiling itertools v0.15.0
+   Compiling opendal-service-azdls v0.59.5
+   Compiling opendal-service-azfile v0.59.5
+   Compiling opendal-layer-timeout v0.59.5
+   Compiling opendal-service-dropbox v0.59.5
+   Compiling opendal-service-ipmfs v0.59.5
+   Compiling opendal-service-webdav v0.59.5
+   Compiling opendal-service-onedrive v0.59.5
+   Compiling opendal-service-pcloud v0.59.5
+   Compiling opendal-layer-concurrent-limit v0.59.5
+   Compiling opendal-service-gdrive v0.59.5
+   Compiling opendal-service-webhdfs v0.59.5
+   Compiling opendal-layer-logging v0.59.5
+   Compiling opendal-service-http v0.59.5
+   Compiling opendal-service-swift v0.59.5
+   Compiling opendal-service-yandex-disk v0.59.5
+   Compiling opendal-service-b2 v0.59.5
+   Compiling quick_cache v0.7.0
+   Compiling cachedir v0.3.1
+   Compiling gethostname v1.1.0
+   Compiling integer-sqrt v0.1.5
+   Compiling ecow v0.3.1
+   Compiling path-dedot v4.0.1
+   Compiling rustic_cdc v0.3.1
+   Compiling bytesize v2.7.0
+   Compiling shell-words v1.1.1
+   Compiling dunce v1.0.5
+   Compiling typed-path v0.13.0
+   Compiling rustic_core v0.14.0
+   Compiling aws-lc-rs v1.19.0
+   Compiling rustls v0.23.46
+   Compiling rustls-webpki v0.103.17
+   Compiling tokio-rustls v0.26.6
+   Compiling rustls-platform-verifier v0.7.1
+   Compiling hyper-rustls v0.27.10
+   Compiling reqwest v0.13.5
+   Compiling suppaftp v10.0.2
+   Compiling opendal-http-transport-reqwest v0.59.5
+   Compiling opendal-service-ftp v0.59.5
+   Compiling opendal v0.59.5
+   Compiling rustic_backend v0.8.0
+   Compiling castellan-store v0.1.0 (/Users/rpw/castellan-store-range.eXRYKYPr)
+    Finished `release` profile [optimized] target(s) in 54.62s
+rc=0
+exit=0
+Cargo.toml: OK
+Cargo.lock: OK
+src/lib.rs: OK
+tests/p1.rs: OK
+verify.sh: OK
+runner.sh: OK
+delta_gate_exit=0
+transport_exit=0
