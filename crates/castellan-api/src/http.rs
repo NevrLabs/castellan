@@ -44,19 +44,156 @@ use crate::{
     REQUEST_TIMEOUT, Result, Status,
 };
 
+/// Default maximum concurrent blocking adapter calls across user routes (BUILD-MAP P7a).
+pub const DEFAULT_MAX_ADAPTER_INFLIGHT: usize = 16;
+
+/// Configuration for [`router_with_config`].
+#[derive(Debug, Clone, Copy)]
+pub struct RouterConfig {
+    pub deadline: Duration,
+    pub max_adapter_inflight: usize,
+    pub allow_persistent: bool,
+}
+
+impl Default for RouterConfig {
+    fn default() -> Self {
+        Self {
+            deadline: REQUEST_TIMEOUT,
+            max_adapter_inflight: DEFAULT_MAX_ADAPTER_INFLIGHT,
+            allow_persistent: true,
+        }
+    }
+}
+
+/// Per-isolate serialization + global concurrency gate for blocking adapter calls (BUILD-MAP
+/// P7a) and orphan-sweep exclusion (prevents `sweep_orphan_guests` from racing an in-flight
+/// `park` or `resume` on the same sandbox ID).
+pub struct AdapterGate {
+    global: Arc<tokio::sync::Semaphore>,
+    isolates: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+}
+
+impl AdapterGate {
+    pub fn new(max_inflight: usize) -> Self {
+        Self {
+            global: Arc::new(tokio::sync::Semaphore::new(max_inflight.max(1))),
+            isolates: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        }
+    }
+
+    /// Acquire BOTH the per-isolate slot (`409 isolate_busy`) and a global concurrency permit
+    /// (`503 adapter_saturated`), nonblocking.
+    fn try_acquire(&self, sandbox_id: &str) -> Result<AdapterPermit> {
+        {
+            let mut busy = self.isolates.lock().unwrap_or_else(|e| e.into_inner());
+            if !busy.insert(sandbox_id.to_string()) {
+                return Err(Error::Conflict("isolate_busy"));
+            }
+        }
+        match self.global.clone().try_acquire_owned() {
+            Ok(permit) => Ok(AdapterPermit {
+                _global: permit,
+                isolates: self.isolates.clone(),
+                sandbox_id: sandbox_id.to_string(),
+            }),
+            Err(_) => {
+                self.isolates
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(sandbox_id);
+                Err(Error::Saturated("adapter_saturated"))
+            }
+        }
+    }
+
+    /// Acquire ONLY the per-isolate lock (bypasses the global user saturation semaphore). Used
+    /// by orphan-guest sweeps and internal lifecycle fencing so cleanup never races `resume`.
+    fn try_lock_isolate(&self, sandbox_id: &str) -> Option<IsolateLock> {
+        let mut busy = self.isolates.lock().unwrap_or_else(|e| e.into_inner());
+        if busy.insert(sandbox_id.to_string()) {
+            Some(IsolateLock {
+                isolates: self.isolates.clone(),
+                sandbox_id: sandbox_id.to_string(),
+            })
+        } else {
+            None
+        }
+    }
+}
+
+struct AdapterPermit {
+    _global: tokio::sync::OwnedSemaphorePermit,
+    isolates: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    sandbox_id: String,
+}
+
+impl Drop for AdapterPermit {
+    fn drop(&mut self) {
+        self.isolates
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.sandbox_id);
+    }
+}
+
+struct IsolateLock {
+    isolates: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    sandbox_id: String,
+}
+
+impl Drop for IsolateLock {
+    fn drop(&mut self) {
+        self.isolates
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.sandbox_id);
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: Db,
     pub adapter: Arc<dyn Adapter>,
+    pub adapter_gate: Arc<AdapterGate>,
+    pub allow_persistent: bool,
 }
 
 pub fn router(db: Db, adapter: Arc<dyn Adapter>) -> Router {
-    router_with(db, adapter, REQUEST_TIMEOUT)
+    router_with_config(db, adapter, RouterConfig::default())
 }
 
 /// The deadline is a parameter so a check can prove the adapter path is interruptible.
 pub fn router_with(db: Db, adapter: Arc<dyn Adapter>, deadline: Duration) -> Router {
-    let state = AppState { db, adapter };
+    router_with_config(
+        db,
+        adapter,
+        RouterConfig {
+            deadline,
+            ..RouterConfig::default()
+        },
+    )
+}
+
+/// Build the HTTP router with explicit deadline, adapter concurrency cap (P7a), and persistent
+/// isolate switch (A7).
+pub fn router_with_config(db: Db, adapter: Arc<dyn Adapter>, cfg: RouterConfig) -> Router {
+    let gate = Arc::new(AdapterGate::new(cfg.max_adapter_inflight));
+    router_with_gate(db, adapter, gate, cfg)
+}
+
+fn router_with_gate(
+    db: Db,
+    adapter: Arc<dyn Adapter>,
+    adapter_gate: Arc<AdapterGate>,
+    cfg: RouterConfig,
+) -> Router {
+    let state = AppState {
+        db,
+        adapter,
+        adapter_gate,
+        allow_persistent: cfg.allow_persistent,
+    };
+    let deadline = cfg.deadline;
     let api = Router::new()
         .route("/v1/tokens", post(mint_token).get(list_tokens))
         .route("/v1/tokens/{id}", delete(revoke_token))
@@ -83,6 +220,8 @@ pub fn router_with(db: Db, adapter: Arc<dyn Adapter>, deadline: Duration) -> Rou
         )
         .route("/v1/sandboxes/{id}/exec", post(exec))
         .route("/v1/sandboxes/{id}/start", post(start_sandbox))
+        .route("/v1/sandboxes/{id}/park", post(park_sandbox))
+        .route("/v1/sandboxes/{id}/resume", post(resume_sandbox))
         .route("/v1/sandboxes/{id}/files", put(put_file).get(get_file))
         .route("/v1/sandboxes/{id}/snapshots", post(snapshot))
         .route("/v1/snapshots/{id}/branches", post(branch))
@@ -188,14 +327,15 @@ pub async fn serve_with(
     // Expiries are replayed before any new lease (§5.6), and a guest a dead process left
     // behind a `failed` row is destroyed by exact id before anything can ask for it. A
     // catalog that cannot be swept is not a catalog to serve from.
-    if let Err(e) = sweep_once(&db, &adapter).await {
+    let gate = Arc::new(AdapterGate::new(DEFAULT_MAX_ADAPTER_INFLIGHT));
+    if let Err(e) = sweep_once_with_gate(&db, &adapter, &gate, REQUEST_TIMEOUT).await {
         eprintln!("castellan-api: startup sweep: {e}");
         return Err(std::io::Error::other("startup sweep failed"));
     }
-    spawn_sweep_supervisor(db.clone(), adapter.clone(), period);
+    spawn_sweep_supervisor(db.clone(), adapter.clone(), gate.clone(), period);
     serve_http(
         listener,
-        router(db, adapter),
+        router_with_gate(db, adapter, gate, RouterConfig::default()),
         header_timeout,
         max_connections,
     )
@@ -316,12 +456,25 @@ pub async fn sweep_once_with(
     adapter: &Arc<dyn Adapter>,
     deadline: Duration,
 ) -> Result<()> {
+    let gate = AdapterGate::new(DEFAULT_MAX_ADAPTER_INFLIGHT);
+    sweep_once_with_gate(db, adapter, &gate, deadline).await
+}
+
+async fn sweep_once_with_gate(
+    db: &Db,
+    adapter: &Arc<dyn Adapter>,
+    gate: &AdapterGate,
+    deadline: Duration,
+) -> Result<()> {
     let leases = sweep_leases_with(db, adapter.clone(), deadline).await;
     report(&leases, "expired lease(s) could not destroy their guest");
     let failed = sweep_failed_with(db, adapter.clone(), deadline).await;
     report(&failed, "failed row(s) could not destroy their guest");
+    let orphans = sweep_orphan_guests_with_gate(db, adapter.clone(), gate, deadline).await;
+    report(&orphans, "orphan backend guest(s) could not be destroyed");
     leases?;
     failed?;
+    orphans?;
     Ok(())
 }
 
@@ -348,10 +501,11 @@ fn report(outcome: &Result<SweepReport>, what: &str) {
 fn spawn_sweep_supervisor(
     db: Db,
     adapter: Arc<dyn Adapter>,
+    gate: Arc<AdapterGate>,
     period: Duration,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(supervise(
-        move || sweep_loop(db.clone(), adapter.clone(), period),
+        move || sweep_loop(db.clone(), adapter.clone(), gate.clone(), period),
         period,
     ))
 }
@@ -374,10 +528,10 @@ where
     }
 }
 
-async fn sweep_loop(db: Db, adapter: Arc<dyn Adapter>, period: Duration) {
+async fn sweep_loop(db: Db, adapter: Arc<dyn Adapter>, gate: Arc<AdapterGate>, period: Duration) {
     loop {
         tokio::time::sleep(period).await;
-        if let Err(e) = sweep_once(&db, &adapter).await {
+        if let Err(e) = sweep_once_with_gate(&db, &adapter, &gate, REQUEST_TIMEOUT).await {
             eprintln!("castellan-api: periodic sweep: {e}");
         }
     }
@@ -479,6 +633,74 @@ pub async fn sweep_failed_with(
     Ok(report)
 }
 
+/// Inventory sweep (`BUILD-MAP` `Inventory for a destroyed row`): queries `adapter.inventory()`
+/// and destroys any guest whose catalog row is `destroyed`, `parked`, or absent.
+pub async fn sweep_orphan_guests(db: &Db, adapter: Arc<dyn Adapter>) -> Result<SweepReport> {
+    sweep_orphan_guests_with(db, adapter, REQUEST_TIMEOUT).await
+}
+
+/// One inventory orphan pass with an explicit adapter deadline.
+pub async fn sweep_orphan_guests_with(
+    db: &Db,
+    adapter: Arc<dyn Adapter>,
+    deadline: Duration,
+) -> Result<SweepReport> {
+    let gate = AdapterGate::new(DEFAULT_MAX_ADAPTER_INFLIGHT);
+    sweep_orphan_guests_with_gate(db, adapter, &gate, deadline).await
+}
+
+/// Inventory orphan pass synchronized with `gate`: acquires the per-isolate lock BEFORE reading
+/// Postgres status and holds it across `adapter.destroy`, preventing any race against an
+/// in-flight `park` or `resume` on the same sandbox ID (closes M3), and uses `entry.tenant`
+/// from [`crate::adapter::InventoryEntry`] when a guest has no catalog row (closes M4).
+async fn sweep_orphan_guests_with_gate(
+    db: &Db,
+    adapter: Arc<dyn Adapter>,
+    gate: &AdapterGate,
+    deadline: Duration,
+) -> Result<SweepReport> {
+    let live_entries = match adapter_within(adapter.clone(), deadline, |a| a.inventory()).await {
+        Ok(entries) => entries,
+        Err(e) => {
+            eprintln!("castellan-api: orphan inventory sweep failed: {e:?}");
+            return Ok(SweepReport {
+                seen: 0,
+                destroyed: 0,
+                failed: vec!["inventory".to_string()],
+            });
+        }
+    };
+    let mut report = SweepReport::default();
+    for entry in live_entries {
+        // Skip any isolate currently held by an in-flight adapter/lifecycle operation (M3).
+        let Some(_iso_lock) = gate.try_lock_isolate(&entry.sandbox_id) else {
+            continue;
+        };
+        let should_destroy = match db.sandbox_status_any_tenant(&entry.sandbox_id).await? {
+            Some((row_tenant, Status::Destroyed | Status::Parked)) => Some(row_tenant),
+            None => Some(entry.tenant.clone()),
+            Some(_) => None,
+        };
+        if let Some(tenant) = should_destroy {
+            report.seen += 1;
+            let (t, i) = (tenant.clone(), entry.sandbox_id.clone());
+            match adapter_within(adapter.clone(), deadline, move |a| a.destroy(&t, &i)).await {
+                Ok(()) | Err(Error::NotFound) => {
+                    report.destroyed += 1;
+                }
+                Err(e) => {
+                    eprintln!(
+                        "castellan-api: orphan inventory sweep could not destroy {}: {e:?}",
+                        entry.sandbox_id
+                    );
+                    report.failed.push(entry.sandbox_id);
+                }
+            }
+        }
+    }
+    Ok(report)
+}
+
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let status = match &self {
@@ -495,6 +717,7 @@ impl IntoResponse for Error {
             Error::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             Error::Unavailable(_) => StatusCode::NOT_IMPLEMENTED,
             Error::Deadline(_) => StatusCode::GATEWAY_TIMEOUT,
+            Error::Saturated(_) => StatusCode::SERVICE_UNAVAILABLE,
         };
         if matches!(
             &self,
@@ -559,8 +782,32 @@ async fn unknown() -> (StatusCode, Json<Value>) {
     )
 }
 
+/// One blocking adapter call bounded by BOTH per-isolate serialization (`409 isolate_busy`)
+/// and the API-side global concurrency semaphore (`503 adapter_saturated`, BUILD-MAP P7a).
+/// Holds the permit inside the blocking task until it actually exits so timed-out requests
+/// cannot leak blocking threads past the cap.
+async fn run_adapter_bounded<T, F>(state: &AppState, sandbox_id: &str, f: F) -> Result<T>
+where
+    F: FnOnce(&dyn Adapter) -> std::result::Result<T, AdapterError> + Send + 'static,
+    T: Send + 'static,
+{
+    let permit = state.adapter_gate.try_acquire(sandbox_id)?;
+    let adapter = state.adapter.clone();
+    match tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        f(adapter.as_ref())
+    })
+    .await
+    {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(e)) => Err(e.into()),
+        Err(_) => Err(Error::Adapter("adapter task failed".into())),
+    }
+}
+
 /// One blocking adapter call, off the async worker, so the request deadline can fire and a
-/// hung backend cannot pin the runtime.
+/// hung backend cannot pin the runtime (used by internal cleanup & sweeps so teardown is never
+/// blocked by user-request saturation).
 async fn run_adapter<T, F>(adapter: Arc<dyn Adapter>, f: F) -> Result<T>
 where
     F: FnOnce(&dyn Adapter) -> std::result::Result<T, AdapterError> + Send + 'static,
@@ -701,7 +948,8 @@ async fn create_sandbox(
     let body: CreateBody = parse(&body)?;
     match body.kind.as_str() {
         "ephemeral" => {}
-        // docs/concept.md §5.6: persistent creation is refused until park/resume (A7).
+        "persistent" if state.allow_persistent => {}
+        // Pre-A7 gate when persistent is explicitly disabled in RouterConfig.
         "persistent" => return Err(Error::Conflict("persistent_requires_a7")),
         _ => return Err(Error::BadRequest("invalid_kind")),
     }
@@ -798,7 +1046,7 @@ async fn create_now(
     spec: CreateSpec,
 ) -> Result<()> {
     let id = spec.sandbox_id.clone();
-    let fence_ok = match run_adapter(state.adapter.clone(), move |a| a.create(&spec)).await {
+    let fence_ok = match run_adapter_bounded(&state, &id, move |a| a.create(&spec)).await {
         // `create` returning `Err` leaves nothing running: nothing to clean up.
         Ok(created) => created.fence_ok,
         Err(e) => {
@@ -924,12 +1172,12 @@ async fn exec(
     }
     let spec = ExecSpec {
         tenant: principal.tenant_id.clone(),
-        sandbox_id: id,
+        sandbox_id: id.clone(),
         argv: body.argv,
         limit: body.max_bytes.unwrap_or(EXEC_CAP).min(EXEC_CAP),
         deadline: EXEC_DEADLINE,
     };
-    let out = run_adapter(state.adapter.clone(), move |a| a.exec(&spec)).await?;
+    let out = run_adapter_bounded(&state, &id, move |a| a.exec(&spec)).await?;
     Ok(Json(json!({
         "exit_code": out.exit_code,
         // Bytes in, text out: the adapter truncates bytes, the edge decodes.
@@ -1007,7 +1255,7 @@ async fn start_now(state: AppState, tenant: String, id: String) -> Result<()> {
         return Err(Error::Conflict("sandbox_busy"));
     }
     let (t, i) = (tenant.clone(), id.clone());
-    if let Err(e) = run_adapter(state.adapter.clone(), move |a| a.start(&t, &i)).await {
+    if let Err(e) = run_adapter_bounded(&state, &id, move |a| a.start(&t, &i)).await {
         let _ = state
             .db
             .set_status_from(&tenant, &id, Status::Running, Status::Stopped)
@@ -1048,9 +1296,9 @@ async fn put_file(
     }
     let (tenant, path) = (principal.tenant_id.clone(), query.path.clone());
     let bytes = data.len();
-    let (id, data) = (id, data.to_vec());
-    run_adapter(state.adapter.clone(), move |a| {
-        a.put(&tenant, &id, &path, &data)
+    let (id_for_gate, id_owned, data) = (id.clone(), id, data.to_vec());
+    run_adapter_bounded(&state, &id_for_gate, move |a| {
+        a.put(&tenant, &id_owned, &path, &data)
     })
     .await?;
     Ok((
@@ -1078,9 +1326,9 @@ async fn get_file(
     if !valid_path(&query.path) {
         return Err(Error::BadRequest("invalid_path"));
     }
-    let (tenant, path) = (principal.tenant_id.clone(), query.path.clone());
-    let data = run_adapter(state.adapter.clone(), move |a| {
-        a.get(&tenant, &id, &path, BODY_CAP)
+    let (tenant, path, id_owned) = (principal.tenant_id.clone(), query.path.clone(), id.clone());
+    let data = run_adapter_bounded(&state, &id, move |a| {
+        a.get(&tenant, &id_owned, &path, BODY_CAP)
     })
     .await?;
     Ok((
@@ -1184,7 +1432,7 @@ async fn fail_snapshot(state: &AppState, principal: &Principal, key: &str, tenan
 /// 504; every other error becomes the distinct code for the state the sandbox ended in.
 fn snapshot_failure(e: Error, code: &'static str) -> Error {
     match e {
-        Error::Deadline(_) => e,
+        Error::Deadline(_) | Error::Saturated(_) => e,
         _ => Error::AdapterStatus(code),
     }
 }
@@ -1224,7 +1472,7 @@ async fn snapshot_now(
         // v1 captures a stopped isolate only; the stop is the caller's job, not the
         // backend's, so a capture can never be labelled better than it was.
         let (t, i) = (tenant.clone(), sandbox_id.clone());
-        if let Err(e) = run_adapter(state.adapter.clone(), move |a| a.stop(&t, &i)).await {
+        if let Err(e) = run_adapter_bounded(&state, &sandbox_id, move |a| a.stop(&t, &i)).await {
             // The stop failed, so the guest is still booted. A booted guest is `running`
             // (the trait says so) and `snapshotting -> ready` is not a lifecycle edge, so
             // that is the honest row. Nothing is published or spent.
@@ -1237,7 +1485,7 @@ async fn snapshot_now(
         }
     }
     let was_running = status == Status::Running;
-    let capture = run_adapter(state.adapter.clone(), move |a| a.snapshot(&spec)).await;
+    let capture = run_adapter_bounded(&state, &sandbox_id, move |a| a.snapshot(&spec)).await;
     if let Err(e) = capture {
         // Snapshotting -> Stopped: the local copy is kept, nothing is published.
         let _ = state
@@ -1375,7 +1623,7 @@ async fn branch_now(
     spec: BranchSpec,
 ) -> Result<()> {
     let id = spec.sandbox_id.clone();
-    let fence_ok = match run_adapter(state.adapter.clone(), move |a| a.branch(&spec)).await {
+    let fence_ok = match run_adapter_bounded(&state, &id, move |a| a.branch(&spec)).await {
         Ok(created) => created.fence_ok,
         Err(e) => {
             fail_attempt(&state, &principal, &key, &id).await;
@@ -1437,6 +1685,8 @@ async fn destroy_sandbox(
     // Backend first: a row marked `destroyed` in front of a live guest cannot be retried,
     // because the retry would take the early return above.
     let (tenant, owned) = (principal.tenant_id.clone(), id.clone());
+    // M5: user DELETE bypasses the global saturation semaphore so operators can always tear
+    // down sandboxes during saturation to reclaim capacity.
     match run_adapter(state.adapter.clone(), move |a| a.destroy(&tenant, &owned)).await {
         Ok(()) | Err(Error::NotFound) => {}
         Err(e) => return Err(e),
@@ -1447,6 +1697,321 @@ async fn destroy_sandbox(
         .release_active_lease(&principal.tenant_id, &id, crate::now_ms())
         .await?;
     Ok(Json(json!({ "id": id, "status": "destroyed" })))
+}
+
+#[derive(serde::Deserialize, serde::Serialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ResumeBody {
+    #[serde(default)]
+    approval: Option<String>,
+    #[serde(default)]
+    ttl_seconds: Option<i64>,
+}
+
+/// Slice A7: park a persistent isolate stopped, commit its snapshot, drop local copy, release
+/// its lease, and transition to `parked` (concept §3, §8 row A7, ADR 0013 decision 3).
+/// Runs the backend stop/snapshot/commit/destroy sequence inside `tokio::spawn` (`park_now`)
+/// so dropping the HTTP future at the request deadline cannot strand `snapshotting` (M1).
+async fn park_sandbox(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response> {
+    let key = idem_key(&headers)?;
+    let operation = operation("POST", &format!("/v1/sandboxes/{id}/park"));
+    let fingerprint = fingerprint(&json!({}))?;
+    let snapshot_id = format!("sn-park-{}", crate::random_hex(8));
+    let (reserve, prior_status) = state
+        .db
+        .reserve_park(
+            &principal.tenant_id,
+            &principal.id,
+            &key,
+            &operation,
+            &fingerprint,
+            &id,
+            &snapshot_id,
+        )
+        .await?;
+    match reserve {
+        Reserve::Replay(prior_snap) => {
+            let sb = state
+                .db
+                .sandbox(&principal.tenant_id, &id)
+                .await?
+                .ok_or(Error::NotFound)?;
+            Ok((
+                StatusCode::OK,
+                Json(json!({
+                    "id": id,
+                    "status": sb.status.as_str(),
+                    "snapshot_id": prior_snap,
+                })),
+            )
+                .into_response())
+        }
+        Reserve::New => {
+            let task = tokio::spawn(park_now(
+                state.clone(),
+                principal.clone(),
+                key,
+                id.clone(),
+                snapshot_id.clone(),
+                prior_status,
+            ));
+            task.await.map_err(join)??;
+            Ok((
+                StatusCode::OK,
+                Json(json!({ "id": id, "status": "parked", "snapshot_id": snapshot_id })),
+            )
+                .into_response())
+        }
+    }
+}
+
+async fn park_now(
+    state: AppState,
+    principal: Principal,
+    key: String,
+    id: String,
+    snapshot_id: String,
+    prior_status: Status,
+) -> Result<()> {
+    let tenant = principal.tenant_id.clone();
+    // M2: if `stop` fails on a booted guest, restore `Running` (not `Stopped`) so the catalog
+    // does not lie about a still-running guest.
+    let stop_restore = if prior_status == Status::Stopped {
+        Status::Stopped
+    } else {
+        Status::Running
+    };
+    let (t, i) = (tenant.clone(), id.clone());
+    if let Err(e) = run_adapter_bounded(&state, &id, move |a| a.stop(&t, &i)).await {
+        let _ = state
+            .db
+            .rollback_park(
+                &tenant,
+                &principal.id,
+                &key,
+                &id,
+                &snapshot_id,
+                stop_restore,
+            )
+            .await;
+        return Err(e);
+    }
+    let spec = SnapshotSpec {
+        tenant: tenant.clone(),
+        sandbox_id: id.clone(),
+        snapshot_id: snapshot_id.clone(),
+        name: "park".into(),
+    };
+    let capture = match run_adapter_bounded(&state, &id, move |a| a.snapshot(&spec)).await {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = state
+                .db
+                .rollback_park(
+                    &tenant,
+                    &principal.id,
+                    &key,
+                    &id,
+                    &snapshot_id,
+                    Status::Stopped,
+                )
+                .await;
+            return Err(e);
+        }
+    };
+    if let Err(e) = state
+        .db
+        .commit_park(&tenant, &id, &snapshot_id, capture.consistency)
+        .await
+    {
+        let _ = state
+            .db
+            .rollback_park(
+                &tenant,
+                &principal.id,
+                &key,
+                &id,
+                &snapshot_id,
+                Status::Stopped,
+            )
+            .await;
+        return Err(e);
+    }
+    // Drop local copy ONLY AFTER catalog commit (concept §5.5). If destroy fails here,
+    // the row stays `parked` and `sweep_orphan_guests` destroys it via `inventory()`.
+    if !destroy_guest(&state, &tenant, &id).await {
+        eprintln!(
+            "castellan-api: park of {id} committed snapshot {snapshot_id} but local destroy failed; orphan sweep will retry"
+        );
+    }
+    Ok(())
+}
+
+/// Slice A7: resume a `parked` persistent isolate. Re-checks approval expiry/revocation and
+/// `max_concurrent` WITHOUT consuming `max_lifetime` when resuming under the original approval
+/// (concept §7.1, §8 row A7). Runs inside `tokio::spawn` (`resume_now`) while holding the
+/// per-isolate lock across reserve->branch->commit so neither request deadlines nor orphan sweeps
+/// can race a resume (M1, M3).
+async fn resume_sandbox(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response> {
+    let key = idem_key(&headers)?;
+    let body: ResumeBody = if body.is_empty() {
+        ResumeBody::default()
+    } else {
+        parse(&body)?
+    };
+    let operation = operation("POST", &format!("/v1/sandboxes/{id}/resume"));
+    let fingerprint = fingerprint(&body)?;
+    let lease_id = format!("ls-{}", crate::random_hex(8));
+    // M3: acquire the per-isolate lock BEFORE reserve_resume and keep it across branch + commit
+    // inside `resume_now` so `sweep_orphan_guests_with_gate` can never destroy a resuming guest.
+    let iso_lock = state
+        .adapter_gate
+        .try_lock_isolate(&id)
+        .ok_or(Error::Conflict("isolate_busy"))?;
+    let (reserve, snapshot_id, resource_class, lease_id) = state
+        .db
+        .reserve_resume(
+            &principal.tenant_id,
+            &principal.id,
+            &key,
+            &operation,
+            &fingerprint,
+            &id,
+            body.approval.as_deref(),
+            body.ttl_seconds,
+            &lease_id,
+        )
+        .await?;
+    match reserve {
+        Reserve::Replay(prior_lease) => {
+            drop(iso_lock);
+            let sb = state
+                .db
+                .sandbox(&principal.tenant_id, &id)
+                .await?
+                .ok_or(Error::NotFound)?;
+            Ok((
+                StatusCode::OK,
+                Json(json!({
+                    "id": id,
+                    "status": sb.status.as_str(),
+                    "lease_id": prior_lease,
+                })),
+            )
+                .into_response())
+        }
+        Reserve::New => {
+            let spec = BranchSpec {
+                tenant: principal.tenant_id.clone(),
+                sandbox_id: id.clone(),
+                snapshot_id: snapshot_id.clone(),
+                resource_class,
+            };
+            let task = tokio::spawn(resume_now(
+                state.clone(),
+                principal.clone(),
+                key,
+                id.clone(),
+                lease_id.clone(),
+                spec,
+                iso_lock,
+            ));
+            task.await.map_err(join)??;
+            Ok((
+                StatusCode::OK,
+                Json(json!({
+                    "id": id,
+                    "status": "ready",
+                    "lease_id": lease_id,
+                    "snapshot_id": snapshot_id,
+                })),
+            )
+                .into_response())
+        }
+    }
+}
+
+async fn resume_now(
+    state: AppState,
+    principal: Principal,
+    key: String,
+    id: String,
+    lease_id: String,
+    spec: BranchSpec,
+    _iso_lock: IsolateLock,
+) -> Result<()> {
+    let tenant = principal.tenant_id.clone();
+    // Acquire global concurrency permit (per-isolate lock is already held by `_iso_lock`).
+    let global_permit = state
+        .adapter_gate
+        .global
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Error::Saturated("adapter_saturated"));
+    let global_permit = match global_permit {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = state
+                .db
+                .rollback_resume(&tenant, &principal.id, &key, &id, &lease_id)
+                .await;
+            return Err(e);
+        }
+    };
+    let adapter = state.adapter.clone();
+    let branch_res = match tokio::task::spawn_blocking(move || {
+        let _p = global_permit;
+        adapter.branch(&spec)
+    })
+    .await
+    {
+        Ok(Ok(created)) => Ok(created.fence_ok),
+        Ok(Err(e)) => Err(Error::from(e)),
+        Err(_) => Err(Error::Adapter("adapter task failed".into())),
+    };
+    let fence_ok = match branch_res {
+        Ok(ok) => ok,
+        Err(e) => {
+            let _ = state
+                .db
+                .rollback_resume(&tenant, &principal.id, &key, &id, &lease_id)
+                .await;
+            return Err(e);
+        }
+    };
+    if !fence_ok {
+        let destroyed = destroy_guest(&state, &tenant, &id).await;
+        let _ = state
+            .db
+            .rollback_resume(&tenant, &principal.id, &key, &id, &lease_id)
+            .await;
+        let code = if destroyed {
+            "fence_attestation_failed"
+        } else {
+            "fence_failed_guest_running"
+        };
+        return Err(Error::AdapterStatus(code));
+    }
+    if let Err(e) = state.db.commit_resume(&tenant, &id).await {
+        let _ = destroy_guest(&state, &tenant, &id).await;
+        let _ = state
+            .db
+            .rollback_resume(&tenant, &principal.id, &key, &id, &lease_id)
+            .await;
+        return Err(e);
+    }
+    Ok(())
 }
 
 async fn list_leases(
