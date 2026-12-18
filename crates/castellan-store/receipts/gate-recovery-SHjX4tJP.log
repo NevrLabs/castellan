@@ -1,0 +1,442 @@
+mode=gate
++ date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version
+Sat Nov 21 15:28:10 UTC 2026
+26.6.2
+arm64
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+binary: rustc
+commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+commit-date: 2026-11-09
+host: aarch64-apple-darwin
+release: 1.100.0
+LLVM version: 23.1.5
+cargo 1.100.0 (3acc79c0c 2026-11-05)
+cargo-zigbuild 0.24.1
+0.17.1
+rc=0
++ shasum -a 256 Cargo.toml Cargo.lock src/lib.rs tests/p1.rs verify.sh
+9c73aaa9a12749a7033e632ee639a6ec54cfc554db5a7241e25e2b9a6638060a  Cargo.toml
+c8932902118666592a2f304abdebca9931bc2212d1e6606b897ca58e32693e53  Cargo.lock
+fc44379b2b7ad8b34d3d75fe91a9b9c31f4197a5b9694a907947bac39696cde1  src/lib.rs
+c42a371e440b53c89ff874fca24ee08ae23b56ebad0099cc54a13789f7c695db  tests/p1.rs
+1f19df12b7d66c789c5e19d1b99fa350fe15ad6a079d0ae6ca5cd4a4f51581e3  verify.sh
+rc=0
++ cargo fmt --check
+rc=0
++ cargo clippy --locked --all-targets -- -D warnings
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling libc v0.2.191
+    Checking cfg-if v1.0.5
+    Checking typenum v1.20.1
+   Compiling version_check v0.9.5
+   Compiling serde_core v1.0.229
+    Checking bytes v1.12.2
+    Checking memchr v2.8.3
+    Checking smallvec v1.16.6
+    Checking subtle v2.6.1
+   Compiling serde v1.0.229
+    Checking zeroize v1.9.2
+   Compiling autocfg v1.5.1
+   Compiling libm v0.2.16
+   Compiling generic-array v0.14.7
+    Checking pin-project-lite v0.2.17
+    Checking const-oid v0.9.6
+    Checking itoa v1.0.19
+    Checking log v0.4.35
+   Compiling num-traits v0.2.19
+    Checking stable_deref_trait v1.2.1
+   Compiling zerocopy v0.8.63
+    Checking cmov v0.5.4
+    Checking hybrid-array v0.4.15
+    Checking ctutils v0.4.8
+    Checking futures-core v0.3.34
+    Checking const-oid v0.10.3
+    Checking http v1.5.0
+    Checking crypto-common v0.2.2
+    Checking block-buffer v0.12.1
+    Checking percent-encoding v2.3.2
+    Checking digest v0.11.3
+    Checking base64ct v1.8.3
+    Checking base64 v0.23.1
+   Compiling zmij v1.0.23
+    Checking pem-rfc7468 v0.7.0
+   Compiling anyhow v1.0.104
+    Checking der v0.7.10
+   Compiling serde_json v1.0.154
+    Checking futures-sink v0.3.34
+    Checking futures-channel v0.3.34
+    Checking crypto-common v0.1.7
+    Checking block-padding v0.3.3
+    Checking inout v0.1.4
+    Checking cipher v0.4.4
+    Checking block-buffer v0.10.4
+    Checking digest v0.10.7
+    Checking hmac v0.12.1
+    Checking salsa20 v0.10.2
+    Checking pbkdf2 v0.12.2
+    Checking cbc v0.1.2
+    Checking spki v0.7.3
+    Checking slab v0.4.12
+    Checking futures-task v0.3.34
+    Checking futures-io v0.3.34
+    Checking hmac v0.13.0
+    Checking hashbrown v0.17.1
+    Checking spin v0.9.9
+   Compiling num-bigint-dig v0.8.6
+    Checking lazy_static v1.5.1
+    Checking jiff-core v0.1.8
+   Compiling getrandom v0.4.3
+    Checking rand_core v0.10.1
+    Checking jiff v0.2.46
+   Compiling syn v3.0.10
+    Checking asyncband v0.7.4
+    Checking errno v0.3.15
+    Checking getrandom v0.2.17
+    Checking signal-hook-registry v1.4.8
+    Checking mio v1.2.5
+    Checking socket2 v0.6.5
+    Checking cpufeatures v0.2.17
+    Checking rand_core v0.6.4
+    Checking aes v0.8.4
+    Checking sha2 v0.10.9
+    Checking cpufeatures v0.3.1
+    Checking scrypt v0.11.0
+    Checking sha2 v0.11.1
+    Checking pkcs5 v0.7.1
+    Checking pkcs8 v0.10.2
+    Checking pkcs1 v0.7.5
+    Checking num-integer v0.1.47
+    Checking signature v2.2.0
+    Checking sha1 v0.11.0
+    Checking form_urlencoded v1.2.2
+    Checking num-iter v0.1.46
+    Checking writeable v0.6.4
+    Checking litemap v0.8.3
+    Checking utf_types v1.0.0
+   Compiling syn v2.0.119
+   Compiling icu_normalizer_data v2.4.0
+    Checking utf8_iter v1.1.0
+   Compiling icu_properties_data v2.4.0
+   Compiling synstructure v0.14.0
+    Checking md-5 v0.11.0
+   Compiling find-msvc-tools v0.1.15
+   Compiling shlex v2.0.1
+    Checking once_cell v1.21.4
+   Compiling pkg-config v0.3.34
+    Checking bitflags v2.13.2
+   Compiling strsim v0.11.1
+   Compiling ident_case v1.0.1
+   Compiling serde_derive v1.0.229
+   Compiling tokio-macros v2.7.2
+   Compiling zerofrom-derive v0.1.8
+   Compiling yoke-derive v0.8.4
+    Checking ppv-lite86 v0.2.21
+   Compiling futures-macro v0.3.34
+    Checking tokio v1.54.1
+   Compiling zerovec-derive v0.11.7
+   Compiling displaydoc v0.2.7
+    Checking zerofrom v0.1.8
+    Checking futures-util v0.3.34
+    Checking rand_chacha v0.3.1
+    Checking rand v0.8.8
+   Compiling dunce v1.0.5
+   Compiling crunchy v0.2.4
+   Compiling jobserver v0.1.35
+    Checking scopeguard v1.2.0
+   Compiling fs_extra v1.3.0
+    Checking uuid v1.29.3
+   Compiling cc v1.11.2
+   Compiling crossbeam-utils v0.8.23
+    Checking rsa v0.9.10
+   Compiling tiny-keccak v2.0.2
+   Compiling thiserror v2.0.21
+   Compiling rustix v1.1.6
+   Compiling cmake v0.1.58
+   Compiling aws-lc-sys v0.47.0
+   Compiling ring v0.17.14
+   Compiling thiserror-impl v2.0.21
+    Checking hashbrown v0.14.5
+   Compiling aws-lc-rs v1.19.0
+    Checking yoke v0.8.4
+    Checking core-foundation-sys v0.8.7
+   Compiling fnv v1.0.7
+    Checking rustls-pki-types v1.16.0
+    Checking untrusted v0.9.0
+    Checking fastrand v2.5.0
+   Compiling rustls v0.23.46
+   Compiling parking_lot_core v0.9.12
+    Checking hex v0.4.3
+    Checking reqsign-core v3.3.2
+    Checking futures-executor v0.3.34
+    Checking quick-xml v0.42.0
+    Checking futures v0.3.34
+    Checking reqsign-file-read-tokio v3.0.7
+    Checking lock_api v0.4.14
+    Checking aho-corasick v1.1.5
+   Compiling either v1.19.0
+   Compiling rustversion v1.0.23
+    Checking regex-syntax v0.8.12
+   Compiling tracing-attributes v0.1.31
+    Checking tracing-core v0.1.36
+    Checking http-body v1.1.0
+    Checking thin-vec v0.2.21
+   Compiling httparse v1.10.1
+    Checking regex-automata v0.4.19
+   Compiling const-random-macro v0.1.16
+   Compiling getrandom v0.3.4
+    Checking const-random v0.1.18
+    Checking tempfile v3.27.0
+    Checking tracing v0.1.44
+    Checking vec-strings v0.4.8
+    Checking ssh_format_error v0.1.0
+    Checking security-framework-sys v2.17.0
+    Checking core-foundation v0.10.1
+   Compiling pin-project-internal v1.1.13
+    Checking zerovec v0.11.9
+    Checking zerotrie v0.2.5
+    Checking equivalent v1.0.3
+    Checking tower-service v0.3.3
+   Compiling crossbeam-epoch v0.9.21
+    Checking foldhash v0.2.0
+    Checking ryu v1.0.23
+    Checking try-lock v0.2.5
+    Checking serde_urlencoded v0.7.1
+    Checking want v0.3.2
+    Checking arc-swap v1.9.5
+    Checking parking_lot v0.12.5
+    Checking pin-project v1.1.13
+    Checking dlv-list v0.5.2
+    Checking ordered-multimap v0.7.3
+    Checking rust-ini v0.21.3
+    Checking security-framework v3.7.0
+   Compiling darling_core v0.21.3
+   Compiling zstd-sys v2.1.3+zstd.1.5.7
+    Checking lock_api v0.5.0
+    Checking parking_lot_core v0.10.0
+    Checking pem v4.0.0
+    Checking openssh-sftp-protocol-error v0.1.1
+    Checking allocator-api2 v0.2.21
+    Checking atomic-waker v1.1.2
+    Checking awaitable-error v0.1.0
+   Compiling crossbeam-deque v0.8.8
+    Checking shell-escape v0.1.5
+    Checking openssh v0.11.6
+    Checking hashbrown v0.16.1
+    Checking hyper v1.12.0
+    Checking reqsign-azure-storage v3.3.0
+    Checking parking_lot v0.13.0
+    Checking rand_core v0.9.5
+   Compiling regex v1.13.2
+    Checking reqsign-aws-core v3.2.0
+   Compiling darling_macro v0.21.3
+    Checking ssh_format v0.14.2
+   Compiling itertools v0.15.0
+    Checking tokio-util v0.7.20
+    Checking tinystr v0.8.5
+    Checking potential_utf v0.1.6
+   Compiling darling_core v0.20.11
+    Checking icu_collections v2.4.0
+    Checking icu_locale_core v2.4.0
+   Compiling num-derive v0.5.1
+   Compiling darling_core v0.24.1
+    Checking sync_wrapper v1.0.2
+    Checking icu_provider v2.4.0
+    Checking ipnet v2.12.2
+    Checking triomphe v0.1.17
+   Compiling unicode-segmentation v1.13.3
+    Checking icu_properties v2.4.0
+    Checking icu_normalizer v2.4.0
+    Checking web-time v1.1.0
+   Compiling portable-atomic v1.15.0
+    Checking tower-layer v0.3.3
+   Compiling convert_case v0.10.0
+    Checking tower v0.5.3
+    Checking concurrent_arena v0.1.12
+    Checking openssh-sftp-protocol v0.26.1
+    Checking hyper-util v0.1.21
+   Compiling darling_macro v0.20.11
+   Compiling prost-derive v0.14.6
+    Checking idna_adapter v1.2.2
+    Checking idna v1.1.0
+    Checking reqsign-aws-v4 v3.3.1
+    Checking url v2.5.8
+   Compiling darling v0.21.3
+   Compiling lazy-regex-proc_macros v3.6.2
+    Checking opendal-core v0.59.5
+    Checking rand_chacha v0.9.0
+    Checking openssh-sftp-error v0.5.1
+    Checking awaitable v0.4.1
+   Compiling darling_macro v0.24.1
+    Checking iana-time-zone v0.1.65
+    Checking tokio-io-utility v0.7.6
+   Compiling derive_destructure2 v0.1.3
+   Compiling async-trait v0.1.92
+    Checking inout v0.2.6
+   Compiling zstd-safe v8.3.0
+   Compiling rayon-core v1.13.0
+   Compiling unicode-xid v0.2.6
+   Compiling cfg_aliases v0.2.2
+   Compiling binrw_derive v0.15.2
+   Compiling nix v0.32.0
+   Compiling derive_more-impl v2.1.1
+   Compiling darling v0.24.1
+    Checking cipher v0.5.2
+    Checking chrono v0.4.45
+    Checking prost v0.14.6
+    Checking lazy-regex v3.6.2
+    Checking opendal-service-azure-common v0.59.5
+    Checking rand v0.9.5
+    Checking openssh-sftp-client-lowlevel v0.7.4
+    Checking tower-http v0.6.11
+   Compiling darling v0.20.11
+    Checking dashmap v6.2.1
+    Checking xattr v1.7.0
+    Checking http-body-util v0.1.5
+    Checking quanta v0.12.6
+    Checking spinning_top v0.3.1
+    Checking backon v1.6.0
+    Checking ordered-float v2.10.1
+    Checking universal-hash v0.5.1
+    Checking bstr v1.13.1
+    Checking futures-timer v3.0.4
+    Checking option-ext v0.2.0
+    Checking spin v0.10.1
+   Compiling owo-colors v4.4.0
+    Checking nonzero_ext v0.3.0
+   Compiling filetime v0.2.30
+   Compiling heck v0.5.0
+    Checking opaque-debug v0.3.1
+    Checking same-file v1.0.6
+   Compiling binrw v0.15.2
+    Checking walkdir v2.5.0
+    Checking poly1305 v0.8.0
+   Compiling strum_macros v0.28.0
+   Compiling serde_with_macros v3.24.0
+    Checking governor v0.10.4
+    Checking crc-fast v1.10.0
+    Checking globset v0.4.21
+    Checking ghac v0.3.0
+    Checking dirs-sys v0.5.0
+    Checking serde-value v0.7.0
+    Checking derive_more v2.1.1
+   Compiling enumset_derive v0.15.1
+    Checking opendal-service-azblob v0.59.5
+    Checking salsa20 v0.11.0
+    Checking reqsign-google v3.2.0
+    Checking itertools v0.14.0
+    Checking rustls-native-certs v0.8.5
+    Checking reqsign-aliyun-oss v3.2.0
+    Checking openssh-sftp-client v0.15.12
+    Checking crossbeam-channel v0.5.17
+    Checking reqsign-huaweicloud-obs v3.0.7
+   Compiling cached_proc_macro v2.0.0
+    Checking reqsign-tencent-cos v3.0.7
+   Compiling enum-map-derive v0.17.0
+    Checking chacha20 v0.10.2
+    Checking pbkdf2 v0.13.0
+    Checking ctr v0.9.2
+    Checking aead v0.5.2
+    Checking link-section v0.19.4
+    Checking array-init v2.1.0
+    Checking cached_proc_macro_types v1.0.0
+    Checking tinyvec v1.13.3
+    Checking bytemuck v1.25.2
+   Compiling linktime-proc-macro v0.2.3
+    Checking enum-map v2.7.3
+    Checking aes256ctr_poly1305aes v0.2.1
+    Checking rand v0.10.4
+    Checking scrypt v0.12.0
+    Checking runtime-format v0.1.3
+    Checking opendal-service-cos v0.59.5
+    Checking opendal-service-sftp v0.59.5
+    Checking cached v2.0.2
+    Checking pariter v0.6.0
+    Checking ctor v1.0.14
+    Checking opendal-service-obs v0.59.5
+    Checking opendal-service-oss v0.59.5
+    Checking opendal-service-gcs v0.59.5
+    Checking enumset v1.1.15
+    Checking opendal-service-ghac v0.59.5
+    Checking lockable v0.2.0
+    Checking opendal-service-s3 v0.59.5
+    Checking rayon v1.12.0
+    Checking serde-aux v4.7.0
+    Checking dirs v7.0.0
+    Checking ignore v0.4.34
+    Checking opendal-layer-throttle v0.59.5
+    Checking serde_with v3.24.0
+    Checking strum v0.28.0
+    Checking opendal-layer-retry v0.59.5
+    Checking opendal-service-fs v0.59.5
+   Compiling derive_setters v0.1.9
+    Checking opendal-service-azfile v0.59.5
+    Checking opendal-service-azdls v0.59.5
+    Checking opendal-service-yandex-disk v0.59.5
+    Checking opendal-service-pcloud v0.59.5
+    Checking opendal-layer-logging v0.59.5
+    Checking opendal-service-webdav v0.59.5
+    Checking opendal-service-http v0.59.5
+    Checking opendal-service-b2 v0.59.5
+    Checking opendal-layer-timeout v0.59.5
+    Checking opendal-service-webhdfs v0.59.5
+    Checking opendal-service-dropbox v0.59.5
+    Checking opendal-service-ipmfs v0.59.5
+    Checking opendal-layer-concurrent-limit v0.59.5
+    Checking opendal-service-swift v0.59.5
+    Checking opendal-service-onedrive v0.59.5
+    Checking opendal-service-gdrive v0.59.5
+    Checking quick_cache v0.7.0
+    Checking cachedir v0.3.1
+    Checking gethostname v1.1.0
+    Checking integer-sqrt v0.1.5
+    Checking rustic_cdc v0.3.1
+    Checking bytesize v2.7.0
+    Checking ecow v0.3.1
+    Checking shell-words v1.1.1
+    Checking path-dedot v4.0.1
+    Checking typed-path v0.13.0
+    Checking zstd v0.14.4
+    Checking rustic_core v0.14.0
+    Checking rustls-webpki v0.103.17
+    Checking tokio-rustls v0.26.6
+    Checking rustls-platform-verifier v0.7.1
+    Checking hyper-rustls v0.27.10
+    Checking suppaftp v10.0.2
+    Checking reqwest v0.13.5
+    Checking opendal-http-transport-reqwest v0.59.5
+    Checking opendal-service-ftp v0.59.5
+    Checking opendal v0.59.5
+    Checking rustic_backend v0.8.0
+    Checking castellan-store v0.1.0 (/Users/rpw/castellan-work/store)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 31.45s
+rc=0
+seaweedfs started in a run-owned directory; bucket create: ok
++ cargo test --locked --release --no-fail-fast -- --include-ignored --nocapture
+   Compiling castellan-store v0.1.0 (/Users/rpw/castellan-work/store)
+error: could not compile `castellan-store` (lib)
+
+Caused by:
+  could not execute process `/Users/rpw/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc --crate-name castellan_store --edition=2024 src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat,unused-externs-silent --crate-type lib --emit=dep-info,metadata,link -C opt-level=3 -C embed-bitcode=no --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=aaf855fda3af550d -C extra-filename=-7fb4c090cd0d7be8 --out-dir /Users/rpw/castellan-work/store/target/release/build/castellan-store/7fb4c090cd0d7be8/out -C strip=debuginfo -L dependency=/Users/rpw/castellan-work/store/target/release/build/aead/0d40bdcd4b70bcd1/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/aes/0101532d3fdee399/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/aes256ctr_poly1305aes/d135a61efdef61e5/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/aho-corasick/dddc8769f53931e1/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/allocator-api2/3b0160596b8ea151/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/anyhow/20d1e65b7ffe036c/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/arc-swap/1d5a0161e674fe6f/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/array-init/516e70f88794ad66/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/async-trait/c55356733fe718f3/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/asyncband/7ec1a62c4db5258f/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/atomic-waker/a806b88570066e03/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/awaitable-error/fa986b194107a9ee/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/awaitable/74cfc3ba794aa3cb/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/aws-lc-rs/20d04c5b5047131e/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/aws-lc-sys/0489a1d5763e0078/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/backon/eeca29c833fb2ef2/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/base64/beadd01c563486ea/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/base64ct/307d74227c816568/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/binrw/d85f9e3625526223/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/binrw_derive/75f728462892e844/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/bitflags/51a79889d3020bfc/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/block-buffer/5366e19832a0f86c/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/block-buffer/55bebbb134be9d6d/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/block-padding/015de723c0803fb7/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/bstr/712c72b4d084bf71/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/bytemuck/c289bc90f5029d16/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/bytes/709c3fe316258cc8/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/bytesize/41b8792de845f6e0/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/cached/0a2ad7efeacd7d1e/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/cached_proc_macro/84e007787163b5df/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/cached_proc_macro_types/16984c202b64a350/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/cachedir/034a1b3d49d522f5/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/cbc/fd8c05856a75405e/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/cfg-if/b33bc166914f8fef/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/chacha20/8a37e971313b07cf/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/chrono/c9c7a10fae7c89b7/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/cipher/31b5dff31a8a30a1/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/cipher/d834ef484832210d/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/cmov/f2b1c794c498e961/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/concurrent_arena/5fadd9a36c89e8e0/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/const-oid/a187c6d44bcaeb32/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/const-oid/abeeb9b36a9ddabd/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/const-random-macro/5f04f07cf3d8f025/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/const-random/4a9b043f80795def/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/core-foundation-sys/8ff671cbfe962488/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/core-foundation/d139dbd14e723ef5/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/cpufeatures/413b41498d56df89/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/cpufeatures/ff4b50bb3f416aa5/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/crc-fast/e287050d478a5217/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/crossbeam-channel/6885b348ca311f24/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/crossbeam-deque/d63f01fe70ba659d/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/crossbeam-epoch/9ed1a7e036159819/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/crossbeam-utils/f23ed08348833938/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/crypto-common/4eaf66a7a43e74a6/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/crypto-common/693b3e0133fa808b/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/ctor/c287a369b3eb0304/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/ctr/8c0f74b8dedd811d/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/ctutils/cb3d9adecbd8d256/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/dashmap/ecec12c574c66a0c/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/der/46661623f02266e0/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/derive_destructure2/1054b91095a78ec9/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/derive_more-impl/6f673cc8a0d6bf73/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/derive_more/7f73d8714c9b006e/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/derive_setters/5c4095491e8c136d/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/digest/024a35f757e0a921/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/digest/0f922c1f7ae6ca25/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/dirs-sys/b9e4b1b6230926b7/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/dirs/ab27ceac761caca1/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/displaydoc/f0f271dbde5e8abc/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/dlv-list/706eb723c302e996/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/dunce/d0ea22d6b05d21d6/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/ecow/7af38183ce34d79d/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/either/d351f955fa3ab482/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/enum-map-derive/65ccc95bc8cabcdf/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/enum-map/ee8c3b9c3f356bcc/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/enumset/a8191df02b3471ce/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/enumset_derive/2fbf3e2a48f3f0c1/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/equivalent/3e86494a77101608/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/errno/733340cae151040b/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/fastrand/42eb626f72d4a3c9/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/filetime/f6604b1352e6505f/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/foldhash/e06e7db92be454ea/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/form_urlencoded/6d2b19c740dcea66/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/futures-channel/7711e1324013bd5e/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/futures-core/6b54a149b9fc28ba/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/futures-executor/eafcb9a87d2f06e4/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/futures-io/34ba5913478afbc1/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/futures-macro/f1eb30825d969fde/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/futures-sink/c79f45e18961065e/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/futures-task/b830c703ce909288/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/futures-timer/bfd4140a3607cdf6/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/futures-util/af5e6f6afa3f4338/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/futures/4e89c2a05737f97f/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/generic-array/2526c44a6377ad62/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/gethostname/bbfef01711614b2d/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/getrandom/d9724b7927fecc9d/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/getrandom/e743f13bab830e11/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/getrandom/f7d5be6740b33d9d/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/ghac/25d485f8189532c8/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/globset/fd478bc0497d7dc1/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/governor/3d8a0f612fac4abc/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/hashbrown/2318e406130b45f9/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/hashbrown/3286a1df4c4ed7cc/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/hashbrown/ce9a651955d3bc63/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/hex/6c9a7aee686d2adb/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/hmac/4bcbafd376f96b18/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/hmac/e57e4733474e4aaf/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/http-body-util/481a6428b7ad11dd/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/http-body/43a70e2a288a7058/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/http/57bef101497c9383/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/httparse/c993aadc5e9db02c/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/hybrid-array/1ff600612d844aa0/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/hyper-rustls/95403a3496d91bdb/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/hyper-util/2cc3f397a7eb53bb/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/hyper/584073456f023c10/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/iana-time-zone/7b0d78084834e08a/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/icu_collections/114d1296aac77fed/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/icu_locale_core/a62dd893a4236523/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/icu_normalizer/e9b31314bcd55847/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/icu_normalizer_data/c58f8060b52eca93/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/icu_properties/20c501a22ff26568/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/icu_properties_data/e353f5990120e82c/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/icu_provider/09d7d94b52c5bd5f/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/idna/21dceff6461f7af7/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/idna_adapter/619cd36733225eeb/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/ignore/a0142fbfbb261ebd/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/inout/42d1547fb40056ae/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/inout/e5c0bedb12bd37e7/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/integer-sqrt/795a033f214b9440/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/ipnet/dfaac6a3af25b56a/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/itertools/d24f1d9475cc917e/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/itertools/d6b2b669f9115870/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/itoa/a6a15dd0a88b71cc/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/jiff-core/fe27f1856716bef5/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/jiff/83cc24237ef8ee8b/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/lazy-regex-proc_macros/1e1901ca8172f50d/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/lazy-regex/be36995683271943/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/lazy_static/92e3bb654e64210b/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/libc/4113e14bfe785dde/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/libm/e0636ed701628906/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/link-section/73ddd4c623affe6d/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/linktime-proc-macro/11fae098f47dfeea/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/litemap/09dd37127d600881/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/lock_api/726a0087f6ac841d/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/lock_api/e51b5945a67e977b/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/lockable/956acadd707991ad/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/log/67a9b92dcbdcec7a/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/md-5/9e330d7b766d0db2/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/memchr/5f905944aabe72fc/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/mio/52e0644e56cadcb8/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/nix/f3014ce3a44a81d9/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/nonzero_ext/ee54493986898db1/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/num-bigint-dig/b4bc5b1254147062/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/num-derive/793b5d76ffc03bf7/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/num-integer/715cdf3fe89bf084/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/num-iter/4501d9b54120aee1/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/num-traits/af949cadb6e364c3/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/once_cell/f9b1a0b51a47bc40/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opaque-debug/aeae194ee7eff537/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-core/e89c96390a2a4a5a/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-http-transport-reqwest/301877f1c675c7a8/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-layer-concurrent-limit/4f9d94724bfe5bc0/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-layer-logging/b8a847fe98ca99ea/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-layer-retry/10c6e8eee4e3df49/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-layer-throttle/ebdfb4933532bf91/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-layer-timeout/4547cc0ca31f925b/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-service-azblob/59d7fce0ff4fc5f7/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-service-azdls/3613d654f1f5af68/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-service-azfile/110ebe7309871d73/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-service-azure-common/c295d8a301cca4d6/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-service-b2/caaf6e40c55fc2b7/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-service-cos/87d19919449cd259/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-service-dropbox/48bf414e88d26742/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-service-fs/20068a526f301b70/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-service-ftp/7faa823192aa17ea/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-service-gcs/97a9143ca782246b/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-service-gdrive/c8be8854eaef2e84/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-service-ghac/752a254ba2db5834/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-service-http/c6c5f4aa1b354372/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-service-ipmfs/94a48cd44598de72/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-service-obs/8f3b81252fe8e6aa/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-service-onedrive/e6dd027e36ce1754/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-service-oss/452680d5f2a94350/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-service-pcloud/f89ffeb9563024f4/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-service-s3/ee7b0ecfe3887aab/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-service-sftp/967e6f20e0f6d1f8/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-service-swift/bc12d471bc01621c/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-service-webdav/93ab92891b6c6f77/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-service-webhdfs/2280ee774cf77828/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal-service-yandex-disk/ab4d9309586a6741/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/opendal/bc7889eaada9c33b/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/openssh-sftp-client-lowlevel/e71d4ae6b02bc5a4/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/openssh-sftp-client/110f5e3eafbe0f86/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/openssh-sftp-error/eb794aa45ffb982c/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/openssh-sftp-protocol-error/dcd69eea08793beb/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/openssh-sftp-protocol/cd74f1e25b82491e/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/openssh/16e53b7f540112e2/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/option-ext/7e6ac0f8ef49f3fb/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/ordered-float/c765855d5ed64ea6/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/ordered-multimap/3fda5ba65177419c/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/pariter/5a663502bcbfc2f9/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/parking_lot/b6b0fb6d1f8603ad/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/parking_lot/b7c3e452393533f1/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/parking_lot_core/1d4788d2d8cae304/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/parking_lot_core/2a1665bee0544bd7/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/path-dedot/37e53609280e165e/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/pbkdf2/b27a135e7c81cbd1/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/pbkdf2/fa8ff5a9f84bb650/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/pem-rfc7468/77f6f80354a43894/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/pem/96c62ede98ef6174/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/percent-encoding/2adaaa8a3eb30553/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/pin-project-internal/2902d57e04e79f5d/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/pin-project-lite/42dcb1e289e83daf/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/pin-project/23dfca7b5240afc7/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/pkcs1/4171f1045a45c5d8/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/pkcs5/3d6c08364e899952/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/pkcs8/91071ae45afdaabb/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/poly1305/a894f6a814296c42/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/portable-atomic/1d0b79ef4701f07f/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/potential_utf/ed11351f64f6f700/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/ppv-lite86/3a26c9356fe14f13/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/prost-derive/eb84fd6818e7849d/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/prost/924bbf47b839a688/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/quanta/e4f133612ff1cd7c/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/quick-xml/229719ddacd86506/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/quick_cache/eda7569d3eb473fe/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/rand/86d328c068037bff/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/rand/fadfe663aa642e01/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/rand/ff6cff19077abf51/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/rand_chacha/528dcfcd6309dfa3/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/rand_chacha/950d8d6037f1a516/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/rand_core/35aea4cbb988fcbf/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/rand_core/c13f4478c7c902c0/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/rand_core/cd059ce40c89cada/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/rayon-core/065e3a8a90f91504/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/rayon/e59e7eead8ef19cc/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/regex-automata/b04cedf227d9ba42/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/regex-syntax/a8abafeb7ece44e4/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/regex/2a3819c0494f84bc/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/reqsign-aliyun-oss/86efe61ae3dd9580/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/reqsign-aws-core/ee46b739c09e0d42/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/reqsign-aws-v4/f78b7d3455130f2c/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/reqsign-azure-storage/9a5370eb08b67b95/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/reqsign-core/8fe945966697ad7d/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/reqsign-file-read-tokio/50514e8cc86435dd/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/reqsign-google/ba029a121ebc33aa/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/reqsign-huaweicloud-obs/a8edcc75c8005729/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/reqsign-tencent-cos/59f32154d0cbbf1d/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/reqwest/6d51d010653443c6/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/ring/aa91e2148c5dab58/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/rsa/cc77b8f46c1c3244/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/runtime-format/a383c59a5e2a5ab7/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/rust-ini/d56fb03f50ce08f8/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/rustic_cdc/7edfcc1b4abcd9b7/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/rustic_core/a01b2d93a8e29552/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/rustix/c8b0b254eddea0c6/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/rustls-native-certs/fc410d0c8007cd90/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/rustls-pki-types/ac305c873af2f0bb/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/rustls-platform-verifier/222dbcb2444c43dc/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/rustls-webpki/6e0a44d42cc8759a/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/rustls/9b66f2f96422bc0b/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/rustversion/9092b0b02993cfdf/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/ryu/f22debd85735f94d/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/salsa20/c97ad751d417fd6b/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/salsa20/f9be30206affea46/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/same-file/91930a9581930479/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/scopeguard/873d50d14ec16a43/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/scrypt/27c767244ecadeed/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/scrypt/9218ab99a6483d3a/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/security-framework-sys/fcb261c99dc97e4f/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/security-framework/ab454a0aab35a9de/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/serde-aux/82b22b7b63b0cc2d/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/serde-value/0ad8a3aa38939898/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/serde/2d7cf24dad8a93d5/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/serde_core/140e0a5e15f6cbb1/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/serde_derive/e72674df900a8a52/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/serde_json/88e44ef933db329c/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/serde_urlencoded/0627d4772c87b323/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/serde_with/e027630ec8628eb3/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/serde_with_macros/d02c2228ffcf421e/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/sha1/6b37d1c0bbb96474/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/sha2/3e08111211f15818/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/sha2/d512d22f1cca3467/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/shell-escape/e61bfc7a0a3349f2/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/shell-words/7b0288b403d85cd9/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/signal-hook-registry/ace1d2652699fb06/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/signature/c274100b6c6c9619/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/slab/a32df4494fb03f82/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/smallvec/19a2a55abcdfd872/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/socket2/7481aa624129d383/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/spin/4c4723af4e2138ca/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/spin/d854f5f7e2c45ffc/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/spinning_top/b0cbf5b3b472dca3/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/spki/0a575aa28a222759/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/ssh_format/aa9394669fcfea06/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/ssh_format_error/b83b8e2af4c961df/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/stable_deref_trait/830577c5c4e4dd77/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/strum/58f215caeb0abeea/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/strum_macros/f716355d012dbd0b/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/subtle/4d53929eb7439c85/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/suppaftp/df37246f4ac1015c/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/sync_wrapper/df1d46ae19c187e8/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/tempfile/6c4d16b23b7427d3/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/thin-vec/7d7f205ed1bf60cb/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/thiserror-impl/69640a2da811d249/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/thiserror/6c71426c4482318d/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/tinystr/2fb3f2b1497d7608/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/tinyvec/cdb4e6af57e72370/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/tokio-io-utility/1c0142eecb34d9cb/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/tokio-macros/baeaa4509f00bf0f/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/tokio-rustls/17ff6679eb141b9c/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/tokio-util/1cd4af1e6d0492ec/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/tokio/69a1a1ae5be62aeb/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/tower-http/de96610b61f0a095/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/tower-layer/6eb78d5b2de10d8d/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/tower-service/10bb2001a0734dbd/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/tower/ae1dc1b29f925b66/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/tracing-attributes/16d78d5be04bae71/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/tracing-core/df09a95dc0139d78/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/tracing/1b5febced6b41832/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/triomphe/d3b4ed9ab849a35c/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/try-lock/b20223ea54952326/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/typed-path/82df5846bb1ed36e/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/typenum/ddaf4bbe1df6caba/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/universal-hash/7b61b9802884eb5f/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/untrusted/140c63e278bc5a0a/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/url/47a3d66f24cc9bd4/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/utf8_iter/183733bad413abb7/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/utf_types/3a331862da186012/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/uuid/70832ce16a005f8c/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/vec-strings/14f444769c65d1c5/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/walkdir/51ca8bd385fb25b2/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/want/d330400658a8db93/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/web-time/f0051a762dd0aae3/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/writeable/16bdb9b656487ba9/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/xattr/a5d67ca7653601e4/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/yoke-derive/aab19e3787b3e3c0/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/yoke/0640ebed01ab6499/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/zerocopy/b16b4cfb36f47ce9/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/zerofrom-derive/b1b958bdd153ac5f/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/zerofrom/15b9de15cbf7a805/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/zeroize/0dcc3f1a4344b223/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/zerotrie/314f7497063ff483/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/zerovec-derive/5f71e20278753dc3/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/zerovec/be4a5b58d65cef74/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/zmij/7099a04bb0c31d59/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/zstd-safe/035433596b3897ab/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/zstd-sys/1a05c7dd83353442/out -L dependency=/Users/rpw/castellan-work/store/target/release/build/zstd/c9fb1dff61393212/out --extern bytesize=/Users/rpw/castellan-work/store/target/release/build/bytesize/41b8792de845f6e0/out/libbytesize-41b8792de845f6e0.rmeta --extern log=/Users/rpw/castellan-work/store/target/release/build/log/67a9b92dcbdcec7a/out/liblog-67a9b92dcbdcec7a.rmeta --extern rustic_backend=/Users/rpw/castellan-work/store/target/release/build/rustic_backend/7e4814a333ecc86b/out/librustic_backend-7e4814a333ecc86b.rmeta --extern rustic_core=/Users/rpw/castellan-work/store/target/release/build/rustic_core/a01b2d93a8e29552/out/librustic_core-a01b2d93a8e29552.rmeta --extern serde_json=/Users/rpw/castellan-work/store/target/release/build/serde_json/88e44ef933db329c/out/libserde_json-88e44ef933db329c.rmeta --force-warn=unused_crate_dependencies -L native=/Users/rpw/castellan-work/store/target/release/build/aws-lc-sys/3f61135c2b8874fd/out -L native=/Users/rpw/castellan-work/store/target/release/build/ring/f26f32171896f518/out -L native=/Users/rpw/castellan-work/store/target/release/build/zstd-sys/ac266b011293367a/out` (never executed)
+
+Caused by:
+  Too many open files in system (os error 23)
+warning: build failed, waiting for other jobs to finish...
+error[E0463]: can't find crate for `rustic_backend`
+  --> src/lib.rs:33:5
+   |
+33 | use rustic_backend::BackendOptions;
+   |     ^^^^^^^^^^^^^^ can't find crate
+
+error[E0463]: can't find crate for `rustic_core`
+  --> src/lib.rs:34:5
+   |
+34 | use rustic_core::{
+   |     ^^^^^^^^^^^ can't find crate
+
+For more information about this error, try `rustc --explain E0463`.
+error: could not compile `castellan-store` (lib test) due to 2 previous errors
+rc=101
+seaweedfs stopped; private run directory will be removed
+exit=101

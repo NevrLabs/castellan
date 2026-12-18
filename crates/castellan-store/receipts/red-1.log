@@ -1,0 +1,30 @@
+mode=red
++ date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version
+Fri Nov 20 07:30:17 UTC 2026
+26.6.2
+arm64
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+binary: rustc
+commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+commit-date: 2026-11-09
+host: aarch64-apple-darwin
+release: 1.100.0
+LLVM version: 23.1.5
+cargo 1.100.0 (3acc79c0c 2026-11-05)
+cargo-zigbuild 0.24.1
+0.17.1
+rc=0
++ shasum -a 256 Cargo.toml Cargo.lock src/lib.rs tests/p1.rs verify.sh
+9c73aaa9a12749a7033e632ee639a6ec54cfc554db5a7241e25e2b9a6638060a  Cargo.toml
+shasum: Cargo.lock: No such file or directory
+c5b1bcaac5682de72760e2de3105973fdbfea8951d41703b102224cf7a1fb3f5  src/lib.rs
+516795465a3d5fb2bfefcb86db4f80c5c1c11220a1ddb5f9d5562d66342c4f03  tests/p1.rs
+864a061e5d25577b864314a68b1128ddb126d45fc70cbd5d7e0b912ef3c9261c  verify.sh
+rc=1
++ test -f Cargo.lock || { cp ~/castellan-p1/Cargo.lock . && cargo metadata --offline --format-version 1 >/dev/null; }
+error: failed to download `android_system_properties v0.1.6`
+
+Caused by:
+  attempting to make an HTTP request, but --offline was specified
+rc=101
+exit=101
