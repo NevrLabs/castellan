@@ -132,6 +132,15 @@ pub struct ExecOutput {
     pub truncated: bool,
 }
 
+/// One live guest entry reported by [`Adapter::inventory`], carrying both its owning tenant
+/// and sandbox ID so orphan sweeps can issue a tenant-scoped `destroy` even when the sandbox
+/// row is absent from Postgres (closes M4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InventoryEntry {
+    pub tenant: String,
+    pub sandbox_id: String,
+}
+
 pub trait Adapter: Send + Sync {
     /// Boots a fresh isolate and returns with it **running**: `ready` (before the first exec)
     /// and `running` both name a booted guest. `Ok(Created { fence_ok: false })` leaves the
@@ -149,9 +158,9 @@ pub trait Adapter: Send + Sync {
     /// Creates an isolate from a stored snapshot, with a fresh identity (A1 resets it).
     fn branch(&self, spec: &BranchSpec) -> AResult<Created>;
     fn destroy(&self, tenant: &str, sandbox_id: &str) -> AResult<()>;
-    /// Lists every guest ID currently present in the backend (BUILD-MAP `Inventory for a
-    /// destroyed row`), used by startup and periodic orphan sweeps.
-    fn inventory(&self) -> AResult<Vec<String>>;
+    /// Lists every guest currently present in the backend with its tenant ID (BUILD-MAP
+    /// `Inventory for a destroyed row`), used by startup and periodic orphan sweeps.
+    fn inventory(&self) -> AResult<Vec<InventoryEntry>>;
     /// Trait-known default per-call deadline bound (BUILD-MAP P7a).
     fn default_deadline(&self) -> Duration {
         crate::REQUEST_TIMEOUT
@@ -159,6 +168,7 @@ pub trait Adapter: Send + Sync {
 }
 
 struct Guest {
+    tenant: String,
     files: BTreeMap<String, Vec<u8>>,
     running: bool,
 }
@@ -292,12 +302,13 @@ impl FakeAdapter {
             .is_some_and(|g| g.running)
     }
 
-    /// Seed a running guest directly in the backend (for testing orphan-guest inventory sweeps
-    /// behind a `destroyed` or `parked` catalog row).
-    pub fn seed_running_guest(&self, sandbox_id: &str) {
+    /// Seed a running guest directly in the backend with its owning tenant (for testing
+    /// orphan-guest inventory sweeps behind a `destroyed`, `parked`, or missing catalog row).
+    pub fn seed_running_guest(&self, tenant: &str, sandbox_id: &str) {
         self.lock().guests.insert(
             sandbox_id.to_string(),
             Guest {
+                tenant: tenant.to_string(),
                 files: BTreeMap::new(),
                 running: true,
             },
@@ -366,6 +377,7 @@ impl Adapter for FakeAdapter {
         self.lock().guests.insert(
             spec.sandbox_id.clone(),
             Guest {
+                tenant: spec.tenant.clone(),
                 files: BTreeMap::new(),
                 running: true,
             },
@@ -473,6 +485,7 @@ impl Adapter for FakeAdapter {
         state.guests.insert(
             spec.sandbox_id.clone(),
             Guest {
+                tenant: spec.tenant.clone(),
                 files,
                 // A branch boots too: `branch` returns a `Created` (§3), and its row is
                 // `ready` only in the catalog.
@@ -484,18 +497,29 @@ impl Adapter for FakeAdapter {
         })
     }
 
-    fn destroy(&self, _tenant: &str, sandbox_id: &str) -> AResult<()> {
+    fn destroy(&self, tenant: &str, sandbox_id: &str) -> AResult<()> {
         self.call("destroy", sandbox_id)?;
-        self.lock()
-            .guests
-            .remove(sandbox_id)
-            .map(|_| ())
-            .ok_or(AdapterError::NotFound)
+        let mut st = self.lock();
+        match st.guests.get(sandbox_id) {
+            Some(g) if g.tenant == tenant => {
+                st.guests.remove(sandbox_id);
+                Ok(())
+            }
+            _ => Err(AdapterError::NotFound),
+        }
     }
 
-    fn inventory(&self) -> AResult<Vec<String>> {
+    fn inventory(&self) -> AResult<Vec<InventoryEntry>> {
         self.call("inventory", "*")?;
-        Ok(self.lock().guests.keys().cloned().collect())
+        Ok(self
+            .lock()
+            .guests
+            .iter()
+            .map(|(id, g)| InventoryEntry {
+                tenant: g.tenant.clone(),
+                sandbox_id: id.clone(),
+            })
+            .collect())
     }
 }
 

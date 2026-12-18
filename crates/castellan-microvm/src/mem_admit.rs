@@ -76,6 +76,12 @@ impl MemoryPolicy {
                 "max_telemetry_age_ms must be > 0",
             ));
         }
+        if self.max_psi_some_avg10_bp > 10_000 || self.max_psi_full_avg10_bp > 10_000 {
+            return Err(Refusal::new(
+                "invalid_memory_policy",
+                "max_psi_*_bp ceilings must be <= 10000 (100.00%)",
+            ));
+        }
         Ok(())
     }
 }
@@ -89,17 +95,33 @@ pub fn parse_meminfo(text: &str) -> Result<MemInfo, Refusal> {
         let Some((key, rest)) = line.split_once(':') else {
             continue;
         };
-        let parts: Vec<&str> = rest.split_whitespace().collect();
-        if parts.len() != 2 || parts[1] != "kB" {
+        let key = key.trim();
+        if !matches!(key, "MemTotal" | "MemAvailable") {
             continue;
         }
-        let Ok(val) = parts[0].parse::<u64>() else {
-            continue;
+        let parts: Vec<&str> = rest.split_whitespace().collect();
+        if parts.len() != 2 || parts[1] != "kB" {
+            return Err(Refusal::new(
+                "invalid_meminfo",
+                format!("malformed {key} line in /proc/meminfo"),
+            ));
+        }
+        let val = parts[0].parse::<u64>().map_err(|_| {
+            Refusal::new(
+                "invalid_meminfo",
+                format!("non-integer {key} value in /proc/meminfo"),
+            )
+        })?;
+        let slot = if key == "MemTotal" {
+            &mut total
+        } else {
+            &mut avail
         };
-        match key.trim() {
-            "MemTotal" => total = Some(val),
-            "MemAvailable" => avail = Some(val),
-            _ => {}
+        if slot.replace(val).is_some() {
+            return Err(Refusal::new(
+                "invalid_meminfo",
+                format!("duplicate {key} line in /proc/meminfo"),
+            ));
         }
     }
     let mem_total_kib = total
@@ -126,7 +148,11 @@ pub fn parse_meminfo(text: &str) -> Result<MemInfo, Refusal> {
 
 fn parse_pct_bp(s: &str) -> Option<u32> {
     let (whole, frac) = s.split_once('.')?;
-    if frac.len() != 2 || whole.is_empty() {
+    if frac.len() != 2
+        || whole.is_empty()
+        || !whole.bytes().all(|b| b.is_ascii_digit())
+        || !frac.bytes().all(|b| b.is_ascii_digit())
+    {
         return None;
     }
     let w: u32 = whole.parse().ok()?;
