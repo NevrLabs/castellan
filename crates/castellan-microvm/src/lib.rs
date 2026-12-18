@@ -16,8 +16,10 @@ use std::fmt;
 
 pub mod admit;
 pub mod attest;
+pub mod escape;
 pub mod jailer;
 pub mod launch;
+pub mod mem_admit;
 
 /// The node side of one isolate's channel. The launch config names the vsock socket the thin
 /// adapter connects this client to; re-exported so a node has one import for one isolate.

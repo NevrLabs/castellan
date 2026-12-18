@@ -1820,7 +1820,15 @@ async fn lists_are_bounded_and_page_by_cursor() {
 #[tokio::test]
 async fn persistent_create_is_refused_until_a7() {
     let url = fresh_db().await;
-    let (app, _) = app(&url).await;
+    let db = Db::open(&url).await.unwrap();
+    let app = castellan_api::http::router_with_config(
+        db,
+        Arc::new(FakeAdapter::new()),
+        castellan_api::http::RouterConfig {
+            allow_persistent: false,
+            ..Default::default()
+        },
+    );
     let fx = seed(&url).await;
     let (status, body) = send(
         &app,
@@ -7572,4 +7580,478 @@ async fn m11_interim_catalog_migration_populated_and_failed_preserves_file() {
     assert_eq!(st, StatusCode::NOT_FOUND);
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Slice A7 offline: persistent isolate park -> drop local -> resume restores files byte-identical,
+/// starts fresh (`ready`, background process cleared), re-checks `max_concurrent` WITHOUT
+/// consuming `max_lifetime`, and refuses resume on revoked/expired approval until a new human
+/// approval is supplied (concept §3, §7.1, §8 row A7, ADR 0013).
+#[tokio::test]
+async fn a7_persistent_park_resume_byte_identical_rechecks_concurrent_without_consuming_lifetime() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, _db) = app_with(&url, fake.clone()).await;
+    let fx = seed(&url).await;
+
+    // Mint approval with max_concurrent = 1, max_lifetime = 1: a create consumes the sole
+    // lifetime slot, proving resume MUST NOT consume max_lifetime!
+    let expires = castellan_api::now_ms() + 3_600_000;
+    let (st, apr1) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/approvals",
+            Some(&fx.human),
+            Some(json!({
+                "image": "ubuntu-24.04-agent",
+                "resource_class": "default",
+                "max_ttl_seconds": 300,
+                "max_concurrent": 1,
+                "max_lifetime": 1,
+                "expires_at": expires,
+            })),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{apr1}");
+    let apr1_id = id(&apr1);
+
+    // Ephemeral sandbox refuses park (`409 not_persistent`).
+    let (st, eph) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/sandboxes",
+            Some(&fx.human),
+            Some(json!({
+                "image": "ubuntu-24.04-agent",
+                "kind": "ephemeral",
+                "approval": "apr-1",
+            })),
+            Some("k-eph-for-park"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{eph}");
+    let eph_id = id(&eph);
+    let (st, body) = send(
+        &app,
+        request(
+            "POST",
+            &format!("/v1/sandboxes/{eph_id}/park"),
+            Some(&fx.human),
+            None,
+            Some("k-park-eph"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "not_persistent");
+
+    // Create persistent sandbox under apr1 (consumes lifetime 1/1).
+    let (st, sb) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/sandboxes",
+            Some(&fx.human),
+            Some(json!({
+                "image": "ubuntu-24.04-agent",
+                "kind": "persistent",
+                "approval": apr1_id,
+            })),
+            Some("k-persist-create"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{sb}");
+    let sb_id = id(&sb);
+
+    // Write payload + exec (moves ready -> running).
+    let put_req = Request::builder()
+        .method("PUT")
+        .uri(format!("/v1/sandboxes/{sb_id}/files?path=/w/state.bin"))
+        .header("authorization", format!("Bearer {}", fx.human))
+        .body(Body::from(&b"parked-payload-42"[..]))
+        .unwrap();
+    let (st, _) = send(&app, put_req).await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (st, _) = send(
+        &app,
+        request(
+            "POST",
+            &format!("/v1/sandboxes/{sb_id}/exec"),
+            Some(&fx.human),
+            Some(json!({ "argv": ["echo", "alive"] })),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Park: stopped snapshot committed, local copy dropped, row becomes `parked`.
+    let (st, parked) = send(
+        &app,
+        request(
+            "POST",
+            &format!("/v1/sandboxes/{sb_id}/park"),
+            Some(&fx.human),
+            None,
+            Some("k-park-1"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{parked}");
+    assert_eq!(parked["status"], "parked");
+    assert!(
+        !fake.exists(&sb_id),
+        "local copy must be dropped after park commit"
+    );
+
+    // Resume under apr1 (whose max_lifetime=1 is ALREADY consumed!): MUST succeed because
+    // resume re-checks max_concurrent without consuming max_lifetime!
+    let (st, resumed) = send(
+        &app,
+        request(
+            "POST",
+            &format!("/v1/sandboxes/{sb_id}/resume"),
+            Some(&fx.human),
+            Some(json!({})),
+            Some("k-resume-1"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{resumed}");
+    assert_eq!(resumed["status"], "ready");
+    assert!(fake.exists(&sb_id));
+
+    // Verify file survived park -> destroy local -> resume byte-identical, and exec succeeds.
+    let get_resp = app
+        .clone()
+        .oneshot(request(
+            "GET",
+            &format!("/v1/sandboxes/{sb_id}/files?path=/w/state.bin"),
+            Some(&fx.human),
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(get_resp.status(), StatusCode::OK);
+    let got = to_bytes(get_resp.into_body(), 64 * 1024).await.unwrap();
+    assert_eq!(&got[..], b"parked-payload-42");
+    let (st, ex) = send(
+        &app,
+        request(
+            "POST",
+            &format!("/v1/sandboxes/{sb_id}/exec"),
+            Some(&fx.human),
+            Some(json!({ "argv": ["uname"] })),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{ex}");
+
+    // Park again, then test concurrent-count re-check & revoked-approval refusal.
+    let (st, _) = send(
+        &app,
+        request(
+            "POST",
+            &format!("/v1/sandboxes/{sb_id}/park"),
+            Some(&fx.human),
+            None,
+            Some("k-park-2"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Revoke apr1 -> resume with original approval is REFUSED (`403 approval_revoked`).
+    let (st, _) = send(
+        &app,
+        request(
+            "DELETE",
+            &format!("/v1/approvals/{apr1_id}"),
+            Some(&fx.human),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, body) = send(
+        &app,
+        request(
+            "POST",
+            &format!("/v1/sandboxes/{sb_id}/resume"),
+            Some(&fx.human),
+            Some(json!({})),
+            Some("k-resume-revoked"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], "approval_revoked");
+
+    // Mint apr2 (`max_concurrent = 1, max_lifetime = 2`), occupy its concurrent slot with another
+    // sandbox -> resume under apr2 MUST fail with `409 approval_exhausted`!
+    let (st, apr2) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/approvals",
+            Some(&fx.human),
+            Some(json!({
+                "image": "ubuntu-24.04-agent",
+                "resource_class": "default",
+                "max_ttl_seconds": 300,
+                "max_concurrent": 1,
+                "max_lifetime": 2,
+                "expires_at": expires,
+            })),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{apr2}");
+    let apr2_id = id(&apr2);
+
+    let (st, occ) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/sandboxes",
+            Some(&fx.human),
+            Some(json!({
+                "image": "ubuntu-24.04-agent",
+                "approval": apr2_id,
+            })),
+            Some("k-occ"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{occ}");
+    let occ_id = id(&occ);
+
+    let (st, body) = send(
+        &app,
+        request(
+            "POST",
+            &format!("/v1/sandboxes/{sb_id}/resume"),
+            Some(&fx.human),
+            Some(json!({ "approval": apr2_id })),
+            Some("k-resume-conc-full"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "approval_exhausted");
+
+    // Destroy occupant -> concurrent slot frees -> resume under apr2 SUCCEEDS!
+    let (st, _) = send(
+        &app,
+        request(
+            "DELETE",
+            &format!("/v1/sandboxes/{occ_id}"),
+            Some(&fx.human),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, body) = send(
+        &app,
+        request(
+            "POST",
+            &format!("/v1/sandboxes/{sb_id}/resume"),
+            Some(&fx.human),
+            Some(json!({ "approval": apr2_id })),
+            Some("k-resume-apr2-ok"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "ready");
+}
+
+/// BUILD-MAP P7a: API-side adapter concurrency cap refuses saturation immediately with 503
+/// (`adapter_saturated`), and `AdapterError::DeadlineExceeded` reports exact per-operation 504
+/// codes (`create_deadline`, `snapshot_deadline`, not hardcoded `exec_deadline`).
+#[tokio::test]
+async fn p7a_adapter_saturation_and_per_op_deadline_codes() {
+    // 1. Saturation proof: cap = 1, slow adapter = 250ms, 2 concurrent execs -> 1 OK + 1 503.
+    let url = fresh_db().await;
+    let db = Db::open(&url).await.unwrap();
+    let fx = seed(&url).await;
+    let fake = Arc::new(FakeAdapter::new().slow(Duration::from_millis(250)));
+    let app = castellan_api::http::router_with_config(
+        db,
+        fake,
+        castellan_api::http::RouterConfig {
+            deadline: Duration::from_secs(5),
+            max_adapter_inflight: 1,
+            allow_persistent: true,
+        },
+    );
+
+    let (st, sb) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/sandboxes",
+            Some(&fx.human),
+            Some(json!({ "image": "ubuntu-24.04-agent", "approval": "apr-1" })),
+            Some("k-p7a-sb"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{sb}");
+    let sb_id = id(&sb);
+
+    let app1 = app.clone();
+    let app2 = app.clone();
+    let tok1 = fx.human.clone();
+    let tok2 = fx.human.clone();
+    let path1 = format!("/v1/sandboxes/{sb_id}/exec");
+    let path2 = path1.clone();
+    let (r1, r2) = tokio::join!(
+        send(
+            &app1,
+            request(
+                "POST",
+                &path1,
+                Some(&tok1),
+                Some(json!({ "argv": ["echo", "1"] })),
+                None
+            )
+        ),
+        send(
+            &app2,
+            request(
+                "POST",
+                &path2,
+                Some(&tok2),
+                Some(json!({ "argv": ["echo", "2"] })),
+                None
+            )
+        ),
+    );
+    let statuses = [r1.0, r2.0];
+    assert!(
+        statuses.contains(&StatusCode::OK) && statuses.contains(&StatusCode::SERVICE_UNAVAILABLE),
+        "expected one 200 and one 503 adapter_saturated, got {:?} / {:?}",
+        r1,
+        r2
+    );
+    let sat_body = if r1.0 == StatusCode::SERVICE_UNAVAILABLE {
+        &r1.1
+    } else {
+        &r2.1
+    };
+    assert_eq!(sat_body["error"], "adapter_saturated");
+
+    // 2. Per-operation DeadlineExceeded codes (create_deadline & snapshot_deadline).
+    let url2 = fresh_db().await;
+    let (app_to, _) = app_with(&url2, Arc::new(FakeAdapter::new().timing_out(&["create"]))).await;
+    let fx2 = seed(&url2).await;
+    let (st, body) = send(
+        &app_to,
+        request(
+            "POST",
+            "/v1/sandboxes",
+            Some(&fx2.human),
+            Some(json!({ "image": "ubuntu-24.04-agent", "approval": "apr-1" })),
+            Some("k-create-to"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::GATEWAY_TIMEOUT, "{body}");
+    assert_eq!(body["error"], "create_deadline");
+
+    let url3 = fresh_db().await;
+    let (app_sn, _) = app_with(
+        &url3,
+        Arc::new(FakeAdapter::new().timing_out(&["snapshot"])),
+    )
+    .await;
+    let fx3 = seed(&url3).await;
+    let (st, sb3) = send(
+        &app_sn,
+        request(
+            "POST",
+            "/v1/sandboxes",
+            Some(&fx3.human),
+            Some(json!({ "image": "ubuntu-24.04-agent", "approval": "apr-1" })),
+            Some("k-sn-sb"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{sb3}");
+    let sb3_id = id(&sb3);
+    let (st, body) = send(
+        &app_sn,
+        request(
+            "POST",
+            &format!("/v1/sandboxes/{sb3_id}/snapshots"),
+            Some(&fx3.human),
+            Some(json!({ "name": "slow-snap" })),
+            Some("k-sn-to"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::GATEWAY_TIMEOUT, "{body}");
+    assert_eq!(body["error"], "snapshot_deadline");
+}
+
+/// BUILD-MAP `Inventory for a destroyed row`: backend inventory discovers leaked guests behind
+/// `destroyed` (or absent) catalog rows and destroys them by exact ID.
+#[tokio::test]
+async fn inventory_sweep_destroys_orphan_guests_behind_destroyed_rows() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, db) = app_with(&url, fake.clone()).await;
+    let fx = seed(&url).await;
+
+    let (st, sb) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/sandboxes",
+            Some(&fx.human),
+            Some(json!({ "image": "ubuntu-24.04-agent", "approval": "apr-1" })),
+            Some("k-inv-sb"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{sb}");
+    let sb_id = id(&sb);
+
+    // Destroy cleanly, then simulate a lost-destroy leaked guest behind the `destroyed` row plus
+    // a completely unknown orphan guest.
+    let (st, _) = send(
+        &app,
+        request(
+            "DELETE",
+            &format!("/v1/sandboxes/{sb_id}"),
+            Some(&fx.human),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    fake.seed_running_guest(&sb_id);
+    fake.seed_running_guest("sb-unknown-orphan");
+    assert_eq!(fake.inventory().unwrap().len(), 2);
+
+    let report = castellan_api::http::sweep_orphan_guests(&db, fake.clone())
+        .await
+        .unwrap();
+    assert_eq!(report.seen, 2);
+    assert_eq!(report.destroyed, 2);
+    assert!(report.failed.is_empty());
+    assert!(fake.inventory().unwrap().is_empty());
 }

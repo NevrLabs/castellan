@@ -55,7 +55,9 @@ use std::time::Duration;
 pub enum AdapterError {
     NotFound,
     Failed(&'static str),
-    DeadlineExceeded,
+    /// Per-operation deadline code (BUILD-MAP P7a, e.g. `"create_deadline"`, `"exec_deadline"`,
+    /// `"snapshot_deadline"`).
+    DeadlineExceeded(&'static str),
 }
 
 pub type AResult<T> = std::result::Result<T, AdapterError>;
@@ -147,6 +149,13 @@ pub trait Adapter: Send + Sync {
     /// Creates an isolate from a stored snapshot, with a fresh identity (A1 resets it).
     fn branch(&self, spec: &BranchSpec) -> AResult<Created>;
     fn destroy(&self, tenant: &str, sandbox_id: &str) -> AResult<()>;
+    /// Lists every guest ID currently present in the backend (BUILD-MAP `Inventory for a
+    /// destroyed row`), used by startup and periodic orphan sweeps.
+    fn inventory(&self) -> AResult<Vec<String>>;
+    /// Trait-known default per-call deadline bound (BUILD-MAP P7a).
+    fn default_deadline(&self) -> Duration {
+        crate::REQUEST_TIMEOUT
+    }
 }
 
 struct Guest {
@@ -283,6 +292,34 @@ impl FakeAdapter {
             .is_some_and(|g| g.running)
     }
 
+    /// Seed a running guest directly in the backend (for testing orphan-guest inventory sweeps
+    /// behind a `destroyed` or `parked` catalog row).
+    pub fn seed_running_guest(&self, sandbox_id: &str) {
+        self.lock().guests.insert(
+            sandbox_id.to_string(),
+            Guest {
+                files: BTreeMap::new(),
+                running: true,
+            },
+        );
+    }
+
+    fn deadline_code(op: &'static str) -> &'static str {
+        match op {
+            "create" => "create_deadline",
+            "exec" => "exec_deadline",
+            "put" => "put_deadline",
+            "get" => "get_deadline",
+            "stop" => "stop_deadline",
+            "start" => "start_deadline",
+            "snapshot" => "snapshot_deadline",
+            "branch" => "branch_deadline",
+            "destroy" => "destroy_deadline",
+            "inventory" => "inventory_deadline",
+            _ => "adapter_deadline",
+        }
+    }
+
     fn gate(&self, op: &'static str) -> AResult<()> {
         if !self.delay.is_zero() {
             std::thread::sleep(self.delay);
@@ -291,7 +328,7 @@ impl FakeAdapter {
             panic!("injected adapter panic in {op}");
         }
         if self.timeout.contains(op) {
-            return Err(AdapterError::DeadlineExceeded);
+            return Err(AdapterError::DeadlineExceeded(Self::deadline_code(op)));
         }
         if self.fail.contains(op) {
             return Err(AdapterError::Failed("injected"));
@@ -454,6 +491,11 @@ impl Adapter for FakeAdapter {
             .remove(sandbox_id)
             .map(|_| ())
             .ok_or(AdapterError::NotFound)
+    }
+
+    fn inventory(&self) -> AResult<Vec<String>> {
+        self.call("inventory", "*")?;
+        Ok(self.lock().guests.keys().cloned().collect())
     }
 }
 
