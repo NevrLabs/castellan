@@ -63,6 +63,80 @@ pub trait GuestHooks {
     fn quiesce(&self, action: QuiesceAction) -> Result<(), Refusal>;
 }
 
+/// Real A3 identity-reset hook backed by atomic temp-file + fsync + rename on two configured
+/// paths (`machine_id_path` and `agent_identity_path`). Refuses relative paths, `..` components,
+/// and existing symlink targets; reads entropy strictly from `/dev/urandom` (ADR 0011, O5).
+/// `quiesce` remains `UNIMPLEMENTED` until `fs-quiesced` exists (concept §5.4).
+#[derive(Debug, Clone)]
+pub struct FileIdentityHooks {
+    pub machine_id_path: PathBuf,
+    pub agent_identity_path: PathBuf,
+}
+
+impl FileIdentityHooks {
+    fn write_random_hex(path: &Path, num_bytes: usize, mode: u32) -> Result<(), Refusal> {
+        if !path.is_absolute()
+            || path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(Refusal::new(
+                code::BAD_ARG,
+                "identity path must be absolute without '..'",
+            ));
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(path) {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(Refusal::new(
+                    code::BAD_ARG,
+                    "identity path must be a regular file (symlinks refused)",
+                ));
+            }
+        }
+        let mut raw = vec![0u8; num_bytes];
+        File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut raw))
+            .map_err(|e| Refusal::new(code::IO, format!("entropy unavailable: {e}")))?;
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut line = String::with_capacity(num_bytes * 2 + 1);
+        for b in raw {
+            line.push(HEX[(b >> 4) as usize] as char);
+            line.push(HEX[(b & 0x0f) as usize] as char);
+        }
+        line.push('\n');
+        let mut tmp = TempFile::create(path, 0, mode)
+            .map_err(|e| Refusal::new(code::IO, format!("create temp identity file: {e}")))?;
+        tmp.file_mut()
+            .ok_or_else(|| Refusal::new(code::IO, "temp file missing"))?
+            .write_all(line.as_bytes())
+            .map_err(|e| Refusal::new(code::IO, format!("write identity file: {e}")))?;
+        tmp.commit(path)
+            .map_err(|e| Refusal::new(code::IO, format!("commit identity file: {e}")))?;
+        Ok(())
+    }
+}
+
+impl GuestHooks for FileIdentityHooks {
+    fn reset_identity(&self) -> Result<(), Refusal> {
+        if self.machine_id_path == self.agent_identity_path {
+            return Err(Refusal::new(
+                code::BAD_ARG,
+                "machine_id_path and agent_identity_path must be distinct",
+            ));
+        }
+        Self::write_random_hex(&self.machine_id_path, 16, 0o444)?;
+        Self::write_random_hex(&self.agent_identity_path, 32, 0o600)?;
+        Ok(())
+    }
+
+    fn quiesce(&self, action: QuiesceAction) -> Result<(), Refusal> {
+        Err(Refusal::new(
+            code::UNIMPLEMENTED,
+            format!("quiesce {action:?} is deferred until fs-quiesced exists"),
+        ))
+    }
+}
+
 /// The A0 binary's hooks: nothing is wired yet, and each refusal says so with `UNIMPLEMENTED`
 /// rather than pretending a real hook failed. The identity-reset consumer is A3's branch path;
 /// the live half of §8 row A0 therefore has an open item recorded in the README.
@@ -273,21 +347,16 @@ impl TempFile {
         self.file.as_mut()
     }
 
-    /// Sync, then rename into place; the parent directory is synced so the rename survives.
-    ///
-    /// A failure to open or sync the directory after a successful rename is deliberately not an
-    /// error in A0: the bytes are already at the final path and the node gets `OK`. A3's
-    /// snapshot path decides whether an unproven-durable rename must fail instead.
+    /// Sync, then rename into place, then sync the parent directory so the rename survives a
+    /// subsequent stop/snapshot (ADR 0011, O7: parent-directory sync failure is an error).
     fn commit(mut self, target: &Path) -> io::Result<()> {
         if let Some(f) = self.file.take() {
             f.sync_all()?;
         }
         std::fs::rename(&self.path, target)?;
         self.armed = false;
-        if let Some(dir) = target.parent() {
-            if let Ok(d) = File::open(dir) {
-                let _ = d.sync_all();
-            }
+        if let Some(dir) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+            File::open(dir)?.sync_all()?;
         }
         Ok(())
     }

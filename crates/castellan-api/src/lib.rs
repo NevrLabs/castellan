@@ -11,6 +11,7 @@ pub mod auth;
 pub mod catalog;
 pub mod cli;
 pub mod http;
+pub mod migrate;
 
 use std::fmt;
 
@@ -32,6 +33,35 @@ pub const AGENT_TOKEN_MAX_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// request could ever need is a grant that outlives its reason, and it keeps `now + ttl`
 /// well inside `i64` (the gate still uses checked arithmetic).
 pub const APPROVAL_MAX_TTL_SECONDS: i64 = 30 * 24 * 60 * 60;
+
+/// Snapshot consistency level observed by the node (concept §5.4, BUILD-MAP P7b).
+/// The guest can never raise this value; v1 produces `Stopped` (with `Crash` as fallback).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Consistency {
+    Stopped,
+    FsQuiesced,
+    Crash,
+}
+
+impl Consistency {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Consistency::Stopped => "stopped",
+            Consistency::FsQuiesced => "fs-quiesced",
+            Consistency::Crash => "crash",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Consistency> {
+        Some(match s {
+            "stopped" => Consistency::Stopped,
+            "fs-quiesced" => Consistency::FsQuiesced,
+            "crash" => Consistency::Crash,
+            _ => return None,
+        })
+    }
+}
 
 /// Sandbox lifecycle states, exactly the vocabulary of docs/concept.md §3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]

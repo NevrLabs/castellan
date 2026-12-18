@@ -102,10 +102,11 @@ pub struct BranchSpec {
     pub resource_class: String,
 }
 
-/// What a snapshot captured: the size of the committed generation.
+/// What a snapshot captured: the size and the backend-observed consistency level (§5.4, P7b).
 #[derive(Debug, Clone, Copy)]
 pub struct Capture {
     pub bytes: u64,
+    pub consistency: crate::Consistency,
 }
 
 #[derive(Debug, Clone)]
@@ -182,6 +183,9 @@ pub struct FakeAdapter {
     /// Every resource class a create or branch handed the backend, in call order: the gate's
     /// class is otherwise invisible past the catalog row.
     classes: Mutex<Vec<String>>,
+    /// When set, `snapshot` reports `Consistency::Crash` instead of `Consistency::Stopped`
+    /// (P7b: proves a non-quiesced capture is labelled as such and never upgraded).
+    crash_capture: bool,
     delay: Duration,
 }
 
@@ -224,6 +228,18 @@ impl FakeAdapter {
     pub fn slow(mut self, delay: Duration) -> Self {
         self.delay = delay;
         self
+    }
+
+    /// Report `Consistency::Crash` on snapshot captures (BUILD-MAP P7b negative control).
+    pub fn crashing_capture(mut self) -> Self {
+        self.crash_capture = true;
+        self
+    }
+
+    /// Pre-seed a snapshot in the in-memory fake (used to test branching from a snapshot
+    /// migrated out of an interim file catalog, BUILD-MAP M11).
+    pub fn seed_snapshot(&self, snapshot_id: &str, files: BTreeMap<String, Vec<u8>>) {
+        self.lock().snapshots.insert(snapshot_id.to_string(), files);
     }
 
     /// Every call this backend served, as `op:id`, in order.
@@ -400,7 +416,12 @@ impl Adapter for FakeAdapter {
         let files = guest.files.clone();
         let bytes = files.values().map(|v| v.len() as u64).sum();
         state.snapshots.insert(spec.snapshot_id.clone(), files);
-        Ok(Capture { bytes })
+        let consistency = if self.crash_capture {
+            crate::Consistency::Crash
+        } else {
+            crate::Consistency::Stopped
+        };
+        Ok(Capture { bytes, consistency })
     }
 
     fn branch(&self, spec: &BranchSpec) -> AResult<Created> {
