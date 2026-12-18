@@ -1,0 +1,67 @@
+mode=gate
++ date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version
+Fri Dec 18 05:46:46 UTC 2026
+26.6.2
+arm64
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+binary: rustc
+commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+commit-date: 2026-11-09
+host: aarch64-apple-darwin
+release: 1.100.0
+LLVM version: 23.1.5
+cargo 1.100.0 (3acc79c0c 2026-11-05)
+cargo-zigbuild 0.24.1
+0.17.1
+rc=0
++ shasum -a 256 Cargo.toml Cargo.lock src/*.rs tests/*.rs gate.sh
+7ea4cd90767de7a69a5ff0206427fb087f69bfc3430078b773752af092a89f18  Cargo.toml
+5a808788b5823c48a92c7758e5d24efad91425fa44de23908a50ffe32e55e7e2  Cargo.lock
+5626726660e41b4ebe24baa4815bb9aeaf48e5b4ebbfff5cafa2b7552c89a00b  src/lib.rs
+3cbe6e2e1ae4a96f6da5d932b15c2a3db30b85ece91f822e8fe09f9068978ff8  src/nft.rs
+ae22a133b4fc055d3d2e205c2bd9b29cbb267366b1c918a4a48ca203d7b3d006  src/policy.rs
+5ddf1dd9fe4ef07b60e0ad31b1967d3aad079f4ba343d996c766e0c8d8618f84  src/verify.rs
+a47fd3d76dfb2e338a207a3a3f69836c2ebc2f54ef6c4857b5b738a9b08cbd46  tests/a5_fence.rs
+0daf1d2b75f3192c35c399f45ef61506c0f5fb4694c1d73196b89e943db5f0e4  gate.sh
+rc=0
++ find . -path ./target -prune -o -name '*.rs' -print0 | xargs -0 touch
+rc=0
++ cargo fmt --check
+rc=0
++ cargo clippy --locked --all-targets -- -D warnings
+    Checking castellan-fence v0.1.0 (/Users/rpw/castellan-work/castellan-fence)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.42s
+rc=0
++ cargo test --locked --no-fail-fast -- --nocapture
+   Compiling castellan-fence v0.1.0 (/Users/rpw/castellan-work/castellan-fence)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.71s
+     Running unittests src/lib.rs (target/debug/build/castellan-fence/fcd5d0647be68c38/out/castellan_fence-fcd5d0647be68c38)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/a5_fence.rs (target/debug/build/castellan-fence/a6c08aba18f47ded/out/a5_fence-a6c08aba18f47ded)
+
+running 5 tests
+test egress_policy_enforces_tenant_binding_allowlist_and_dns_rebinding_blocks ... ok
+test nft_ruleset_generation_and_structural_verification ... ok
+test branch_quarantine_flow_enforces_event_order_link_down_and_fail_closed_kill ... ok
+test host_fence_verify_passes_with_complete_evidence_and_refuses_forged_or_inflated_evidence ... ok
+test nft_json_verifier_refuses_tampered_rulesets_and_hidden_verdicts ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+   Doc-tests castellan_fence
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+rc=0
++ cargo zigbuild --locked --release --target x86_64-unknown-linux-gnu
+   Compiling castellan-fence v0.1.0 (/Users/rpw/castellan-work/castellan-fence)
+    Finished `release` profile [optimized] target(s) in 0.67s
+rc=0
+exit=0
+transport_exit=0

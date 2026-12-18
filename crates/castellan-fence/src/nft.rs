@@ -3,7 +3,9 @@
 //!
 //! Answers ADR 0009's deferred A5 placement choice with a dedicated host-owned point-to-point
 //! interface per isolate (no shared L2 bridge, no `br_netfilter`) and one `table inet` per
-//! isolate whose `input` and `forward` chains default to `policy drop`.
+//! isolate. Explicit [`RuleScope`] prevents a host-namespace `policy drop` hook from
+//! blackholing unrelated node interfaces while guaranteeing every packet from `iifname "<iface>"`
+//! is fail-closed dropped unless it matches the single `ProxyOnly` allow rule.
 
 use std::net::Ipv4Addr;
 
@@ -12,15 +14,32 @@ use serde_json::Value;
 
 use crate::{Refusal, valid_id, valid_iface, valid_local_unicast_mac};
 
+/// Hard byte cap on untrusted/collector JSON inputs parsed by this module (1 MiB).
+pub const MAX_JSON_BYTES: usize = 1024 * 1024;
+
+/// Which network namespace owns the generated `table inet`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleScope {
+    /// Table lives inside the isolate's own network namespace (ADR 0009): base `input` and
+    /// `forward` chains use `policy drop` without affecting host interfaces.
+    IsolateNetns,
+    /// Table lives in the node's host network namespace: base `input` and `forward` chains keep
+    /// `policy accept` so unrelated host traffic (SSH, control plane, S3) is untouched, and
+    /// every chain MUST end with an unconditional `iifname "<iface>" ... drop` catch-all rule.
+    HostNamespace,
+}
+
 /// Where the egress proxy listens relative to the isolate's host-owned tap/veth interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProxyPlacement {
     /// Proxy listens on the host side of the point-to-point link (`input` chain). `forward`
-    /// remains pure `policy drop` with zero `accept` rules.
+    /// allows zero traffic from the isolate interface.
     HostEndpoint,
-    /// Proxy listens behind routing (`forward` chain). `input` remains pure `policy drop` with
-    /// zero `accept` rules.
+    /// Proxy listens behind routing (`forward` chain). `input` allows zero traffic from the
+    /// isolate interface; `forward` also permits strictly `ct state established` return traffic
+    /// from `proxy_ip:proxy_port` back to `guest_ip` on `oifname "<iface>"`.
     RoutedEndpoint,
 }
 
@@ -29,11 +48,11 @@ pub enum ProxyPlacement {
 #[serde(rename_all = "snake_case")]
 pub enum FenceMode {
     /// Deny-all quarantine (branch boot before identity reset): zero `accept` rules on every
-    /// chain, paired with interface link administratively `DOWN`.
+    /// chain (not even `established`), paired with interface link administratively `DOWN`.
     Quarantine,
-    /// Post-identity-reset egress mode: allow ONLY TCP from exact `guest_ip` to exact
-    /// `proxy_ip:proxy_port` on the designated chain, dropping spoofed source IPs, all IPv6,
-    /// all UDP/DNS, all ICMP, and every other destination.
+    /// Post-identity-reset egress mode: allow ONLY TCP from exact `guest_ip` (and `guest_mac`)
+    /// to exact `proxy_ip:proxy_port` on the designated chain, dropping spoofed MACs/IPs, all
+    /// IPv6, all UDP/DNS, all ICMP, and every other destination.
     ProxyOnly,
 }
 
@@ -43,6 +62,17 @@ pub enum FenceMode {
 pub enum LinkState {
     Down,
     Up,
+}
+
+/// Live named-counter packet totals extracted from `nft -j list table`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParsedNftCounters {
+    pub allow_proxy: u64,
+    pub allow_proxy_reply: u64,
+    pub drop_spoof: u64,
+    pub drop_v6: u64,
+    pub drop_invalid: u64,
+    pub drop_other: u64,
 }
 
 /// Validated network specification for one fenced isolate.
@@ -56,6 +86,7 @@ pub struct IsolateNetSpec {
     pub proxy_ip: Ipv4Addr,
     pub proxy_port: u16,
     pub proxy_placement: ProxyPlacement,
+    pub rule_scope: RuleScope,
 }
 
 fn is_usable_unicast_v4(ip: Ipv4Addr) -> bool {
@@ -146,9 +177,9 @@ impl IsolateNetSpec {
         Ok(())
     }
 
-    /// Deterministic per-isolate nftables table name (`castellan_iso_<sanitized>_<8hex>`).
-    /// Appends an 8-hex FNV-1a-64 tag of the exact raw `isolate_id` so IDs differing only in
-    /// `-` vs `_` (e.g. `iso-1` vs `iso_1`) never collide.
+    /// Deterministic per-isolate nftables table name (`castellan_iso_<sanitized>_<16hex>`).
+    /// Appends a 64-bit FNV-1a hex tag of the exact raw `isolate_id` so IDs differing only in
+    /// `-` vs `_` never collide.
     pub fn table_name(&self) -> Result<String, Refusal> {
         self.validate()?;
         let safe: String = self
@@ -161,24 +192,25 @@ impl IsolateNetSpec {
             h ^= u64::from(b);
             h = h.wrapping_mul(0x0100_0000_01b3);
         }
-        Ok(format!(
-            "castellan_iso_{safe}_{:08x}",
-            (h ^ (h >> 32)) as u32
-        ))
+        Ok(format!("castellan_iso_{safe}_{h:016x}"))
     }
 }
 
 /// Render an atomic per-isolate `nftables` ruleset for `spec` in `mode`.
 ///
-/// The script creates-if-absent and flushes ONLY the isolate's own `table inet <table_name>` so
-/// reloading is atomic without touching any host or cluster ruleset (concept §9 "Network-rule
-/// boundary").
+/// The script creates-if-absent and flushes ONLY the isolate's own `table inet <table_name>`.
 pub fn render_nft_ruleset(spec: &IsolateNetSpec, mode: FenceMode) -> Result<String, Refusal> {
     let table = spec.table_name()?;
     let iface = &spec.iface;
     let guest_ip = spec.guest_ip;
+    let guest_mac = &spec.guest_mac;
     let proxy_ip = spec.proxy_ip;
     let proxy_port = spec.proxy_port;
+
+    let base_policy = match spec.rule_scope {
+        RuleScope::IsolateNetns => "drop",
+        RuleScope::HostNamespace => "accept",
+    };
 
     let (input_rules, forward_rules) = match mode {
         FenceMode::Quarantine => (
@@ -188,24 +220,40 @@ pub fn render_nft_ruleset(spec: &IsolateNetSpec, mode: FenceMode) -> Result<Stri
             ),
             format!(
                 "        iifname \"{iface}\" meta nfproto ipv6 counter name drop_v6 drop\n\
-                 \x20       iifname \"{iface}\" counter name drop_other drop"
+                 \x20       iifname \"{iface}\" counter name drop_other drop\n\
+                 \x20       oifname \"{iface}\" counter name drop_other drop"
             ),
         ),
         FenceMode::ProxyOnly => {
-            let allow_chain_rules = format!(
+            let allow_in_rules = format!(
                 "        iifname \"{iface}\" meta nfproto ipv6 counter name drop_v6 drop\n\
                  \x20       iifname \"{iface}\" ct state invalid counter name drop_invalid drop\n\
+                 \x20       iifname \"{iface}\" ether saddr != {guest_mac} counter name drop_spoof drop\n\
                  \x20       iifname \"{iface}\" ip saddr != {guest_ip} counter name drop_spoof drop\n\
-                 \x20       iifname \"{iface}\" ip saddr {guest_ip} ip daddr {proxy_ip} tcp dport {proxy_port} ct state new,established counter name allow_proxy accept\n\
+                 \x20       iifname \"{iface}\" ether saddr {guest_mac} ip saddr {guest_ip} ip daddr {proxy_ip} tcp dport {proxy_port} ct state new,established counter name allow_proxy accept\n\
                  \x20       iifname \"{iface}\" counter name drop_other drop"
             );
-            let deny_chain_rules = format!(
+            let deny_in_rules = format!(
                 "        iifname \"{iface}\" meta nfproto ipv6 counter name drop_v6 drop\n\
                  \x20       iifname \"{iface}\" counter name drop_other drop"
             );
             match spec.proxy_placement {
-                ProxyPlacement::HostEndpoint => (allow_chain_rules, deny_chain_rules),
-                ProxyPlacement::RoutedEndpoint => (deny_chain_rules, allow_chain_rules),
+                ProxyPlacement::HostEndpoint => (
+                    allow_in_rules,
+                    format!(
+                        "        iifname \"{iface}\" meta nfproto ipv6 counter name drop_v6 drop\n\
+                         \x20       iifname \"{iface}\" counter name drop_other drop\n\
+                         \x20       oifname \"{iface}\" counter name drop_other drop"
+                    ),
+                ),
+                ProxyPlacement::RoutedEndpoint => (
+                    deny_in_rules,
+                    format!(
+                        "{allow_in_rules}\n\
+                         \x20       oifname \"{iface}\" ip saddr {proxy_ip} tcp sport {proxy_port} ip daddr {guest_ip} ct state established counter name allow_proxy_reply accept\n\
+                         \x20       oifname \"{iface}\" counter name drop_other drop"
+                    ),
+                ),
             }
         }
     };
@@ -216,39 +264,53 @@ pub fn render_nft_ruleset(spec: &IsolateNetSpec, mode: FenceMode) -> Result<Stri
          flush table inet {table}\n\
          table inet {table} {{\n\
          \x20   counter allow_proxy {{}}\n\
+         \x20   counter allow_proxy_reply {{}}\n\
          \x20   counter drop_spoof {{}}\n\
          \x20   counter drop_v6 {{}}\n\
          \x20   counter drop_invalid {{}}\n\
          \x20   counter drop_other {{}}\n\
          \n\
          \x20   chain input {{\n\
-         \x20       type filter hook input priority 0; policy drop;\n\
+         \x20       type filter hook input priority 0; policy {base_policy};\n\
          {input_rules}\n\
          \x20   }}\n\
          \n\
          \x20   chain forward {{\n\
-         \x20       type filter hook forward priority 0; policy drop;\n\
+         \x20       type filter hook forward priority 0; policy {base_policy};\n\
          {forward_rules}\n\
          \x20   }}\n\
          }}\n"
     ))
 }
 
-/// Render the atomic teardown script that deletes the isolate's nftables table.
+/// Render an idempotent teardown script that deletes the isolate's nftables table even if it is
+/// already absent (`table inet <t> {}` followed by `delete table inet <t>`).
 pub fn render_nft_teardown(spec: &IsolateNetSpec) -> Result<String, Refusal> {
     let table = spec.table_name()?;
-    Ok(format!("delete table inet {table}\n"))
+    Ok(format!(
+        "table inet {table} {{}}\ndelete table inet {table}\n"
+    ))
 }
 
 /// Structurally verify `nft -j list table inet <table_name>` JSON output against `spec` and
-/// `mode`. Fails closed on any missing table/chain, non-`drop` policy, extra `accept` rule,
-/// wrong source/destination IP or port, IPv6/UDP/DNS allow, or malformed JSON.
+/// `mode`, returning the live named-counter packet totals from the same snapshot.
+///
+/// Fails closed on oversized JSON, missing table/chains, unexpected chains, wrong chain priority
+/// or policy for [`RuleScope`], missing named counters, forbidden verdicts anywhere in any rule's
+/// expression tree (`vmap`/`map`/`queue`/`return`/`jump`/`goto`/`continue`/NAT/`fwd`), missing
+/// catch-all `iifname` drops, extra `accept` rules, wrong MAC/IP/port/ct-state, or malformed JSON.
 pub fn verify_nft_json(
     spec: &IsolateNetSpec,
     mode: FenceMode,
     nft_json: &str,
-) -> Result<(), Refusal> {
+) -> Result<ParsedNftCounters, Refusal> {
     let expected_table = spec.table_name()?;
+    if nft_json.len() > MAX_JSON_BYTES {
+        return Err(Refusal::new(
+            "nft_json_too_large",
+            format!("nft JSON exceeds {} bytes", MAX_JSON_BYTES),
+        ));
+    }
     let root: Value = serde_json::from_str(nft_json)
         .map_err(|e| Refusal::new("nft_json_invalid", format!("parse nft JSON: {e}")))?;
     let items = root
@@ -257,10 +319,26 @@ pub fn verify_nft_json(
         .ok_or_else(|| Refusal::new("nft_json_invalid", "missing top-level 'nftables' array"))?;
 
     let mut saw_table = false;
-    let mut saw_input_drop = false;
-    let mut saw_forward_drop = false;
-    let mut allow_rule_count: usize = 0;
+    let mut saw_input_chain = false;
+    let mut saw_forward_chain = false;
+    let mut saw_input_catchall_drop = false;
+    let mut saw_forward_catchall_drop = false;
+    let mut saw_v6_drop_rule = false;
+    let mut saw_spoof_drop_rule = false;
+    let mut egress_allow_count: usize = 0;
+    let mut reply_allow_count: usize = 0;
 
+    let mut ctr_allow_proxy: Option<u64> = None;
+    let mut ctr_allow_reply: Option<u64> = None;
+    let mut ctr_drop_spoof: Option<u64> = None;
+    let mut ctr_drop_v6: Option<u64> = None;
+    let mut ctr_drop_invalid: Option<u64> = None;
+    let mut ctr_drop_other: Option<u64> = None;
+
+    let expected_policy = match spec.rule_scope {
+        RuleScope::IsolateNetns => "drop",
+        RuleScope::HostNamespace => "accept",
+    };
     let expected_allow_chain = match spec.proxy_placement {
         ProxyPlacement::HostEndpoint => "input",
         ProxyPlacement::RoutedEndpoint => "forward",
@@ -274,6 +352,28 @@ pub fn verify_nft_json(
                 saw_table = true;
             }
         }
+        if let Some(ctr) = item.get("counter") {
+            let fam = ctr.get("family").and_then(Value::as_str).unwrap_or("");
+            let table = ctr.get("table").and_then(Value::as_str).unwrap_or("");
+            if fam == "inet" && table == expected_table {
+                let name = ctr.get("name").and_then(Value::as_str).unwrap_or("");
+                let packets = ctr.get("packets").and_then(Value::as_u64).ok_or_else(|| {
+                    Refusal::new(
+                        "nft_counter_missing_packets",
+                        format!("named counter {name:?} missing integer 'packets' field"),
+                    )
+                })?;
+                match name {
+                    "allow_proxy" => ctr_allow_proxy = Some(packets),
+                    "allow_proxy_reply" => ctr_allow_reply = Some(packets),
+                    "drop_spoof" => ctr_drop_spoof = Some(packets),
+                    "drop_v6" => ctr_drop_v6 = Some(packets),
+                    "drop_invalid" => ctr_drop_invalid = Some(packets),
+                    "drop_other" => ctr_drop_other = Some(packets),
+                    _ => {}
+                }
+            }
+        }
         if let Some(c) = item.get("chain") {
             let fam = c.get("family").and_then(Value::as_str).unwrap_or("");
             let table = c.get("table").and_then(Value::as_str).unwrap_or("");
@@ -284,18 +384,20 @@ pub fn verify_nft_json(
             let hook = c.get("hook").and_then(Value::as_str).unwrap_or("");
             let ctype = c.get("type").and_then(Value::as_str).unwrap_or("");
             let policy = c.get("policy").and_then(Value::as_str).unwrap_or("");
-            if ctype != "filter" || policy != "drop" {
+            let prio = c.get("prio").and_then(Value::as_i64);
+            if ctype != "filter" || policy != expected_policy || prio != Some(0) {
                 return Err(Refusal::new(
-                    "nft_chain_not_drop",
+                    "nft_chain_wrong_policy",
                     format!(
-                        "chain {name:?} has type={ctype:?} policy={policy:?} (must be filter/drop)"
+                        "chain {name:?} has type={ctype:?} policy={policy:?} prio={prio:?} (expected filter/{expected_policy}/0 for {:?})",
+                        spec.rule_scope
                     ),
                 ));
             }
             if name == "input" && hook == "input" {
-                saw_input_drop = true;
+                saw_input_chain = true;
             } else if name == "forward" && hook == "forward" {
-                saw_forward_drop = true;
+                saw_forward_chain = true;
             } else {
                 return Err(Refusal::new(
                     "nft_unexpected_chain",
@@ -317,17 +419,27 @@ pub fn verify_nft_json(
                 .and_then(Value::as_array)
                 .ok_or_else(|| Refusal::new("nft_json_invalid", "rule missing 'expr' array"))?;
 
-            let has_accept = exprs.iter().any(|e| e.get("accept").is_some());
-            let has_return = exprs.iter().any(|e| e.get("return").is_some());
-            let has_jump = exprs
-                .iter()
-                .any(|e| e.get("jump").is_some() || e.get("goto").is_some());
-            if has_return || has_jump {
-                return Err(Refusal::new(
-                    "nft_unexpected_control_flow",
-                    format!("chain {chain:?} contains a return/jump/goto verdict"),
-                ));
+            // M3: recursively reject hidden verdicts (`vmap`, `map`, `queue`, `jump`, `goto`,
+            // `return`, NAT, `fwd`, or any nested `accept`) across EVERY rule in the table.
+            for e in exprs {
+                reject_forbidden_expr_recursive(e, true)?;
             }
+
+            if is_unconditional_iif_drop(&spec.iface, exprs) {
+                if chain == "input" {
+                    saw_input_catchall_drop = true;
+                } else if chain == "forward" {
+                    saw_forward_catchall_drop = true;
+                }
+            }
+            if chain == expected_allow_chain && is_v6_drop_rule(&spec.iface, exprs) {
+                saw_v6_drop_rule = true;
+            }
+            if chain == expected_allow_chain && is_spoof_drop_rule(&spec.iface, exprs) {
+                saw_spoof_drop_rule = true;
+            }
+
+            let has_accept = exprs.iter().any(|e| e.get("accept").is_some());
             if !has_accept {
                 continue;
             }
@@ -347,8 +459,30 @@ pub fn verify_nft_json(
                     ),
                 ));
             }
-            verify_proxy_only_accept_exprs(spec, exprs)?;
-            allow_rule_count += 1;
+
+            let matches_oif = exprs.iter().any(|e| {
+                e.get("match").is_some_and(|m| {
+                    m.get("op").and_then(Value::as_str) == Some("==")
+                        && m.get("left")
+                            .and_then(|l| l.get("meta"))
+                            .and_then(|me| me.get("key"))
+                            .and_then(Value::as_str)
+                            == Some("oifname")
+                })
+            });
+            if matches_oif {
+                if spec.proxy_placement != ProxyPlacement::RoutedEndpoint {
+                    return Err(Refusal::new(
+                        "nft_unexpected_reply_accept",
+                        "oifname reply accept rule is only permitted for RoutedEndpoint",
+                    ));
+                }
+                verify_routed_reply_accept_exprs(spec, exprs)?;
+                reply_allow_count += 1;
+            } else {
+                verify_proxy_only_accept_exprs(spec, exprs)?;
+                egress_allow_count += 1;
+            }
         }
     }
 
@@ -358,21 +492,232 @@ pub fn verify_nft_json(
             format!("expected table inet {expected_table:?} not found in nft JSON"),
         ));
     }
-    if !saw_input_drop || !saw_forward_drop {
+    if !saw_input_chain || !saw_forward_chain {
         return Err(Refusal::new(
             "nft_chains_incomplete",
             format!(
-                "table {expected_table:?} missing drop-policy input ({saw_input_drop}) or forward ({saw_forward_drop}) chain"
+                "table {expected_table:?} missing input ({saw_input_chain}) or forward ({saw_forward_chain}) chain"
             ),
         ));
     }
-    if mode == FenceMode::ProxyOnly && allow_rule_count != 1 {
+    let counters = ParsedNftCounters {
+        allow_proxy: ctr_allow_proxy.ok_or_else(|| {
+            Refusal::new(
+                "nft_missing_named_counter",
+                "missing named counter 'allow_proxy'",
+            )
+        })?,
+        allow_proxy_reply: ctr_allow_reply.ok_or_else(|| {
+            Refusal::new(
+                "nft_missing_named_counter",
+                "missing named counter 'allow_proxy_reply'",
+            )
+        })?,
+        drop_spoof: ctr_drop_spoof.ok_or_else(|| {
+            Refusal::new(
+                "nft_missing_named_counter",
+                "missing named counter 'drop_spoof'",
+            )
+        })?,
+        drop_v6: ctr_drop_v6.ok_or_else(|| {
+            Refusal::new(
+                "nft_missing_named_counter",
+                "missing named counter 'drop_v6'",
+            )
+        })?,
+        drop_invalid: ctr_drop_invalid.ok_or_else(|| {
+            Refusal::new(
+                "nft_missing_named_counter",
+                "missing named counter 'drop_invalid'",
+            )
+        })?,
+        drop_other: ctr_drop_other.ok_or_else(|| {
+            Refusal::new(
+                "nft_missing_named_counter",
+                "missing named counter 'drop_other'",
+            )
+        })?,
+    };
+
+    if spec.rule_scope == RuleScope::HostNamespace
+        && (!saw_input_catchall_drop || !saw_forward_catchall_drop)
+    {
         return Err(Refusal::new(
-            "nft_proxy_accept_count",
-            format!("expected exactly 1 proxy-only accept rule, found {allow_rule_count}"),
+            "nft_host_scope_missing_catchall_drop",
+            format!(
+                "HostNamespace table {expected_table:?} must end both input ({saw_input_catchall_drop}) and forward ({saw_forward_catchall_drop}) with unconditional iifname drop"
+            ),
         ));
     }
+    if mode == FenceMode::ProxyOnly {
+        if !saw_v6_drop_rule || !saw_spoof_drop_rule {
+            return Err(Refusal::new(
+                "nft_missing_required_drop_rules",
+                format!(
+                    "ProxyOnly allow chain missing required drop_v6 ({saw_v6_drop_rule}) or drop_spoof ({saw_spoof_drop_rule}) rule"
+                ),
+            ));
+        }
+        if egress_allow_count != 1 {
+            return Err(Refusal::new(
+                "nft_proxy_accept_count",
+                format!("expected exactly 1 proxy-only accept rule, found {egress_allow_count}"),
+            ));
+        }
+        let want_reply = usize::from(spec.proxy_placement == ProxyPlacement::RoutedEndpoint);
+        if reply_allow_count != want_reply {
+            return Err(Refusal::new(
+                "nft_reply_accept_count",
+                format!(
+                    "expected {want_reply} routed reply accept rule(s), found {reply_allow_count}"
+                ),
+            ));
+        }
+    }
+    Ok(counters)
+}
+
+/// Recursively reject dangerous/unrecognized verdicts and nested `accept` statements anywhere in
+/// a rule's JSON expression tree (closes M3: `vmap`/`map`/`queue`/`jump`/`goto`/NAT/`fwd`).
+fn reject_forbidden_expr_recursive(val: &Value, is_top_level: bool) -> Result<(), Refusal> {
+    const FORBIDDEN_KEYS: &[&str] = &[
+        "vmap",
+        "map",
+        "queue",
+        "return",
+        "jump",
+        "goto",
+        "continue",
+        "masquerade",
+        "snat",
+        "dnat",
+        "redirect",
+        "dup",
+        "fwd",
+    ];
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map {
+                if FORBIDDEN_KEYS.contains(&k.as_str()) {
+                    return Err(Refusal::new(
+                        "nft_forbidden_expr",
+                        format!("rule contains forbidden expression/verdict key {k:?}"),
+                    ));
+                }
+                if !is_top_level && k == "accept" {
+                    return Err(Refusal::new(
+                        "nft_nested_accept",
+                        "rule contains nested 'accept' verdict inside expression",
+                    ));
+                }
+                reject_forbidden_expr_recursive(v, false)?;
+            }
+        }
+        Value::Array(arr) => {
+            for elem in arr {
+                reject_forbidden_expr_recursive(elem, false)?;
+            }
+        }
+        _ => {}
+    }
     Ok(())
+}
+
+/// True iff `exprs` is a pure catch-all `iifname == <iface> [counter] drop` with no extra
+/// narrowing match expressions.
+fn is_unconditional_iif_drop(iface: &str, exprs: &[Value]) -> bool {
+    let mut saw_iif = false;
+    let mut saw_drop = false;
+    for e in exprs {
+        if let Some(m) = e.get("match") {
+            let is_iif = m.get("op").and_then(Value::as_str) == Some("==")
+                && m.get("left")
+                    .and_then(|l| l.get("meta"))
+                    .and_then(|me| me.get("key"))
+                    .and_then(Value::as_str)
+                    == Some("iifname")
+                && m.get("right").and_then(Value::as_str) == Some(iface);
+            if !is_iif {
+                return false;
+            }
+            saw_iif = true;
+        } else if e.get("drop").is_some() {
+            saw_drop = true;
+        } else if e.get("counter").is_none() {
+            return false;
+        }
+    }
+    saw_iif && saw_drop
+}
+
+fn is_v6_drop_rule(iface: &str, exprs: &[Value]) -> bool {
+    let mut saw_iif = false;
+    let mut saw_v6 = false;
+    let mut saw_drop_v6_ctr = false;
+    let mut saw_drop = false;
+    for e in exprs {
+        if let Some(m) = e.get("match") {
+            let left = m.get("left").unwrap_or(&Value::Null);
+            let right = m.get("right").unwrap_or(&Value::Null);
+            if let Some(meta) = left.get("meta") {
+                match meta.get("key").and_then(Value::as_str) {
+                    Some("iifname") if right.as_str() == Some(iface) => saw_iif = true,
+                    Some("nfproto") if right.as_str() == Some("ipv6") => saw_v6 = true,
+                    _ => {}
+                }
+            }
+        } else if e.get("counter").and_then(Value::as_str) == Some("drop_v6") {
+            saw_drop_v6_ctr = true;
+        } else if e.get("drop").is_some() {
+            saw_drop = true;
+        }
+    }
+    saw_iif && saw_v6 && saw_drop_v6_ctr && saw_drop
+}
+
+fn is_spoof_drop_rule(iface: &str, exprs: &[Value]) -> bool {
+    let mut saw_iif = false;
+    let mut saw_spoof_ctr = false;
+    let mut saw_drop = false;
+    for e in exprs {
+        if let Some(m) = e.get("match") {
+            let left = m.get("left").unwrap_or(&Value::Null);
+            let right = m.get("right").unwrap_or(&Value::Null);
+            if left
+                .get("meta")
+                .and_then(|me| me.get("key"))
+                .and_then(Value::as_str)
+                == Some("iifname")
+                && right.as_str() == Some(iface)
+            {
+                saw_iif = true;
+            }
+        } else if e.get("counter").and_then(Value::as_str) == Some("drop_spoof") {
+            saw_spoof_ctr = true;
+        } else if e.get("drop").is_some() {
+            saw_drop = true;
+        }
+    }
+    saw_iif && saw_spoof_ctr && saw_drop
+}
+
+fn verify_ct_state_value(right: &Value, allowed: &[&str]) -> bool {
+    if let Some(s) = right.as_str() {
+        return allowed.contains(&s);
+    }
+    if let Some(arr) = right.as_array() {
+        return !arr.is_empty()
+            && arr
+                .iter()
+                .all(|v| v.as_str().is_some_and(|s| allowed.contains(&s)));
+    }
+    if let Some(set) = right.get("set").and_then(Value::as_array) {
+        return !set.is_empty()
+            && set
+                .iter()
+                .all(|v| v.as_str().is_some_and(|s| allowed.contains(&s)));
+    }
+    false
 }
 
 fn verify_proxy_only_accept_exprs(spec: &IsolateNetSpec, exprs: &[Value]) -> Result<(), Refusal> {
@@ -380,32 +725,64 @@ fn verify_proxy_only_accept_exprs(spec: &IsolateNetSpec, exprs: &[Value]) -> Res
     let mut matched_saddr = false;
     let mut matched_daddr = false;
     let mut matched_tcp_dport = false;
+    let mut matched_allow_ctr = false;
 
     let want_saddr = spec.guest_ip.to_string();
     let want_daddr = spec.proxy_ip.to_string();
     let want_port = u64::from(spec.proxy_port);
 
     for e in exprs {
+        if e.get("counter").and_then(Value::as_str) == Some("allow_proxy") {
+            matched_allow_ctr = true;
+            continue;
+        }
         if let Some(m) = e.get("match") {
             let op = m.get("op").and_then(Value::as_str).unwrap_or("");
+            let left = m.get("left").unwrap_or(&Value::Null);
+            let right = m.get("right").unwrap_or(&Value::Null);
+
+            // M1: real `nft -j` emits `"op": "in"` with an array/set for `ct state new,established`.
+            if let Some(ct) = left.get("ct") {
+                if ct.get("key").and_then(Value::as_str) == Some("state")
+                    && matches!(op, "==" | "in")
+                    && verify_ct_state_value(right, &["new", "established"])
+                {
+                    continue;
+                }
+                return Err(Refusal::new(
+                    "nft_accept_bad_ct_state",
+                    format!("proxy accept rule has disallowed ct match: op={op:?} right={right}"),
+                ));
+            }
+
             if op != "==" {
                 return Err(Refusal::new(
                     "nft_accept_non_eq_match",
                     format!("proxy accept rule uses non-equality operator {op:?}"),
                 ));
             }
-            let left = m.get("left").unwrap_or(&Value::Null);
-            let right = m.get("right").unwrap_or(&Value::Null);
 
             if let Some(meta) = left.get("meta") {
                 let key = meta.get("key").and_then(Value::as_str).unwrap_or("");
-                if key == "iifname" && right.as_str() == Some(spec.iface.as_str()) {
-                    matched_iif = true;
-                } else if key == "nfproto" && right.as_str() == Some("ipv6") {
-                    return Err(Refusal::new(
-                        "nft_accept_ipv6",
-                        "proxy accept rule matches IPv6",
-                    ));
+                match key {
+                    "iifname" if right.as_str() == Some(spec.iface.as_str()) => {
+                        matched_iif = true;
+                    }
+                    "nfproto" if right.as_str() == Some("ipv4") => {}
+                    "l4proto" if right.as_str() == Some("tcp") => {}
+                    "nfproto" => {
+                        return Err(Refusal::new(
+                            "nft_accept_ipv6",
+                            format!("proxy accept rule matches forbidden nfproto {right}"),
+                        ));
+                    }
+                    "l4proto" => {
+                        return Err(Refusal::new(
+                            "nft_accept_forbidden_proto",
+                            format!("proxy accept rule matches forbidden l4proto {right}"),
+                        ));
+                    }
+                    _ => {}
                 }
             } else if let Some(payload) = left.get("payload") {
                 let proto = payload
@@ -414,6 +791,16 @@ fn verify_proxy_only_accept_exprs(spec: &IsolateNetSpec, exprs: &[Value]) -> Res
                     .unwrap_or("");
                 let field = payload.get("field").and_then(Value::as_str).unwrap_or("");
                 match (proto, field) {
+                    ("ether", "saddr") => {
+                        if right.as_str() != Some(spec.guest_mac.as_str()) {
+                            return Err(Refusal::new(
+                                "nft_accept_wrong_mac",
+                                format!("accept rule ether saddr {right} != {}", spec.guest_mac),
+                            ));
+                        }
+                    }
+                    ("ether", "type") if right.as_str() == Some("ip") => {}
+                    ("ip", "protocol") if right.as_str() == Some("tcp") => {}
                     ("ip", "saddr") => {
                         if right.as_str() != Some(want_saddr.as_str()) {
                             return Err(Refusal::new(
@@ -453,11 +840,99 @@ fn verify_proxy_only_accept_exprs(spec: &IsolateNetSpec, exprs: &[Value]) -> Res
         }
     }
 
-    if !(matched_iif && matched_saddr && matched_daddr && matched_tcp_dport) {
+    if !(matched_iif && matched_saddr && matched_daddr && matched_tcp_dport && matched_allow_ctr) {
         return Err(Refusal::new(
             "nft_accept_underconstrained",
             format!(
-                "proxy accept rule missing required matches: iif={matched_iif} saddr={matched_saddr} daddr={matched_daddr} tcp_dport={matched_tcp_dport}"
+                "proxy accept rule missing required matches: iif={matched_iif} saddr={matched_saddr} daddr={matched_daddr} tcp_dport={matched_tcp_dport} counter={matched_allow_ctr}"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn verify_routed_reply_accept_exprs(spec: &IsolateNetSpec, exprs: &[Value]) -> Result<(), Refusal> {
+    let mut matched_oif = false;
+    let mut matched_saddr = false;
+    let mut matched_daddr = false;
+    let mut matched_tcp_sport = false;
+    let mut matched_ct_established = false;
+
+    let want_saddr = spec.proxy_ip.to_string();
+    let want_daddr = spec.guest_ip.to_string();
+    let want_port = u64::from(spec.proxy_port);
+
+    for e in exprs {
+        if let Some(m) = e.get("match") {
+            let op = m.get("op").and_then(Value::as_str).unwrap_or("");
+            let left = m.get("left").unwrap_or(&Value::Null);
+            let right = m.get("right").unwrap_or(&Value::Null);
+
+            if let Some(ct) = left.get("ct") {
+                if ct.get("key").and_then(Value::as_str) == Some("state")
+                    && matches!(op, "==" | "in")
+                    && verify_ct_state_value(right, &["established"])
+                {
+                    matched_ct_established = true;
+                    continue;
+                }
+                return Err(Refusal::new(
+                    "nft_reply_ct_not_established",
+                    format!("reply accept ct state must be strictly 'established', got {right}"),
+                ));
+            }
+            if op != "==" {
+                return Err(Refusal::new(
+                    "nft_reply_non_eq_match",
+                    format!("reply accept rule uses non-equality operator {op:?}"),
+                ));
+            }
+
+            if let Some(meta) = left.get("meta") {
+                let key = meta.get("key").and_then(Value::as_str).unwrap_or("");
+                if key == "oifname" && right.as_str() == Some(spec.iface.as_str()) {
+                    matched_oif = true;
+                }
+            } else if let Some(payload) = left.get("payload") {
+                let proto = payload
+                    .get("protocol")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let field = payload.get("field").and_then(Value::as_str).unwrap_or("");
+                match (proto, field) {
+                    ("ip", "protocol") if right.as_str() == Some("tcp") => {}
+                    ("ip", "saddr") if right.as_str() == Some(want_saddr.as_str()) => {
+                        matched_saddr = true;
+                    }
+                    ("ip", "daddr") if right.as_str() == Some(want_daddr.as_str()) => {
+                        matched_daddr = true;
+                    }
+                    ("tcp", "sport") if right.as_u64() == Some(want_port) => {
+                        matched_tcp_sport = true;
+                    }
+                    _ => {
+                        return Err(Refusal::new(
+                            "nft_reply_unexpected_payload",
+                            format!(
+                                "reply accept rule has unexpected payload match {proto}.{field}={right}"
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    if !(matched_oif
+        && matched_saddr
+        && matched_daddr
+        && matched_tcp_sport
+        && matched_ct_established)
+    {
+        return Err(Refusal::new(
+            "nft_reply_underconstrained",
+            format!(
+                "reply accept rule missing required matches: oif={matched_oif} saddr={matched_saddr} daddr={matched_daddr} sport={matched_tcp_sport} ct_est={matched_ct_established}"
             ),
         ));
     }
@@ -473,6 +948,12 @@ pub fn verify_link_json(
     ip_link_json: &str,
 ) -> Result<(), Refusal> {
     spec.validate()?;
+    if ip_link_json.len() > MAX_JSON_BYTES {
+        return Err(Refusal::new(
+            "link_json_too_large",
+            format!("ip link JSON exceeds {} bytes", MAX_JSON_BYTES),
+        ));
+    }
     let entries: Value = serde_json::from_str(ip_link_json)
         .map_err(|e| Refusal::new("link_json_invalid", format!("parse ip link JSON: {e}")))?;
     let arr = entries

@@ -1,11 +1,12 @@
 //! Per-tenant egress proxy allow-list and private-range / DNS-rebinding refusal engine
 //! (concept §8 row A5, §9 "Egress", port-inventory F4 & X-9).
 //!
-//! Every [`EgressPolicy`] is bound to an explicit `tenant_id` (refusing global/unscoped policies).
-//! Before any CONNECT/HTTP tunnel opens, the proxy resolves the hostname and passes the full set
-//! of resolved IPs into [`evaluate_egress`]; if ANY resolved IP is private, loopback, link-local,
-//! metadata, CGNAT, multicast, reserved, IPv6 (unless opted in), IPv4-mapped IPv6 to a forbidden
-//! IPv4, or inside an operator-configured deny CIDR, the entire request is refused.
+//! Every [`EgressPolicy`] is bound to an explicit `tenant_id` (addressing port-inventory X-9 at
+//! the policy layer; authenticated per-tenant proxy client identity arrives under Q6). Before any
+//! CONNECT/HTTP tunnel opens, the proxy resolves the hostname and passes the full set of resolved
+//! IPs into [`evaluate_egress`]; if ANY resolved IP is private, loopback, link-local, metadata,
+//! CGNAT, multicast, reserved, IPv6 (unless opted in), IPv4-mapped/compatible IPv6, NAT64, 6to4,
+//! Teredo, or inside an operator-configured deny CIDR, the entire request is refused.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -241,7 +242,7 @@ pub fn is_forbidden_v4(ip: Ipv4Addr) -> bool {
         || a >= 224
 }
 
-/// Returns `true` if `ip` is forbidden under `allow_ipv6` and non-global / IPv4-mapped checks.
+/// Returns `true` if `ip` is forbidden under `allow_ipv6` and non-global / transition-prefix checks.
 pub fn is_forbidden_ip(ip: IpAddr, allow_ipv6: bool) -> bool {
     match ip {
         IpAddr::V4(v4) => is_forbidden_v4(v4),
@@ -249,21 +250,33 @@ pub fn is_forbidden_ip(ip: IpAddr, allow_ipv6: bool) -> bool {
             if !allow_ipv6 {
                 return true;
             }
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_forbidden_v4(mapped);
+            // Refuse ALL IPv4-mapped IPv6 (::ffff:0:0/96) unconditionally so IPv4-mapped smuggling
+            // can never bypass IPv4 checks or ADR 0012 Decision 2.
+            if v6.to_ipv4_mapped().is_some() {
+                return true;
             }
             let s = v6.segments();
             v6.is_unspecified()
                 || v6.is_loopback()
                 || v6.is_multicast()
+                // ::/96 deprecated IPv4-compatible addresses
+                || (s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0)
                 // fe80::/10 link-local
                 || (s[0] & 0xffc0) == 0xfe80
+                // fec0::/10 deprecated site-local
+                || (s[0] & 0xffc0) == 0xfec0
                 // fc00::/7 unique local (ULA)
                 || (s[0] & 0xfe00) == 0xfc00
-                // 64:ff9b::/96 NAT64 well-known prefix
-                || (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0)
+                // 64:ff9b::/96 well-known NAT64 & 64:ff9b:1::/48 local-use NAT64
+                || (s[0] == 0x0064
+                    && s[1] == 0xff9b
+                    && ((s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0) || s[2] == 1))
+                // 2001::/32 Teredo
+                || (s[0] == 0x2001 && s[1] == 0x0000)
                 // 2001:db8::/32 documentation
                 || (s[0] == 0x2001 && s[1] == 0x0db8)
+                // 2002::/16 6to4
+                || s[0] == 0x2002
                 // 100::/64 discard-only
                 || (s[0] == 0x0100 && s[1] == 0 && s[2] == 0 && s[3] == 0)
         }
@@ -299,12 +312,21 @@ pub fn evaluate_egress(
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(&host);
-    if stripped_brackets.parse::<IpAddr>().is_ok() {
+    if let Ok(lit_ip) = stripped_brackets.parse::<IpAddr>() {
         if !policy.allow_ip_literals {
             return Err(Refusal::new(
                 "ip_literal_forbidden",
                 format!(
                     "direct IP destination {host:?} is forbidden; proxy requires DNS allow-list"
+                ),
+            ));
+        }
+        if req.resolved_ips != [lit_ip] {
+            return Err(Refusal::new(
+                "ip_literal_mismatch",
+                format!(
+                    "direct IP literal {lit_ip} must match resolved_ips exactly (got {:?})",
+                    req.resolved_ips
                 ),
             ));
         }
