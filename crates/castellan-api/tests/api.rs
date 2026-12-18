@@ -1421,8 +1421,8 @@ async fn startup_reconciles_interrupted_work() {
             "insert into sandbox (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at, approval_id)
              values ('sb-stale', 't1', 'img-1', 'ephemeral', 'creating', 'p-human', 1, 1, 'apr-1'),
                     ('sb-snap', 't1', 'img-1', 'ephemeral', 'snapshotting', 'p-human', 2, 2, 'apr-1');
-             insert into snapshot (id, tenant_id, sandbox_id, name, state, created_by, created_at)
-             values ('sn-pending', 't1', 'sb-snap', 'n', 'pending', 'p-human', 2);
+             insert into snapshot (id, tenant_id, sandbox_id, name, state, consistency, created_by, created_at)
+             values ('sn-pending', 't1', 'sb-snap', 'n', 'pending', 'stopped', 'p-human', 2);
              insert into idempotency
                (tenant_id, principal_id, key, operation, fingerprint, resource_id, created_at)
              values ('t1', 'p-human', 'k-pending', 'POST /v1/sandboxes/sb-snap/snapshots',
@@ -3404,8 +3404,8 @@ async fn a_cross_tenant_child_row_is_refused_by_the_key() {
     let client = raw(&url).await;
     for sql in [
         format!(
-            "insert into snapshot (id, tenant_id, sandbox_id, name, state, created_by, created_at)
-             values ('sn-x', 't2', '{sandbox}', 'n', 'committed', 'p-other', 1)"
+            "insert into snapshot (id, tenant_id, sandbox_id, name, state, consistency, created_by, created_at)
+             values ('sn-x', 't2', '{sandbox}', 'n', 'committed', 'stopped', 'p-other', 1)"
         ),
         format!(
             "insert into lease (id, tenant_id, sandbox_id, fencing_token, expires_at, created_at, resource_class)
@@ -6361,7 +6361,10 @@ async fn schema_v3_refuses_v2_and_enforces_publication_constraint() {
     match Db::open(&url).await {
         Err(Error::Schema(m)) => {
             assert!(m.contains("version 2"), "{m}");
-            assert!(m.contains("this build expects 3"), "{m}");
+            assert!(
+                m.contains(&format!("this build expects {SCHEMA_VERSION}")),
+                "{m}"
+            );
         }
         Err(other) => panic!("expected schema v2 refusal, got {other:?}"),
         Ok(_) => panic!("a version-2 catalog was accepted by schema v3"),
@@ -6938,4 +6941,635 @@ async fn image_publication_requires_human_approval_and_is_single_use() {
         [StatusCode::CREATED, StatusCode::CONFLICT],
         "race results: ({s1}, {b1}) vs ({s2}, {b2})"
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// Slice A3: snapshot consistency level (P7b, schema v4) and interim-catalog migration (M11)
+// ---------------------------------------------------------------------------------------
+
+/// BUILD-MAP P7b: schema v4 refuses v3 without migrating or rewriting its stamp, enforces
+/// `snapshot_consistency_check`, and records adapter-reported `stopped` vs `crash` consistency
+/// without allowing a non-quiesced capture to be upgraded.
+#[tokio::test]
+async fn schema_v4_refuses_v3_and_records_snapshot_consistency_levels() {
+    let url = fresh_db().await;
+    let client = raw(&url).await;
+    let v1 = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/migrations/0001_catalog.sql"
+    ))
+    .unwrap();
+    let v2 = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/migrations/0002_approvals_leases.sql"
+    ))
+    .unwrap();
+    let v3 = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/migrations/0003_image_publication.sql"
+    ))
+    .unwrap();
+    client
+        .batch_execute(&format!("{v1}\n{v2}\n{v3}"))
+        .await
+        .unwrap();
+    match Db::open(&url).await {
+        Err(Error::Schema(m)) => {
+            assert!(m.contains("version 3"), "{m}");
+            assert!(m.contains("this build expects 4"), "{m}");
+        }
+        Err(other) => panic!("expected schema v3 refusal, got {other:?}"),
+        Ok(_) => panic!("a version-3 catalog was accepted by schema v4"),
+    }
+    let version: i32 = client
+        .query_one("select version from castellan_schema", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(version, 3, "refusal rewrote the v3 stamp");
+
+    // Normal v1 capture records `stopped`.
+    let ok_url = fresh_db().await;
+    let (app_stopped, _) = app(&ok_url).await;
+    let fx = seed(&ok_url).await;
+    let (_, created) = create(&app_stopped, &fx.human, "k-c1").await;
+    let (st, snap_stopped) =
+        snapshot_of(&app_stopped, &fx.human, &id(&created), "s-stop", "k-s1").await;
+    assert_eq!(st, StatusCode::CREATED, "{snap_stopped}");
+    assert_eq!(snap_stopped["consistency"], "stopped");
+
+    // Non-quiesced fallback capture reports `crash` and is stored verbatim as `crash`.
+    let crash_url = fresh_db().await;
+    let fake_crash = Arc::new(FakeAdapter::new().crashing_capture());
+    let (app_crash, _) = app_with(&crash_url, fake_crash).await;
+    let fx2 = seed(&crash_url).await;
+    let (_, created2) = create(&app_crash, &fx2.human, "k-c2").await;
+    let (st, snap_crash) =
+        snapshot_of(&app_crash, &fx2.human, &id(&created2), "s-crash", "k-s2").await;
+    assert_eq!(st, StatusCode::CREATED, "{snap_crash}");
+    assert_eq!(snap_crash["consistency"], "crash");
+
+    // Structural CHECK constraint refuses unknown consistency values.
+    let raw_c = raw(&ok_url).await;
+    let err = raw_c
+        .execute(
+            "insert into snapshot
+               (id, tenant_id, sandbox_id, name, state, consistency, created_by, created_at)
+             values ('sn-bad-lvl', 't1', $1, 'bad', 'committed', 'magic-quiesced', 'p-human', 1)",
+            &[&id(&created)],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.code().cloned(),
+        Some(tokio_postgres::error::SqlState::CHECK_VIOLATION),
+        "{err}"
+    );
+}
+
+/// BUILD-MAP M11: migration runs from a populated v2 interim file catalog into Postgres,
+/// passes A4a/A4b tenant scoping, image/sandbox create, and snapshot branch checks, and any
+/// failed migration (empty, unresolved orphans, corrupt JSON, duplicate tenant) rolls back
+/// Postgres cleanly while leaving the interim file byte-for-byte intact.
+#[tokio::test]
+async fn m11_interim_catalog_migration_populated_and_failed_preserves_file() {
+    use sha2::{Digest, Sha256};
+
+    let sha = |p: &std::path::Path| -> String {
+        let bytes = std::fs::read(p).unwrap();
+        let digest = Sha256::digest(&bytes);
+        digest.iter().map(|b| format!("{b:02x}")).collect()
+    };
+
+    let dir = std::env::temp_dir().join(format!("castellan-m11-{}", castellan_api::random_hex(6)));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Build a realistic populated v2 interim catalog JSON matching crates/castellan-image.
+    let populated = json!({
+        "version": 2,
+        "tenant_id": "tn-interim-a",
+        "generations": {
+            "gen-img-1": {
+                "id": "gen-img-1",
+                "consistency": "stopped",
+                "root": { "snapshot_id": "a".repeat(64), "sha256": "b".repeat(64), "size": 2097152 },
+                "platform": { "snapshot_id": "c".repeat(64), "sha256": "d".repeat(64), "size": 262144 },
+                "created_at_ms": 1_700_000_000_000i64
+            },
+            "gen-snap-1": {
+                "id": "gen-snap-1",
+                "consistency": "stopped",
+                "root": { "snapshot_id": "1".repeat(64), "sha256": "2".repeat(64), "size": 2097152 },
+                "platform": { "snapshot_id": "3".repeat(64), "sha256": "4".repeat(64), "size": 262144 },
+                "created_at_ms": 1_700_000_000_100i64
+            },
+            "gen-snap-2": {
+                "id": "gen-snap-2",
+                "consistency": "crash",
+                "root": { "snapshot_id": "5".repeat(64), "sha256": "6".repeat(64), "size": 2097152 },
+                "platform": { "snapshot_id": "7".repeat(64), "sha256": "8".repeat(64), "size": 262144 },
+                "created_at_ms": 1_700_000_000_200i64
+            }
+        },
+        "images": {
+            "ubuntu-24.04-agent": {
+                "name": "ubuntu-24.04-agent",
+                "generation_id": "gen-img-1",
+                "base_squashfs_sha256": "e".repeat(64),
+                "kernel_sha256": "f".repeat(64),
+                "operator_confirmation": "op-m11-confirm",
+                "published_by": "pr-local-op",
+                "published_at_ms": 1_700_000_000_000i64,
+                "secrets_warning_acknowledged": true
+            }
+        },
+        "snapshots": {
+            "sn-mig-stopped": {
+                "id": "sn-mig-stopped",
+                "isolate_id": "iso-mig-1",
+                "name": "checkpoint-1",
+                "generation_id": "gen-snap-1",
+                "parent_image_name": "ubuntu-24.04-agent",
+                "consistency": "stopped",
+                "created_by": "pr-local-op",
+                "created_at_ms": 1_700_000_000_100i64
+            },
+            "sn-mig-crash": {
+                "id": "sn-mig-crash",
+                "isolate_id": "iso-mig-1",
+                "name": "checkpoint-crash",
+                "generation_id": "gen-snap-2",
+                "parent_image_name": "ubuntu-24.04-agent",
+                "consistency": "crash",
+                "created_by": "pr-local-op",
+                "created_at_ms": 1_700_000_000_200i64
+            }
+        },
+        "branches": {
+            "br-mig-1": {
+                "id": "br-mig-1",
+                "source_snapshot_id": "sn-mig-stopped",
+                "isolate_id": "iso-mig-2",
+                "machine_id_sha256": "9".repeat(64),
+                "agent_id_sha256": "0".repeat(64),
+                "mac": "02:aa:bb:cc:dd:ee",
+                "created_at_ms": 1_700_000_000_300i64
+            }
+        },
+        "orphans": []
+    });
+
+    // 1. Failed migrations: empty, unresolved orphans, corrupt JSON — interim files untouched.
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, db) = app_with(&url, fake.clone()).await;
+
+    let empty_path = dir.join("empty.json");
+    std::fs::write(
+        &empty_path,
+        serde_json::to_vec(&json!({
+            "version": 2,
+            "tenant_id": "tn-empty",
+            "generations": {},
+            "images": {},
+            "snapshots": {},
+            "branches": {},
+            "orphans": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let empty_sha_before = sha(&empty_path);
+    assert!(matches!(
+        castellan_api::migrate::migrate_interim_catalog(&db, &empty_path, "empty-co", "op").await,
+        Err(Error::BadRequest("interim_catalog_empty"))
+    ));
+    assert_eq!(sha(&empty_path), empty_sha_before);
+
+    let orphan_path = dir.join("orphan.json");
+    let mut with_orphan = populated.clone();
+    with_orphan["orphans"] = json!([{
+        "snapshot_id": "a".repeat(64),
+        "reason": "unreconciled",
+        "recorded_at_ms": 1_700_000_000_000i64
+    }]);
+    std::fs::write(&orphan_path, serde_json::to_vec(&with_orphan).unwrap()).unwrap();
+    let orphan_sha_before = sha(&orphan_path);
+    assert!(matches!(
+        castellan_api::migrate::migrate_interim_catalog(&db, &orphan_path, "orphan-co", "op").await,
+        Err(Error::Conflict("interim_catalog_has_orphans"))
+    ));
+    assert_eq!(sha(&orphan_path), orphan_sha_before);
+
+    let corrupt_path = dir.join("corrupt.json");
+    std::fs::write(&corrupt_path, b"{not valid json").unwrap();
+    let corrupt_sha_before = sha(&corrupt_path);
+    assert!(matches!(
+        castellan_api::migrate::migrate_interim_catalog(&db, &corrupt_path, "corrupt-co", "op")
+            .await,
+        Err(Error::BadRequest("interim_catalog_invalid"))
+    ));
+    assert_eq!(sha(&corrupt_path), corrupt_sha_before);
+
+    // 1b. Negative controls across every `validate_interim` branch: v1 version, bad SHA-256,
+    //     bad MAC (multicast), dangling branch source_snapshot_id, conflicting isolate parent.
+    let mut bad_v1 = populated.clone();
+    bad_v1["version"] = json!(1);
+    let bad_v1_path = dir.join("bad-v1.json");
+    std::fs::write(&bad_v1_path, serde_json::to_vec(&bad_v1).unwrap()).unwrap();
+    assert!(matches!(
+        castellan_api::migrate::migrate_interim_catalog(&db, &bad_v1_path, "v1-co", "op").await,
+        Err(Error::BadRequest("interim_catalog_version_unsupported"))
+    ));
+
+    let mut bad_sha = populated.clone();
+    bad_sha["images"]["ubuntu-24.04-agent"]["kernel_sha256"] = json!("not-a-sha256");
+    let bad_sha_path = dir.join("bad-sha.json");
+    std::fs::write(&bad_sha_path, serde_json::to_vec(&bad_sha).unwrap()).unwrap();
+    assert!(matches!(
+        castellan_api::migrate::migrate_interim_catalog(&db, &bad_sha_path, "sha-co", "op").await,
+        Err(Error::BadRequest("interim_catalog_invalid"))
+    ));
+
+    let mut bad_mac = populated.clone();
+    bad_mac["branches"]["br-mig-1"]["mac"] = json!("01:aa:bb:cc:dd:ee"); // multicast bit set
+    let bad_mac_path = dir.join("bad-mac.json");
+    std::fs::write(&bad_mac_path, serde_json::to_vec(&bad_mac).unwrap()).unwrap();
+    assert!(matches!(
+        castellan_api::migrate::migrate_interim_catalog(&db, &bad_mac_path, "mac-co", "op").await,
+        Err(Error::BadRequest("interim_catalog_invalid"))
+    ));
+
+    let mut bad_ref = populated.clone();
+    bad_ref["branches"]["br-mig-1"]["source_snapshot_id"] = json!("sn-does-not-exist");
+    let bad_ref_path = dir.join("bad-ref.json");
+    std::fs::write(&bad_ref_path, serde_json::to_vec(&bad_ref).unwrap()).unwrap();
+    assert!(matches!(
+        castellan_api::migrate::migrate_interim_catalog(&db, &bad_ref_path, "ref-co", "op").await,
+        Err(Error::BadRequest("interim_catalog_invalid"))
+    ));
+
+    let mut bad_parent = populated.clone();
+    bad_parent["images"]["other-img"] = populated["images"]["ubuntu-24.04-agent"].clone();
+    bad_parent["images"]["other-img"]["name"] = json!("other-img");
+    bad_parent["snapshots"]["sn-mig-crash"]["parent_image_name"] = json!("other-img");
+    let bad_parent_path = dir.join("bad-parent.json");
+    std::fs::write(&bad_parent_path, serde_json::to_vec(&bad_parent).unwrap()).unwrap();
+    assert!(matches!(
+        castellan_api::migrate::migrate_interim_catalog(&db, &bad_parent_path, "par-co", "op")
+            .await,
+        Err(Error::BadRequest("interim_catalog_invalid"))
+    ));
+
+    // Zero tenants created by the failed migrations.
+    let raw_c = raw(&url).await;
+    assert_eq!(count(&raw_c, "select count(*) from tenant").await, 0);
+
+    // 2. Populated migration succeeds and leaves interim file byte-for-byte intact.
+    let pop_path = dir.join("populated.json");
+    std::fs::write(&pop_path, serde_json::to_vec_pretty(&populated).unwrap()).unwrap();
+    let pop_sha_before = sha(&pop_path);
+
+    let report = castellan_api::migrate::migrate_interim_catalog(
+        &db,
+        &pop_path,
+        "migrated-tenant",
+        "mig-human",
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.tenant_id, "tn-interim-a");
+    assert_eq!(report.images_migrated, 1);
+    assert_eq!(report.snapshots_migrated, 2);
+    assert_eq!(report.members_migrated, 4);
+    assert_eq!(report.branches_migrated, 1);
+    assert_eq!(
+        sha(&pop_path),
+        pop_sha_before,
+        "migration modified the interim file"
+    );
+
+    // 2b. Verify zero dropped custody metadata (M2): image_provenance, snapshot_member (4 rows),
+    //     branch (br-mig-1), and original snapshot creator principal name ('pr-local-op').
+    let prov = raw_c
+        .query_one(
+            "select generation_id, root_repo_snapshot_id, root_sha256, root_size_bytes,
+                    platform_repo_snapshot_id, platform_sha256, platform_size_bytes,
+                    base_squashfs_sha256, kernel_sha256, operator_confirmation,
+                    published_by_name, secrets_warning_acknowledged
+             from image_provenance where tenant_id = 'tn-interim-a'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(prov.get::<_, String>(0), "gen-img-1");
+    assert_eq!(prov.get::<_, String>(1), "a".repeat(64));
+    assert_eq!(prov.get::<_, String>(2), "b".repeat(64));
+    assert_eq!(prov.get::<_, i64>(3), 2_097_152);
+    assert_eq!(prov.get::<_, String>(4), "c".repeat(64));
+    assert_eq!(prov.get::<_, String>(5), "d".repeat(64));
+    assert_eq!(prov.get::<_, i64>(6), 262_144);
+    assert_eq!(prov.get::<_, String>(7), "e".repeat(64));
+    assert_eq!(prov.get::<_, String>(8), "f".repeat(64));
+    assert_eq!(prov.get::<_, String>(9), "op-m11-confirm");
+    assert_eq!(prov.get::<_, String>(10), "pr-local-op");
+    assert!(prov.get::<_, bool>(11));
+
+    assert_eq!(
+        count(
+            &raw_c,
+            "select count(*) from snapshot_member where tenant_id = 'tn-interim-a'"
+        )
+        .await,
+        4
+    );
+    let root_m = raw_c
+        .query_one(
+            "select repo_snapshot_id, sha256, size_bytes from snapshot_member
+             where tenant_id = 'tn-interim-a' and snapshot_id = 'sn-mig-stopped' and member_kind = 'root'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(root_m.get::<_, String>(0), "1".repeat(64));
+    assert_eq!(root_m.get::<_, String>(1), "2".repeat(64));
+    assert_eq!(root_m.get::<_, i64>(2), 2_097_152);
+
+    let br_row = raw_c
+        .query_one(
+            "select snapshot_id, sandbox_id from branch
+             where tenant_id = 'tn-interim-a' and id = 'br-mig-1'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(br_row.get::<_, String>(0), "sn-mig-stopped");
+    assert_eq!(br_row.get::<_, String>(1), "iso-mig-2");
+
+    let creator_name: String = raw_c
+        .query_one(
+            "select p.name from snapshot s join principal p
+               on p.tenant_id = s.tenant_id and p.id = s.created_by
+             where s.tenant_id = 'tn-interim-a' and s.id = 'sn-mig-stopped'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(creator_name, "pr-local-op");
+
+    // 2c. True mid-transaction Postgres failure & rollback proof (M3):
+    //     A brand-new tenant with a valid populated interim catalog whose snapshot id collides
+    //     with the already-committed global PK `sn-mig-stopped` executes tenant/principal/token/
+    //     image/image_provenance/approval/sandbox inserts FIRST, then fails on `insert into
+    //     snapshot`. Postgres MUST roll back every earlier insert and leave the file intact.
+    let mut colliding = populated.clone();
+    colliding["tenant_id"] = json!("tn-midtx-fail");
+    colliding["snapshots"]["sn-mig-stopped"]["isolate_id"] = json!("iso-midtx-1");
+    colliding["snapshots"]["sn-mig-crash"]["isolate_id"] = json!("iso-midtx-1");
+    colliding["branches"]["br-mig-1"]["isolate_id"] = json!("iso-midtx-2");
+    let collide_path = dir.join("colliding-midtx.json");
+    std::fs::write(
+        &collide_path,
+        serde_json::to_vec_pretty(&colliding).unwrap(),
+    )
+    .unwrap();
+    let collide_sha_before = sha(&collide_path);
+
+    let midtx_err = castellan_api::migrate::migrate_interim_catalog(
+        &db,
+        &collide_path,
+        "midtx-fail-tenant",
+        "midtx-human",
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(midtx_err, Error::Db(_)),
+        "expected DB constraint failure mid-transaction, got {midtx_err:?}"
+    );
+    assert_eq!(
+        sha(&collide_path),
+        collide_sha_before,
+        "mid-tx failed migration modified the interim file"
+    );
+    assert_eq!(
+        count(
+            &raw_c,
+            "select count(*) from tenant where id = 'tn-midtx-fail'"
+        )
+        .await,
+        0,
+        "mid-tx rollback leaked tenant row"
+    );
+    assert_eq!(
+        count(
+            &raw_c,
+            "select count(*) from principal where tenant_id = 'tn-midtx-fail'"
+        )
+        .await,
+        0,
+        "mid-tx rollback leaked principal rows"
+    );
+    assert_eq!(
+        count(
+            &raw_c,
+            "select count(*) from image where tenant_id = 'tn-midtx-fail'"
+        )
+        .await,
+        0,
+        "mid-tx rollback leaked image rows"
+    );
+    assert_eq!(
+        count(
+            &raw_c,
+            "select count(*) from image_provenance where tenant_id = 'tn-midtx-fail'"
+        )
+        .await,
+        0,
+        "mid-tx rollback leaked image_provenance rows"
+    );
+    assert_eq!(
+        count(
+            &raw_c,
+            "select count(*) from sandbox where tenant_id = 'tn-midtx-fail'"
+        )
+        .await,
+        0,
+        "mid-tx rollback leaked sandbox rows"
+    );
+
+    // 2d. Holding the interim `<path>.lock` sidecar lock refuses concurrent migration.
+    {
+        let lock_file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("populated.json.lock"))
+            .unwrap();
+        lock_file.try_lock().unwrap();
+        assert!(matches!(
+            castellan_api::migrate::migrate_interim_catalog(
+                &db,
+                &pop_path,
+                "locked-tenant",
+                "locked-human",
+            )
+            .await,
+            Err(Error::Conflict("interim_catalog_locked"))
+        ));
+    }
+
+    // 3. Re-running migration into the same tenant fails cleanly (Conflict) without touching
+    //    either Postgres or the interim file.
+    assert!(matches!(
+        castellan_api::migrate::migrate_interim_catalog(
+            &db,
+            &pop_path,
+            "migrated-tenant",
+            "mig-human"
+        )
+        .await,
+        Err(Error::Conflict("tenant_already_exists"))
+    ));
+    assert_eq!(sha(&pop_path), pop_sha_before);
+
+    // 4. Verify migrated rows pass A4a/A4b tenant scoping, consistency checks, sandbox create,
+    //    and snapshot branching.
+    let s1 = db
+        .snapshot("tn-interim-a", "sn-mig-stopped")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(s1.consistency, castellan_api::Consistency::Stopped);
+    let s2 = db
+        .snapshot("tn-interim-a", "sn-mig-crash")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(s2.consistency, castellan_api::Consistency::Crash);
+
+    // Migrated human token sees the migrated image; a second tenant cannot.
+    let (_, _, _, other_token) = db.bootstrap("other-co", "other-human").await.unwrap();
+    let (st, imgs) = send(
+        &app,
+        request(
+            "GET",
+            "/v1/images",
+            Some(&report.operator_token),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{imgs}");
+    assert_eq!(imgs.as_array().unwrap().len(), 1);
+    assert_eq!(imgs[0]["name"], "ubuntu-24.04-agent");
+
+    let (st, other_imgs) = send(
+        &app,
+        request("GET", "/v1/images", Some(&other_token), None, None),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{other_imgs}");
+    assert!(other_imgs.as_array().unwrap().is_empty());
+
+    // The historical migration approval row is revoked and cannot fund a live create.
+    let mig_apr: String = raw_c
+        .query_one(
+            "select id from approval where tenant_id = 'tn-interim-a'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let (st, body) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/sandboxes",
+            Some(&report.operator_token),
+            Some(json!({
+                "image": "ubuntu-24.04-agent",
+                "approval": mig_apr,
+            })),
+            Some("k-mig-revoked-apr"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], "approval_revoked");
+
+    // Mint a real human approval on the migrated image -> create sandbox AND branch migrated snap.
+    let expires = castellan_api::now_ms() + 3_600_000;
+    let (st, live_apr) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/approvals",
+            Some(&report.operator_token),
+            Some(json!({
+                "image": "ubuntu-24.04-agent",
+                "resource_class": "default",
+                "max_ttl_seconds": 300,
+                "max_concurrent": 3,
+                "max_lifetime": 5,
+                "expires_at": expires,
+            })),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{live_apr}");
+    let live_apr_id = id(&live_apr);
+
+    let (st, sb) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/sandboxes",
+            Some(&report.operator_token),
+            Some(json!({
+                "image": "ubuntu-24.04-agent",
+                "approval": live_apr_id,
+            })),
+            Some("k-mig-create"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{sb}");
+
+    // Seed fake backend with the migrated snapshot bytes so branch succeeds end-to-end.
+    fake.seed_snapshot("sn-mig-stopped", std::collections::BTreeMap::new());
+    let (st, br) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/snapshots/sn-mig-stopped/branches",
+            Some(&report.operator_token),
+            Some(json!({
+                "approval": live_apr_id,
+            })),
+            Some("k-mig-branch"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{br}");
+
+    // Cross-tenant branch on the migrated snapshot is refused 404.
+    let (st, _) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/snapshots/sn-mig-stopped/branches",
+            Some(&other_token),
+            Some(json!({ "approval": live_apr_id })),
+            Some("k-mig-xt-branch"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -328,3 +328,125 @@ fn a_hook_refusal_reaches_the_node() {
     drop(c);
     srv.join().unwrap();
 }
+
+#[test]
+fn file_identity_hooks_rotate_machine_id_and_agent_identity_and_refuse_symlinks() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tmpdir("id-reset");
+    let mid = dir.join("machine-id");
+    let aid = dir.join("agent-identity");
+    std::fs::write(&mid, "00000000000000000000000000000000\n").unwrap();
+    std::fs::write(&aid, "old-secret-identity\n").unwrap();
+
+    let hooks = castellan_guest::server::FileIdentityHooks {
+        machine_id_path: mid.clone(),
+        agent_identity_path: aid.clone(),
+    };
+    let (near, far) = UnixStream::pair().unwrap();
+    let srv = thread::spawn(move || {
+        let mut far = far;
+        let _ = serve(&mut far, &hooks, &Policy::default());
+    });
+    let mut c = Client::new(near);
+
+    c.reset_identity().unwrap();
+    let mid1 = std::fs::read_to_string(&mid).unwrap();
+    let aid1 = std::fs::read_to_string(&aid).unwrap();
+    assert_eq!(mid1.trim().len(), 32);
+    assert_ne!(mid1.trim(), "00000000000000000000000000000000");
+    assert_eq!(
+        std::fs::metadata(&mid).unwrap().permissions().mode() & 0o777,
+        0o444
+    );
+    assert_eq!(aid1.trim().len(), 64);
+    assert_ne!(aid1.trim(), "old-secret-identity");
+    assert_eq!(
+        std::fs::metadata(&aid).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    // Second reset rotates both to fresh distinct values.
+    c.reset_identity().unwrap();
+    let mid2 = std::fs::read_to_string(&mid).unwrap();
+    let aid2 = std::fs::read_to_string(&aid).unwrap();
+    assert_ne!(mid1, mid2);
+    assert_ne!(aid1, aid2);
+
+    // Quiesce remains unimplemented until fs-quiesced exists.
+    let err = c.quiesce(QuiesceAction::Freeze).unwrap_err();
+    assert!(matches!(err, ProtoError::Remote { code, .. } if code == proto::code::UNIMPLEMENTED));
+
+    drop(c);
+    srv.join().unwrap();
+
+    // Symlink target must be refused with BAD_ARG.
+    let target = dir.join("real-target");
+    std::fs::write(&target, "untouched").unwrap();
+    let link = dir.join("symlink-mid");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let bad_hooks = castellan_guest::server::FileIdentityHooks {
+        machine_id_path: link,
+        agent_identity_path: aid,
+    };
+    let (near, far) = UnixStream::pair().unwrap();
+    let srv = thread::spawn(move || {
+        let mut far = far;
+        let _ = serve(&mut far, &bad_hooks, &Policy::default());
+    });
+    let mut c = Client::new(near);
+    let err = c.reset_identity().unwrap_err();
+    assert!(matches!(err, ProtoError::Remote { code, .. } if code == proto::code::BAD_ARG));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
+    drop(c);
+    srv.join().unwrap();
+
+    // Relative, '..', and identical paths are refused before mutating either file.
+    for (m_path, a_path) in [
+        (std::path::PathBuf::from("relative/mid"), dir.join("aid-ok")),
+        (dir.join("../escape"), dir.join("aid-ok")),
+        (dir.join("same-path"), dir.join("same-path")),
+    ] {
+        let bad_hooks = castellan_guest::server::FileIdentityHooks {
+            machine_id_path: m_path,
+            agent_identity_path: a_path,
+        };
+        let (near, far) = UnixStream::pair().unwrap();
+        let srv = thread::spawn(move || {
+            let mut far = far;
+            let _ = serve(&mut far, &bad_hooks, &Policy::default());
+        });
+        let mut c = Client::new(near);
+        let err = c.reset_identity().unwrap_err();
+        assert!(matches!(err, ProtoError::Remote { code, .. } if code == proto::code::BAD_ARG));
+        drop(c);
+        srv.join().unwrap();
+    }
+
+    // O7 negative control: when parent directory is mode 0300 (-wx------), temp creation and
+    // rename succeed, but `File::open(dir)?.sync_all()?` fails with EACCES and MUST propagate
+    // an error instead of returning OK.
+    let no_read_dir = dir.join("dir-0300");
+    std::fs::create_dir(&no_read_dir).unwrap();
+    std::fs::set_permissions(&no_read_dir, std::fs::Permissions::from_mode(0o300)).unwrap();
+    let put_target = no_read_dir.join("payload.txt");
+    let (near, far) = UnixStream::pair().unwrap();
+    let srv = thread::spawn(move || {
+        let mut far = far;
+        let _ = serve(
+            &mut far,
+            &castellan_guest::server::Unwired,
+            &Policy::default(),
+        );
+    });
+    let mut c = Client::new(near);
+    let put_err = c.put(put_target.to_str().unwrap(), 0o600, b"o7-durability");
+    std::fs::set_permissions(&no_read_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        matches!(put_err, Err(ProtoError::Remote { code, .. }) if code == proto::code::IO),
+        "expected O7 parent-dir sync failure to return IO error, got {put_err:?}"
+    );
+    drop(c);
+    srv.join().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

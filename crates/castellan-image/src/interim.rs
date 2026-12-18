@@ -1,15 +1,17 @@
 //! Interim file catalog for slices A2 and A3 (concept §5.5, §8 A2/A3; BUILD-MAP M11).
 //!
-//! Persisted as schema-versioned JSON (`version: 1`) with `0600` temp file + `sync_all` +
+//! Persisted as schema-versioned JSON (`version: 2`) with `0600` temp file + `sync_all` +
 //! atomic rename + parent directory `sync_all`, serialized by an exclusive nonblocking
-//! [`CatalogLock`] (`<catalog_path>.lock`).
+//! [`CatalogLock`] (`<catalog_path>.lock`). Refuses schema v1 or unknown versions without
+//! silent migration.
 //!
-//! **Scope boundary (ADR 0010 decision 4):** this interim file catalog is the pre-migration
-//! local store/bootstrap record for A2/A3. It records an explicit `operator_confirmation` string
-//! and `secrets_warning_acknowledged` flag; control-plane publication approval enforcement
-//! against the Postgres approval store lives in `castellan-api` (`POST /v1/images/publish`).
+//! **Scope boundary (ADR 0010 decision 4, ADR 0011 decision 1):** this interim file catalog is
+//! the pre-migration local store/bootstrap record for A2/A3. It records explicit
+//! `operator_confirmation` for base image publication, stopped/crash snapshots, branches, and
+//! reconciliation orphans. Control-plane publication approval enforcement and the authoritative
+//! catalog live in `castellan-api` (`crates/castellan-api::migrate` proves populated migration).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -19,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result, valid_name, valid_sha256};
 
-pub const INTERIM_SCHEMA_VERSION: u32 = 1;
+pub const INTERIM_SCHEMA_VERSION: u32 = 2;
 
 /// Exclusive nonblocking advisory lock on `<catalog_path>.lock` serializing local catalog writes
 /// and orphan reconciliation on one host.
@@ -57,6 +59,26 @@ fn lock_path_for(catalog_path: &Path) -> Result<PathBuf> {
         .and_then(|n| n.to_str())
         .ok_or_else(|| Error::new("catalog path must have a UTF-8 file name"))?;
     Ok(parent.join(format!("{fname}.lock")))
+}
+
+/// Validate a locally-administered unicast MAC address (`02:xx:xx:xx:xx:xx` — LSB=0 unicast,
+/// bit 1=1 locally administered).
+pub fn valid_local_unicast_mac(mac: &str) -> bool {
+    let parts: Vec<&str> = mac.split(':').collect();
+    if parts.len() != 6 {
+        return false;
+    }
+    let mut octets = [0u8; 6];
+    for (i, p) in parts.iter().enumerate() {
+        if p.len() != 2 || !p.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
+        let Ok(v) = u8::from_str_radix(p, 16) else {
+            return false;
+        };
+        octets[i] = v;
+    }
+    (octets[0] & 0x03) == 0x02
 }
 
 /// One member stored in `castellan-store`.
@@ -110,6 +132,36 @@ pub struct ImageRecord {
     pub secrets_warning_acknowledged: bool,
 }
 
+/// One committed isolate snapshot recorded in the interim catalog (slice A3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotRecord {
+    pub id: String,
+    pub isolate_id: String,
+    pub name: String,
+    pub generation_id: String,
+    pub parent_image_name: String,
+    /// Consistency level observed by the node (`stopped` or `crash`; v1 never produces `fs-quiesced`).
+    pub consistency: String,
+    pub created_by: String,
+    pub created_at_ms: i64,
+}
+
+/// One branch created from a committed snapshot with regenerated identity (slice A3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BranchRecord {
+    pub id: String,
+    pub source_snapshot_id: String,
+    pub isolate_id: String,
+    /// SHA-256 of the regenerated 128-bit `machine-id` (raw value stays out of the catalog).
+    pub machine_id_sha256: String,
+    /// SHA-256 of the regenerated guest-agent identity token (secret stays out of the catalog).
+    pub agent_id_sha256: String,
+    pub mac: String,
+    pub created_at_ms: i64,
+}
+
 /// An orphan member snapshot ID left by a failed multi-member upload, awaiting exact-ID forget.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -127,6 +179,8 @@ pub struct InterimCatalog {
     pub tenant_id: String,
     pub generations: BTreeMap<String, GenerationRecord>,
     pub images: BTreeMap<String, ImageRecord>,
+    pub snapshots: BTreeMap<String, SnapshotRecord>,
+    pub branches: BTreeMap<String, BranchRecord>,
     pub orphans: Vec<OrphanMember>,
 }
 
@@ -141,6 +195,8 @@ impl InterimCatalog {
             tenant_id,
             generations: BTreeMap::new(),
             images: BTreeMap::new(),
+            snapshots: BTreeMap::new(),
+            branches: BTreeMap::new(),
             orphans: Vec::new(),
         })
     }
@@ -155,12 +211,12 @@ impl InterimCatalog {
         if !valid_name(&self.tenant_id) {
             return Err(Error::new("invalid tenant_id in interim catalog"));
         }
-        let mut committed_ids = std::collections::BTreeSet::new();
+        let mut committed_ids = BTreeSet::new();
         for (gid, gen_rec) in &self.generations {
             if gid != &gen_rec.id || !valid_name(gid) {
                 return Err(Error::new("mismatched or invalid generation_id"));
             }
-            if gen_rec.consistency != "stopped" {
+            if !matches!(gen_rec.consistency.as_str(), "stopped" | "crash") {
                 return Err(Error::new(format!(
                     "unsupported consistency level {:?}",
                     gen_rec.consistency
@@ -192,6 +248,57 @@ impl InterimCatalog {
             if !img.secrets_warning_acknowledged {
                 return Err(Error::new(format!(
                     "image {name} missing retained-secrets warning acknowledgment"
+                )));
+            }
+        }
+        for (sid, snap) in &self.snapshots {
+            if sid != &snap.id || !valid_name(sid) {
+                return Err(Error::new("mismatched or invalid snapshot id"));
+            }
+            if !valid_name(&snap.isolate_id)
+                || !valid_name(&snap.name)
+                || !valid_name(&snap.created_by)
+            {
+                return Err(Error::new(format!("snapshot {sid} has invalid metadata")));
+            }
+            let Some(gen_rec) = self.generations.get(&snap.generation_id) else {
+                return Err(Error::new(format!(
+                    "snapshot {sid} references missing generation {}",
+                    snap.generation_id
+                )));
+            };
+            if !self.images.contains_key(&snap.parent_image_name) {
+                return Err(Error::new(format!(
+                    "snapshot {sid} references missing parent image {}",
+                    snap.parent_image_name
+                )));
+            }
+            if snap.consistency != gen_rec.consistency {
+                return Err(Error::new(format!(
+                    "snapshot {sid} consistency {:?} disagrees with generation {:?}",
+                    snap.consistency, gen_rec.consistency
+                )));
+            }
+        }
+        for (bid, br) in &self.branches {
+            if bid != &br.id || !valid_name(bid) || !valid_name(&br.isolate_id) {
+                return Err(Error::new("mismatched or invalid branch id"));
+            }
+            if !self.snapshots.contains_key(&br.source_snapshot_id) {
+                return Err(Error::new(format!(
+                    "branch {bid} references missing snapshot {}",
+                    br.source_snapshot_id
+                )));
+            }
+            if !valid_sha256(&br.machine_id_sha256) || !valid_sha256(&br.agent_id_sha256) {
+                return Err(Error::new(format!(
+                    "branch {bid} has invalid identity digest"
+                )));
+            }
+            if !valid_local_unicast_mac(&br.mac) {
+                return Err(Error::new(format!(
+                    "branch {bid} has invalid locally-administered unicast MAC {:?}",
+                    br.mac
                 )));
             }
         }
@@ -290,6 +397,46 @@ impl InterimCatalog {
         Ok(())
     }
 
+    /// Record a committed isolate snapshot and its generation atomically.
+    pub fn record_snapshot(
+        &mut self,
+        gen_rec: GenerationRecord,
+        snap: SnapshotRecord,
+    ) -> Result<()> {
+        if self.snapshots.contains_key(&snap.id) {
+            return Err(Error::new(format!("snapshot {:?} already exists", snap.id)));
+        }
+        if self.generations.contains_key(&gen_rec.id) {
+            return Err(Error::new(format!(
+                "generation {:?} already exists",
+                gen_rec.id
+            )));
+        }
+        if snap.generation_id != gen_rec.id {
+            return Err(Error::new(
+                "snapshot generation_id does not match generation",
+            ));
+        }
+        let mut next = self.clone();
+        next.generations.insert(gen_rec.id.clone(), gen_rec);
+        next.snapshots.insert(snap.id.clone(), snap);
+        next.validate()?;
+        *self = next;
+        Ok(())
+    }
+
+    /// Record a branch created from a committed snapshot.
+    pub fn record_branch(&mut self, br: BranchRecord) -> Result<()> {
+        if self.branches.contains_key(&br.id) {
+            return Err(Error::new(format!("branch {:?} already exists", br.id)));
+        }
+        let mut next = self.clone();
+        next.branches.insert(br.id.clone(), br);
+        next.validate()?;
+        *self = next;
+        Ok(())
+    }
+
     pub fn record_orphan(
         &mut self,
         snapshot_id: String,
@@ -321,9 +468,9 @@ pub(crate) fn rand_hex(bytes: usize) -> Result<String> {
 mod tests {
     use super::*;
 
-    fn sample_gen() -> GenerationRecord {
+    fn sample_gen(id: &str) -> GenerationRecord {
         GenerationRecord {
-            id: "gen-1".into(),
+            id: id.into(),
             consistency: "stopped".into(),
             root: StoredMember {
                 snapshot_id: "a".repeat(64),
@@ -362,16 +509,20 @@ mod tests {
         let mut cat = InterimCatalog::new("tenant-a").unwrap();
         let mut no_ack = sample_img();
         no_ack.secrets_warning_acknowledged = false;
-        assert!(cat.publish_image(sample_gen(), no_ack).is_err());
+        assert!(cat.publish_image(sample_gen("gen-1"), no_ack).is_err());
         assert!(cat.images.is_empty());
 
         let mut no_conf = sample_img();
         no_conf.operator_confirmation = String::new();
-        assert!(cat.publish_image(sample_gen(), no_conf).is_err());
+        assert!(cat.publish_image(sample_gen("gen-1"), no_conf).is_err());
         assert!(cat.images.is_empty());
 
-        cat.publish_image(sample_gen(), sample_img()).unwrap();
-        assert!(cat.publish_image(sample_gen(), sample_img()).is_err());
+        cat.publish_image(sample_gen("gen-1"), sample_img())
+            .unwrap();
+        assert!(
+            cat.publish_image(sample_gen("gen-1"), sample_img())
+                .is_err()
+        );
 
         // N2: an orphan ID that overlaps a committed generation must fail validate().
         let mut overlapping = cat.clone();
@@ -381,20 +532,48 @@ mod tests {
         let err = overlapping.validate().unwrap_err().to_string();
         assert!(err.contains("committed generation"), "{err}");
 
+        // Snapshot + branch validation.
+        let mut g2 = sample_gen("gen-2");
+        g2.root.snapshot_id = "e".repeat(64);
+        g2.platform.snapshot_id = "f".repeat(64);
+        cat.record_snapshot(
+            g2,
+            SnapshotRecord {
+                id: "sn-1".into(),
+                isolate_id: "iso-1".into(),
+                name: "before-refactor".into(),
+                generation_id: "gen-2".into(),
+                parent_image_name: "ubuntu-24.04-agent".into(),
+                consistency: "stopped".into(),
+                created_by: "pr-human-1".into(),
+                created_at_ms: 1_700_000_000_100,
+            },
+        )
+        .unwrap();
+        cat.record_branch(BranchRecord {
+            id: "br-1".into(),
+            source_snapshot_id: "sn-1".into(),
+            isolate_id: "iso-2".into(),
+            machine_id_sha256: "3".repeat(64),
+            agent_id_sha256: "4".repeat(64),
+            mac: "02:aa:bb:cc:dd:ee".into(),
+            created_at_ms: 1_700_000_000_200,
+        })
+        .unwrap();
+
         let _lock = CatalogLock::try_acquire(&path).unwrap();
-        // Contention refused while held.
         assert!(CatalogLock::try_acquire(&path).is_err());
 
         cat.save_atomic(&path).unwrap();
         let loaded = InterimCatalog::load(&path).unwrap();
         assert_eq!(loaded, cat);
 
-        // Wrong schema version refused
-        let mut v99: serde_json::Value = serde_json::to_value(&cat).unwrap();
-        v99["version"] = serde_json::json!(99);
-        std::fs::write(&path, serde_json::to_vec(&v99).unwrap()).unwrap();
+        // Schema v1 refused cleanly (no silent migration).
+        let mut v1: serde_json::Value = serde_json::to_value(&cat).unwrap();
+        v1["version"] = serde_json::json!(1);
+        std::fs::write(&path, serde_json::to_vec(&v1).unwrap()).unwrap();
         let err = InterimCatalog::load(&path).unwrap_err().to_string();
-        assert!(err.contains("schema version"), "{err}");
+        assert!(err.contains("schema version 1"), "{err}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

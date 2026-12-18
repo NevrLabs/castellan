@@ -1247,7 +1247,12 @@ async fn snapshot_now(
         fail_snapshot(&state, &principal, &key, &tenant, &snapshot_id).await;
         return Err(snapshot_failure(e, "snapshot_failed_sandbox_stopped"));
     }
-    if let Err(e) = state.db.commit_snapshot(&tenant, &snapshot_id).await {
+    let capture = capture.expect("Err branch returned above");
+    if let Err(e) = state
+        .db
+        .commit_snapshot(&tenant, &snapshot_id, capture.consistency)
+        .await
+    {
         // Nothing is published, so this is §3's failure edge: the local copy is kept and
         // the sandbox stays stopped. The capture-failure exit above follows the same rule
         // (ADR 0008 decision 6): a failed snapshot never restarts the guest.

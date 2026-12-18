@@ -21,7 +21,7 @@ import fcntl, json, os, secrets, signal, socket, subprocess, sys, tempfile, time
 MODE = os.environ["MODE"]
 W = os.environ.get("CASTELLAN_GATE_DIR") or os.path.expanduser("~/castellan-work/castellan-image")
 S = os.path.expanduser("~/castellan-storage-spike")
-TEST = "cargo test --locked --release --no-fail-fast -- --include-ignored --nocapture"
+TEST = "cargo test --locked --release --no-fail-fast -- --include-ignored --nocapture --test-threads=1"
 
 def sh(cmd, env=None, limit=3600):
     print("+ " + cmd, flush=True)

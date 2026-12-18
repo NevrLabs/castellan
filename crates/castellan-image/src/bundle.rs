@@ -58,7 +58,10 @@ impl PlatformMeta {
             )));
         }
         if !valid_name(&self.kernel_name)
-            || matches!(self.kernel_name.as_str(), "root.raw" | "platform.json")
+            || matches!(
+                self.kernel_name.as_str(),
+                "root.raw" | "platform.json" | "branch-identity.json"
+            )
         {
             return Err(Error::new("invalid or reserved kernel_name"));
         }

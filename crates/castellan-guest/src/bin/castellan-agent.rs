@@ -1,23 +1,57 @@
 //! The guest agent shipped inside every isolate.
 //!
 //! ```text
-//! castellan-agent [--port N]      # or CASTELLAN_GUEST_PORT, default 1024
+//! castellan-agent [--port N]
+//!                 [--machine-id-path PATH --agent-identity-path PATH]
 //! ```
 //!
-//! Listens on AF_VSOCK and serves one node connection at a time. The hooks have no real
-//! implementation in A0: identity reset's consumer is A3's branch path, and quiesce's is
-//! `fs-quiesced` capture. They refuse rather than pretend.
+//! Environment equivalents: `CASTELLAN_GUEST_PORT` (default `1024`), `CASTELLAN_MACHINE_ID_PATH`,
+//! and `CASTELLAN_AGENT_IDENTITY_PATH`.
+//!
+//! Listens on AF_VSOCK and serves one node connection at a time. When both identity paths are
+//! configured, `RESET_IDENTITY` uses [`castellan_guest::server::FileIdentityHooks`] (ADR 0011,
+//! O5); when omitted, hooks stay [`castellan_guest::server::Unwired`]. `QUIESCE` stays
+//! `UNIMPLEMENTED` until `fs-quiesced` exists.
 
 #[cfg(target_os = "linux")]
 fn main() {
-    use castellan_guest::server::{Policy, Unwired, serve};
+    use castellan_guest::proto::QuiesceAction;
+    use castellan_guest::server::{FileIdentityHooks, GuestHooks, Policy, Refusal, Unwired, serve};
     use castellan_guest::vsock;
+    use std::path::PathBuf;
     use std::time::Duration;
+
+    enum AgentHooks {
+        Unwired(Unwired),
+        File(FileIdentityHooks),
+    }
+
+    impl GuestHooks for AgentHooks {
+        fn reset_identity(&self) -> Result<(), Refusal> {
+            match self {
+                AgentHooks::Unwired(h) => h.reset_identity(),
+                AgentHooks::File(h) => h.reset_identity(),
+            }
+        }
+
+        fn quiesce(&self, action: QuiesceAction) -> Result<(), Refusal> {
+            match self {
+                AgentHooks::Unwired(h) => h.quiesce(action),
+                AgentHooks::File(h) => h.quiesce(action),
+            }
+        }
+    }
 
     let mut port = std::env::var("CASTELLAN_GUEST_PORT")
         .ok()
         .and_then(|p| p.parse::<u32>().ok())
         .unwrap_or(1024);
+    let mut machine_id_path = std::env::var_os("CASTELLAN_MACHINE_ID_PATH")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let mut agent_identity_path = std::env::var_os("CASTELLAN_AGENT_IDENTITY_PATH")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--port" {
@@ -28,11 +62,55 @@ fn main() {
                     std::process::exit(2);
                 }
             }
+        } else if arg == "--machine-id-path" {
+            match args.next() {
+                Some(p) if !p.is_empty() => machine_id_path = Some(PathBuf::from(p)),
+                _ => {
+                    eprintln!("castellan-agent: --machine-id-path needs a path");
+                    std::process::exit(2);
+                }
+            }
+        } else if arg == "--agent-identity-path" {
+            match args.next() {
+                Some(p) if !p.is_empty() => agent_identity_path = Some(PathBuf::from(p)),
+                _ => {
+                    eprintln!("castellan-agent: --agent-identity-path needs a path");
+                    std::process::exit(2);
+                }
+            }
         } else {
             eprintln!("castellan-agent: unknown argument {arg:?}");
             std::process::exit(2);
         }
     }
+
+    let hooks = match (machine_id_path, agent_identity_path) {
+        (Some(m), Some(a)) => {
+            let valid = |p: &std::path::Path| {
+                p.is_absolute()
+                    && !p
+                        .components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir))
+            };
+            if !valid(&m) || !valid(&a) || m == a {
+                eprintln!(
+                    "castellan-agent: identity paths must be distinct absolute paths without '..'"
+                );
+                std::process::exit(2);
+            }
+            AgentHooks::File(FileIdentityHooks {
+                machine_id_path: m,
+                agent_identity_path: a,
+            })
+        }
+        (None, None) => AgentHooks::Unwired(Unwired),
+        _ => {
+            eprintln!(
+                "castellan-agent: both --machine-id-path and --agent-identity-path must be set together"
+            );
+            std::process::exit(2);
+        }
+    };
 
     let listener = match vsock::Listener::bind(port) {
         Ok(l) => l,
@@ -43,7 +121,6 @@ fn main() {
     };
     eprintln!("castellan-agent: listening on vsock port {port}");
 
-    let hooks = Unwired;
     let policy = Policy::default();
     loop {
         let mut conn = match listener.accept() {

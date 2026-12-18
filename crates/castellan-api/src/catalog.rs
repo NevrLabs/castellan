@@ -14,9 +14,9 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use tokio_postgres::{Client, NoTls, Transaction};
 
-use crate::{Error, Result, Status, now_ms};
+use crate::{Consistency, Error, Result, Status, now_ms};
 
-pub const SCHEMA_VERSION: i32 = 3;
+pub const SCHEMA_VERSION: i32 = 4;
 
 /// Session advisory-lock key: one `serve` per catalog. Arbitrary but stable ("CASTELLA").
 const INSTANCE_LOCK_KEY: i64 = 0x4341_5354_454c_4c41;
@@ -27,6 +27,8 @@ const DDL: &str = concat!(
     include_str!("../migrations/0002_approvals_leases.sql"),
     "\n",
     include_str!("../migrations/0003_image_publication.sql"),
+    "\n",
+    include_str!("../migrations/0004_snapshot_consistency.sql"),
 );
 
 /// The exact shape this build writes. Startup compares it with the live catalog, so a
@@ -77,6 +79,25 @@ const EXPECTED_COLUMNS: &[(&str, &[&str])] = &[
             "source_snapshot_id",
             "publication_approval_id",
             "published_by",
+        ],
+    ),
+    (
+        "image_provenance",
+        &[
+            "tenant_id",
+            "image_id",
+            "generation_id",
+            "root_repo_snapshot_id",
+            "root_sha256",
+            "root_size_bytes",
+            "platform_repo_snapshot_id",
+            "platform_sha256",
+            "platform_size_bytes",
+            "base_squashfs_sha256",
+            "kernel_sha256",
+            "operator_confirmation",
+            "published_by_name",
+            "secrets_warning_acknowledged",
         ],
     ),
     (
@@ -145,8 +166,20 @@ const EXPECTED_COLUMNS: &[(&str, &[&str])] = &[
             "sandbox_id",
             "name",
             "state",
+            "consistency",
             "created_by",
             "created_at",
+        ],
+    ),
+    (
+        "snapshot_member",
+        &[
+            "tenant_id",
+            "snapshot_id",
+            "member_kind",
+            "repo_snapshot_id",
+            "sha256",
+            "size_bytes",
         ],
     ),
     ("tenant", &["id", "name", "created_at"]),
@@ -205,6 +238,7 @@ pub struct Snapshot {
     pub id: String,
     pub sandbox_id: String,
     pub name: String,
+    pub consistency: Consistency,
     pub created_at: i64,
 }
 
@@ -477,7 +511,29 @@ impl Db {
                                 where conname = 'publication_approval_snapshot_fk'
                                   and contype = 'f'
                                   and conrelid = 'publication_approval'::regclass
-                                  and confrelid = 'snapshot'::regclass)",
+                                  and confrelid = 'snapshot'::regclass)
+                    and exists (select 1 from information_schema.columns
+                                where table_schema = 'public' and table_name = 'snapshot'
+                                  and column_name = 'consistency'
+                                  and is_nullable = 'NO'
+                                  and column_default is null)
+                    and exists (select 1 from pg_constraint
+                                where conname = 'snapshot_consistency_check'
+                                  and contype = 'c'
+                                  and conrelid = 'snapshot'::regclass
+                                  and pg_get_constraintdef(oid) like '%stopped%'
+                                  and pg_get_constraintdef(oid) like '%fs-quiesced%'
+                                  and pg_get_constraintdef(oid) like '%crash%')
+                    and exists (select 1 from pg_constraint
+                                where conname = 'snapshot_member_snapshot_fk'
+                                  and contype = 'f'
+                                  and conrelid = 'snapshot_member'::regclass
+                                  and confrelid = 'snapshot'::regclass)
+                    and exists (select 1 from pg_constraint
+                                where conname = 'image_provenance_image_fk'
+                                  and contype = 'f'
+                                  and conrelid = 'image_provenance'::regclass
+                                  and confrelid = 'image'::regclass)",
                 &[],
             )
             .await
@@ -485,7 +541,9 @@ impl Db {
             .get(0);
         if !gated {
             return Err(Error::Schema(
-                "catalog version 3 does not enforce the approval and publication gates (approval_id not null, sandbox_approval_fk, approval_widened_by_fk, image_publication_approval_fk, image_publication_fields_consistent); refusing"
+                "catalog version 4 does not enforce sandbox.approval_id not null, \
+                 sandbox_approval_fk, approval_widened_by_fk, image_publication_approval_fk, \
+                 or snapshot_consistency_check; refusing"
                     .into(),
             ));
         }
@@ -786,8 +844,9 @@ impl Db {
             };
         }
         tx.execute(
-            "insert into snapshot (id, tenant_id, sandbox_id, name, state, created_by, created_at)
-             values ($1, $2, $3, $4, 'pending', $5, $6)",
+            "insert into snapshot
+               (id, tenant_id, sandbox_id, name, state, consistency, created_by, created_at)
+             values ($1, $2, $3, $4, 'pending', 'crash', $5, $6)",
             &[&id, &tenant, &sandbox_id, &name, &principal, &now],
         )
         .await
@@ -796,14 +855,20 @@ impl Db {
         Ok(Reserve::New)
     }
 
-    /// The capture succeeded: the generation becomes visible.
-    pub async fn commit_snapshot(&self, tenant: &str, id: &str) -> Result<()> {
+    /// The capture succeeded: the generation becomes visible with the backend-observed
+    /// consistency level (BUILD-MAP P7b; the guest can never raise this level).
+    pub async fn commit_snapshot(
+        &self,
+        tenant: &str,
+        id: &str,
+        consistency: Consistency,
+    ) -> Result<()> {
         let client = self.client.lock().await;
         let changed = client
             .execute(
-                "update snapshot set state = 'committed'
+                "update snapshot set state = 'committed', consistency = $3
                  where tenant_id = $1 and id = $2 and state = 'pending'",
-                &[&tenant, &id],
+                &[&tenant, &id, &consistency.as_str()],
             )
             .await
             .map_err(db)?;
@@ -1008,18 +1073,25 @@ impl Db {
         let client = self.client.lock().await;
         let row = client
             .query_opt(
-                "select id, sandbox_id, name, created_at from snapshot
+                "select id, sandbox_id, name, consistency, created_at from snapshot
                  where tenant_id = $1 and id = $2 and state = 'committed'",
                 &[&tenant, &id],
             )
             .await
             .map_err(db)?;
-        Ok(row.map(|r| Snapshot {
-            id: r.get(0),
-            sandbox_id: r.get(1),
-            name: r.get(2),
-            created_at: r.get(3),
-        }))
+        row.map(|r| -> Result<Snapshot> {
+            let level: String = r.get(3);
+            let consistency = Consistency::parse(&level)
+                .ok_or_else(|| Error::Db(format!("unknown consistency level {level:?}")))?;
+            Ok(Snapshot {
+                id: r.get(0),
+                sandbox_id: r.get(1),
+                name: r.get(2),
+                consistency,
+                created_at: r.get(4),
+            })
+        })
+        .transpose()
     }
 
     pub async fn leases(&self, tenant: &str, limit: i64, after: After<'_>) -> Result<Vec<Lease>> {
@@ -1774,6 +1846,248 @@ impl Db {
         .map_err(db)?;
         tx.commit().await.map_err(db)?;
         Ok(())
+    }
+    /// Atomically apply a validated interim file catalog into Postgres inside one transaction
+    /// (BUILD-MAP M11). Carries images + `image_provenance`, distinct original creator principals,
+    /// historical `destroyed` isolate rows, committed snapshots + `snapshot_member` rows (root +
+    /// platform), and `branch` provenance edges. Refuses if the tenant ID or name already exists;
+    /// rolls back cleanly on any mid-transaction failure without touching the interim file on disk.
+    pub(crate) async fn apply_interim_migration(
+        &self,
+        payload: &crate::migrate::MigrationPayload,
+        now: i64,
+    ) -> Result<(usize, usize, usize, usize)> {
+        let mut client = self.client.lock().await;
+        let tx = client.transaction().await.map_err(db)?;
+
+        let exists: bool = tx
+            .query_one(
+                "select exists (select 1 from tenant where id = $1 or name = $2)",
+                &[&payload.tenant_id, &payload.tenant_name],
+            )
+            .await
+            .map_err(db)?
+            .get(0);
+        if exists {
+            return Err(Error::Conflict("tenant_already_exists"));
+        }
+
+        tx.execute(
+            "insert into tenant (id, name, created_at) values ($1, $2, $3)",
+            &[&payload.tenant_id, &payload.tenant_name, &now],
+        )
+        .await
+        .map_err(db)?;
+
+        tx.execute(
+            "insert into principal (id, tenant_id, kind, name, created_at)
+             values ($1, $2, 'human', $3, $4)",
+            &[
+                &payload.operator_id,
+                &payload.tenant_id,
+                &payload.operator_name,
+                &now,
+            ],
+        )
+        .await
+        .map_err(db)?;
+
+        tx.execute(
+            "insert into token (id, tenant_id, principal_id, hash, issued_by, created_at)
+             values ($1, $2, $3, $4, $3, $5)",
+            &[
+                &payload.token_id,
+                &payload.tenant_id,
+                &payload.operator_id,
+                &payload.token_hash,
+                &now,
+            ],
+        )
+        .await
+        .map_err(db)?;
+
+        // Preserve original snapshot creator identities as distinct historical human principals.
+        let mut creator_id_by_name: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        for creator_name in &payload.creator_names {
+            let pid = format!("pr-mig-src-{}", crate::random_hex(6));
+            tx.execute(
+                "insert into principal (id, tenant_id, kind, name, created_at)
+                 values ($1, $2, 'human', $3, $4)",
+                &[&pid, &payload.tenant_id, creator_name, &now],
+            )
+            .await
+            .map_err(db)?;
+            creator_id_by_name.insert(creator_name.clone(), pid);
+        }
+
+        for img in &payload.images {
+            tx.execute(
+                "insert into image (id, tenant_id, name, created_at) values ($1, $2, $3, $4)",
+                &[&img.id, &payload.tenant_id, &img.name, &img.published_at_ms],
+            )
+            .await
+            .map_err(db)?;
+            tx.execute(
+                "insert into image_provenance
+                   (tenant_id, image_id, generation_id,
+                    root_repo_snapshot_id, root_sha256, root_size_bytes,
+                    platform_repo_snapshot_id, platform_sha256, platform_size_bytes,
+                    base_squashfs_sha256, kernel_sha256,
+                    operator_confirmation, published_by_name, secrets_warning_acknowledged)
+                 values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+                &[
+                    &payload.tenant_id,
+                    &img.id,
+                    &img.generation_id,
+                    &img.root_repo_snapshot_id,
+                    &img.root_sha256,
+                    &img.root_size_bytes,
+                    &img.platform_repo_snapshot_id,
+                    &img.platform_sha256,
+                    &img.platform_size_bytes,
+                    &img.base_squashfs_sha256,
+                    &img.kernel_sha256,
+                    &img.operator_confirmation,
+                    &img.published_by_name,
+                    &img.secrets_warning_acknowledged,
+                ],
+            )
+            .await
+            .map_err(db)?;
+        }
+
+        // Historical revoked migration approvals (one per image referenced by migrated isolates)
+        // satisfy `sandbox.approval_id NOT NULL` structurally while granting zero live creates.
+        let mut approval_by_image: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        for img_name in &payload.needed_approval_images {
+            let img_id = payload
+                .image_id_by_name
+                .get(img_name)
+                .ok_or(Error::BadRequest("interim_catalog_invalid"))?;
+            let apr_id = format!("apr-mig-{}", crate::random_hex(6));
+            tx.execute(
+                "insert into approval
+                   (id, tenant_id, issued_by, image_id, resource_class, max_ttl_seconds,
+                    max_concurrent, max_lifetime, expires_at, revoked_at, created_at)
+                 values ($1, $2, $3, $4, 'default', 1, 1, 1, $5, $5, $5)",
+                &[
+                    &apr_id,
+                    &payload.tenant_id,
+                    &payload.operator_id,
+                    img_id,
+                    &now,
+                ],
+            )
+            .await
+            .map_err(db)?;
+            approval_by_image.insert(img_name.clone(), apr_id);
+        }
+
+        for (iso_id, img_name) in &payload.isolate_image {
+            let img_id = payload
+                .image_id_by_name
+                .get(img_name)
+                .ok_or(Error::BadRequest("interim_catalog_invalid"))?;
+            let apr_id = approval_by_image
+                .get(img_name)
+                .ok_or(Error::BadRequest("interim_catalog_invalid"))?;
+            tx.execute(
+                "insert into sandbox
+                   (id, tenant_id, image_id, kind, status, created_by, created_at, updated_at, approval_id)
+                 values ($1, $2, $3, 'ephemeral', 'destroyed', $4, $5, $5, $6)",
+                &[
+                    iso_id,
+                    &payload.tenant_id,
+                    img_id,
+                    &payload.operator_id,
+                    &now,
+                    apr_id,
+                ],
+            )
+            .await
+            .map_err(db)?;
+        }
+
+        let mut members_inserted = 0usize;
+        for snap in &payload.snapshots {
+            let creator_pid = creator_id_by_name
+                .get(&snap.created_by_name)
+                .unwrap_or(&payload.operator_id);
+            tx.execute(
+                "insert into snapshot
+                   (id, tenant_id, sandbox_id, name, state, consistency, created_by, created_at)
+                 values ($1, $2, $3, $4, 'committed', $5, $6, $7)",
+                &[
+                    &snap.id,
+                    &payload.tenant_id,
+                    &snap.isolate_id,
+                    &snap.name,
+                    &snap.consistency,
+                    creator_pid,
+                    &snap.created_at_ms,
+                ],
+            )
+            .await
+            .map_err(db)?;
+
+            for (kind, repo_id, sha256, size_bytes) in [
+                (
+                    "root",
+                    &snap.root_repo_snapshot_id,
+                    &snap.root_sha256,
+                    &snap.root_size_bytes,
+                ),
+                (
+                    "platform",
+                    &snap.platform_repo_snapshot_id,
+                    &snap.platform_sha256,
+                    &snap.platform_size_bytes,
+                ),
+            ] {
+                tx.execute(
+                    "insert into snapshot_member
+                       (tenant_id, snapshot_id, member_kind, repo_snapshot_id, sha256, size_bytes)
+                     values ($1, $2, $3, $4, $5, $6)",
+                    &[
+                        &payload.tenant_id,
+                        &snap.id,
+                        &kind,
+                        repo_id,
+                        sha256,
+                        size_bytes,
+                    ],
+                )
+                .await
+                .map_err(db)?;
+                members_inserted += 1;
+            }
+        }
+
+        for br in &payload.branches {
+            tx.execute(
+                "insert into branch (id, tenant_id, snapshot_id, sandbox_id, created_at)
+                 values ($1, $2, $3, $4, $5)",
+                &[
+                    &br.id,
+                    &payload.tenant_id,
+                    &br.source_snapshot_id,
+                    &br.isolate_id,
+                    &br.created_at_ms,
+                ],
+            )
+            .await
+            .map_err(db)?;
+        }
+
+        tx.commit().await.map_err(db)?;
+        Ok((
+            payload.images.len(),
+            payload.snapshots.len(),
+            members_inserted,
+            payload.branches.len(),
+        ))
     }
 }
 
