@@ -65,6 +65,17 @@ pub fn router_with(db: Db, adapter: Arc<dyn Adapter>, deadline: Duration) -> Rou
             "/v1/approvals/{id}",
             patch(widen_approval).delete(revoke_approval),
         )
+        .route(
+            "/v1/approvals/publications",
+            post(mint_publication_approval),
+        )
+        .route(
+            "/v1/approvals/publications/{id}",
+            delete(revoke_publication_approval),
+        )
+        .route("/v1/images", get(list_images))
+        .route("/v1/images/publish", post(publish_image))
+        .route("/v1/images/{id}", delete(delete_image))
         .route("/v1/sandboxes", post(create_sandbox).get(list_sandboxes))
         .route(
             "/v1/sandboxes/{id}",
@@ -1673,6 +1684,159 @@ fn refuse_agent(principal: &Principal) -> Result<()> {
         return Err(Error::Forbidden("agent_cannot_approve"));
     }
     Ok(())
+}
+
+fn valid_image_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && !matches!(name, "." | "..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && b != b'/' && b != b'\\' && b != b',')
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublicationApprovalBody {
+    snapshot_id: String,
+    image_name: String,
+    secrets_warning_acknowledged: bool,
+    expires_at: i64,
+}
+
+/// Human-only grant authorising publication of one committed snapshot as a named image.
+/// Concept §9: requires explicit retained-secrets warning acknowledgment and bounded expiry.
+async fn mint_publication_approval(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    body: Bytes,
+) -> Result<Response> {
+    refuse_agent(&principal)?;
+    let body: PublicationApprovalBody = parse(&body)?;
+    if !valid_image_name(&body.image_name) {
+        return Err(Error::BadRequest("invalid_image_name"));
+    }
+    if !body.secrets_warning_acknowledged {
+        return Err(Error::BadRequest("secrets_warning_required"));
+    }
+    let now = state.db.now()?;
+    if body.expires_at <= now {
+        return Err(Error::BadRequest("expiry_in_the_past"));
+    }
+    let max_expiry = now.saturating_add(crate::APPROVAL_MAX_TTL_SECONDS * 1000);
+    if body.expires_at > max_expiry {
+        return Err(Error::BadRequest("approval_ttl_too_large"));
+    }
+    let grant = state
+        .db
+        .mint_publication_approval(
+            &principal.tenant_id,
+            &principal.id,
+            &body.snapshot_id,
+            &body.image_name,
+            body.expires_at,
+        )
+        .await?;
+    Ok((StatusCode::CREATED, Json(grant)).into_response())
+}
+
+async fn revoke_publication_approval(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    refuse_agent(&principal)?;
+    match state
+        .db
+        .revoke_publication_approval(&principal.tenant_id, &id)
+        .await?
+    {
+        Revoked::Unknown => Err(Error::NotFound),
+        Revoked::Now | Revoked::Already => Ok(Json(json!({ "id": id, "revoked": true }))),
+    }
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct PublishImageBody {
+    snapshot_id: String,
+    name: String,
+    #[serde(default)]
+    approval: Option<String>,
+}
+
+/// Publish a committed snapshot as a named image by consuming a human publication approval.
+/// Idempotent: replays the published image if the same key/body already succeeded.
+async fn publish_image(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response> {
+    let key = idem_key(&headers)?;
+    let body: PublishImageBody = parse(&body)?;
+    if !valid_image_name(&body.name) {
+        return Err(Error::BadRequest("invalid_image_name"));
+    }
+    let op = operation("POST", "/v1/images/publish");
+    let fp = fingerprint(&body)?;
+    let id = format!("img-{}", crate::random_hex(8));
+    match state
+        .db
+        .publish_image(
+            &principal.tenant_id,
+            &principal.id,
+            &key,
+            &op,
+            &fp,
+            &id,
+            &body.snapshot_id,
+            &body.name,
+            body.approval.as_deref(),
+        )
+        .await?
+    {
+        Reserve::Replay(prior) => {
+            let img = state
+                .db
+                .image(&principal.tenant_id, &prior)
+                .await?
+                .ok_or(Error::NotFound)?;
+            Ok((StatusCode::OK, Json(img)).into_response())
+        }
+        Reserve::New => {
+            let img = state
+                .db
+                .image(&principal.tenant_id, &id)
+                .await?
+                .ok_or(Error::NotFound)?;
+            Ok((StatusCode::CREATED, Json(img)).into_response())
+        }
+    }
+}
+
+async fn list_images(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Query(paging): Query<Paging>,
+) -> Result<Json<Vec<crate::catalog::ImageRow>>> {
+    let cursor = paging.after()?;
+    Ok(Json(
+        state
+            .db
+            .images(&principal.tenant_id, paging.limit(), after(&cursor))
+            .await?,
+    ))
+}
+
+async fn delete_image(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    refuse_agent(&principal)?;
+    state.db.delete_image(&principal.tenant_id, &id).await?;
+    Ok(Json(json!({ "id": id, "deleted": true })))
 }
 
 /// One check per non-trivial branch: the per-request deadline actually fires.
