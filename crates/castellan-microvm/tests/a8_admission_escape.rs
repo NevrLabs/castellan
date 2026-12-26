@@ -86,6 +86,39 @@ fn memory_admission_admits_3_concurrent_isolates_and_refuses_stale_missing_or_ov
         .rule,
         "invalid_meminfo"
     );
+    // Two valid MemAvailable lines must ALSO be refused as duplicate (MINOR-3).
+    assert_eq!(
+        adm.admit(
+            "iso-bad-dup-valid",
+            1024 * 1024,
+            TelemetrySample {
+                captured_at_ms: t0,
+                meminfo_text:
+                    "MemTotal: 16777216 kB\nMemAvailable: 12582912 kB\nMemAvailable: 12582912 kB\n",
+                psi_memory_text: SAMPLE_PSI_QUIET,
+            },
+            t0 + 100,
+        )
+        .unwrap_err()
+        .rule,
+        "invalid_meminfo"
+    );
+    // Duplicate PSI `some` line must be refused (MINOR-4).
+    assert_eq!(
+        adm.admit(
+            "iso-bad-dup-psi",
+            1024 * 1024,
+            TelemetrySample {
+                captured_at_ms: t0,
+                meminfo_text: SAMPLE_MEMINFO_12G,
+                psi_memory_text: "some avg10=0.50 avg60=0.40 avg300=0.30 total=1000\nsome avg10=0.10 avg60=0.10 avg300=0.10 total=100\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+            },
+            t0 + 100,
+        )
+        .unwrap_err()
+        .rule,
+        "invalid_memory_psi"
+    );
     assert_eq!(
         adm.admit(
             "iso-bad-psi-sign",
@@ -205,6 +238,22 @@ fn escape_checklist_verifies_3_concurrent_isolates_and_refuses_every_violation()
         clean_isolate("iso-3", "tn-a", 10003, 10003, 103, &[101, 102]),
     ];
     verify_concurrent_batch(&batch, &host, 3, NetworkPhase::PreA5NicLess).unwrap();
+
+    // MINOR-5: empty HostIdentitySet cannot make the host-ID check vacuous.
+    assert_eq!(
+        verify_concurrent_batch(
+            &batch,
+            &HostIdentitySet {
+                host_uids: vec![],
+                host_gids: vec![],
+            },
+            3,
+            NetworkPhase::PreA5NicLess,
+        )
+        .unwrap_err()
+        .rule,
+        "escape_empty_host_identity_set"
+    );
 
     // M6: vacuous min_concurrent == 0 refused.
     assert_eq!(

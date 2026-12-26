@@ -1013,6 +1013,58 @@ CASES = {
             '                "update approval set revoked_at = $3\n                 where ($1::text is not null) and id = $2 and revoked_at is null",\n',
         )
     ],
+    # A7 B1: drop the persistent-resume recovery pass in reconcile_startup so an interrupted
+    # resume falls through into the generic creating -> failed pass.
+    "a7-b1-reconcile-resume": [
+        (
+            "src/catalog.rs",
+            "            \"update sandbox set status = 'parked', updated_at = $1\n"
+            "             where kind = 'persistent'\n"
+            "               and status = 'creating'\n"
+            "               and exists (\n"
+            "                 select 1 from snapshot sn\n"
+            "                 where sn.tenant_id = sandbox.tenant_id and sn.sandbox_id = sandbox.id and sn.state = 'committed'\n"
+            "               )\",",
+            "            \"update sandbox set status = 'parked', updated_at = $1 where false\",",
+        )
+    ],
+    # A7 M2: hardcode Status::Stopped on stop-failure rollback in park_now, misreporting a
+    # still-running sandbox as stopped.
+    "a7-m2-rollback-status": [
+        (
+            "src/http.rs",
+            "    let stop_restore = if prior_status == Status::Stopped {\n"
+            "        Status::Stopped\n"
+            "    } else {\n"
+            "        Status::Running\n"
+            "    };",
+            "    let _ = prior_status;\n    let stop_restore = Status::Stopped;",
+        )
+    ],
+    # A7 M3: drop the per-isolate lock check in sweep_orphan_guests_with_gate so an orphan sweep
+    # can race an in-flight resume and destroy its guest.
+    "a7-m3-sweep-lock": [
+        (
+            "src/http.rs",
+            "        let Some(_iso_lock) = gate.try_lock_isolate(&entry.sandbox_id) else {\n"
+            "            continue;\n"
+            "        };",
+            "        let _ = &gate;",
+        )
+    ],
+    # A7 M8: bypass approval_still_active so resume can switch away from an active approval and
+    # refund its lifetime slot.
+    "a7-m8-approval-still-active": [
+        (
+            "src/catalog.rs",
+            "                if orig_rev.is_none() && orig_exp > now {\n"
+            "                    return Err(Error::Conflict(\"approval_still_active\"));\n"
+            "                }",
+            "                if false && orig_rev.is_none() && orig_exp > now {\n"
+            "                    return Err(Error::Conflict(\"approval_still_active\"));\n"
+            "                }",
+        )
+    ],
 }
 
 

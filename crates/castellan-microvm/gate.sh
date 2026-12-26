@@ -56,6 +56,8 @@ def sh(cmd, limit=1800):
 
 def cross():
     """One musl build. Missing toolchain is a failure, never a pass."""
+    if sys.platform == "linux":
+        return sh("cargo build --locked --release --target x86_64-unknown-linux-musl")
     if subprocess.call("command -v cargo-zigbuild >/dev/null 2>&1", shell=True) != 0:
         print("cross=SKIPPED: cargo-zigbuild not installed (this gate fails, it does not pass)", flush=True)
         return 1
@@ -88,8 +90,7 @@ with open(os.path.expanduser("~/.cache/hermes-verification.lock")) as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
     print("mode=%s" % MODE, flush=True)
     try:
-        rc = sh("date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && "
-                "cargo-zigbuild --version 2>/dev/null; zig version 2>/dev/null; true")
+        rc = sh("date -u && uname -sm && rustc -vV && cargo -V")
         if not rc and MODE in ("gate", "red"):
             rc = sh("shasum -a 256 " + INPUTS)
         # rsync preserves the sender's mtime, which can be older than this host's build outputs

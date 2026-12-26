@@ -182,16 +182,38 @@ fn parse_psi_line(rest: &str) -> Option<(u32, u32, u32)> {
 }
 
 /// Parse Linux `/proc/pressure/memory` (`some ...` and `full ...`). Fails closed if either line
-/// is missing or malformed.
+/// is missing, duplicated, or malformed.
 pub fn parse_memory_psi(text: &str) -> Result<MemoryPsi, Refusal> {
     let mut some: Option<(u32, u32, u32)> = None;
     let mut full: Option<(u32, u32, u32)> = None;
     for line in text.lines() {
         let trimmed = line.trim();
         if let Some(rest) = trimmed.strip_prefix("some ") {
-            some = parse_psi_line(rest);
+            let parsed = parse_psi_line(rest).ok_or_else(|| {
+                Refusal::new(
+                    "missing_memory_psi",
+                    "invalid 'some' line in /proc/pressure/memory",
+                )
+            })?;
+            if some.replace(parsed).is_some() {
+                return Err(Refusal::new(
+                    "invalid_memory_psi",
+                    "duplicate 'some' line in /proc/pressure/memory",
+                ));
+            }
         } else if let Some(rest) = trimmed.strip_prefix("full ") {
-            full = parse_psi_line(rest);
+            let parsed = parse_psi_line(rest).ok_or_else(|| {
+                Refusal::new(
+                    "missing_memory_psi",
+                    "invalid 'full' line in /proc/pressure/memory",
+                )
+            })?;
+            if full.replace(parsed).is_some() {
+                return Err(Refusal::new(
+                    "invalid_memory_psi",
+                    "duplicate 'full' line in /proc/pressure/memory",
+                ));
+            }
         }
     }
     let (some_avg10_bp, some_avg60_bp, some_avg300_bp) = some.ok_or_else(|| {

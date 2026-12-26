@@ -108,7 +108,7 @@ impl AdapterGate {
 
     /// Acquire ONLY the per-isolate lock (bypasses the global user saturation semaphore). Used
     /// by orphan-guest sweeps and internal lifecycle fencing so cleanup never races `resume`.
-    fn try_lock_isolate(&self, sandbox_id: &str) -> Option<IsolateLock> {
+    pub fn try_lock_isolate(&self, sandbox_id: &str) -> Option<IsolateLock> {
         let mut busy = self.isolates.lock().unwrap_or_else(|e| e.into_inner());
         if busy.insert(sandbox_id.to_string()) {
             Some(IsolateLock {
@@ -136,7 +136,7 @@ impl Drop for AdapterPermit {
     }
 }
 
-struct IsolateLock {
+pub struct IsolateLock {
     isolates: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     sandbox_id: String,
 }
@@ -177,8 +177,19 @@ pub fn router_with(db: Db, adapter: Arc<dyn Adapter>, deadline: Duration) -> Rou
 /// Build the HTTP router with explicit deadline, adapter concurrency cap (P7a), and persistent
 /// isolate switch (A7).
 pub fn router_with_config(db: Db, adapter: Arc<dyn Adapter>, cfg: RouterConfig) -> Router {
+    router_and_gate_with_config(db, adapter, cfg).0
+}
+
+/// Same as [`router_with_config`], returning the shared [`AdapterGate`] so callers (and tests)
+/// can run [`sweep_orphan_guests_with_gate`] synchronized with live HTTP operations (M3).
+pub fn router_and_gate_with_config(
+    db: Db,
+    adapter: Arc<dyn Adapter>,
+    cfg: RouterConfig,
+) -> (Router, Arc<AdapterGate>) {
     let gate = Arc::new(AdapterGate::new(cfg.max_adapter_inflight));
-    router_with_gate(db, adapter, gate, cfg)
+    let app = router_with_gate(db, adapter, gate.clone(), cfg);
+    (app, gate)
 }
 
 fn router_with_gate(
@@ -653,7 +664,7 @@ pub async fn sweep_orphan_guests_with(
 /// Postgres status and holds it across `adapter.destroy`, preventing any race against an
 /// in-flight `park` or `resume` on the same sandbox ID (closes M3), and uses `entry.tenant`
 /// from [`crate::adapter::InventoryEntry`] when a guest has no catalog row (closes M4).
-async fn sweep_orphan_guests_with_gate(
+pub async fn sweep_orphan_guests_with_gate(
     db: &Db,
     adapter: Arc<dyn Adapter>,
     gate: &AdapterGate,

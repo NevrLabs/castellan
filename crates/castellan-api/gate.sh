@@ -100,6 +100,7 @@ def tests():
                     server.wait()
             print("throwaway Postgres stopped; private run directory will be removed", flush=True)
 
+LINUX = sys.platform == "linux"
 LOCKFILE = "test -f Cargo.lock || cargo generate-lockfile"
 STEPS = {
     "prepare": ["cargo fmt", tests,
@@ -112,7 +113,8 @@ STEPS = {
     "gate": ["cargo fmt --check",
              "cargo clippy --locked --all-targets -- -D warnings",
              tests,
-             "cargo zigbuild --locked --release --target x86_64-unknown-linux-gnu"],
+             ("cargo build" if LINUX else "cargo zigbuild") +
+             " --locked --release --target x86_64-unknown-linux-gnu"],
 }[MODE]
 
 rc = 0
@@ -122,14 +124,14 @@ with open(os.path.expanduser("~/.cache/hermes-verification.lock")) as lock:
     signal.alarm(0)
     print("mode=%s" % MODE, flush=True)
     try:
-        rc = sh("date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && "
-                "cargo-zigbuild --version && zig version && pg_ctl --version")
+        platform = "uname -sm" if LINUX else "sw_vers -productVersion && uname -m && cargo-zigbuild --version && zig version"
+        rc = sh(f"date -u && {platform} && rustc -vV && cargo -V && pg_ctl --version")
         if not rc and MODE != "gate":
             # The gate itself is --locked and must not create a lock file.
             rc = sh(LOCKFILE)
         if not rc:
             rc = sh("shasum -a 256 Cargo.toml Cargo.lock src/*.rs tests/*.rs "
-                    "migrations/*.sql gate.sh red.py")
+                    "migrations/*.sql gate.sh red.py red_a7.py")
         for step in STEPS:
             if rc:
                 break

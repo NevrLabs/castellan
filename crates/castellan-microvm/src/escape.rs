@@ -86,6 +86,12 @@ pub fn verify_escape_checklist(
     }
 
     // 1. Unprivileged jailer uid/gid (never root 0, never colliding with host IDs).
+    if host_ids.host_uids.is_empty() || host_ids.host_gids.is_empty() {
+        return Err(Refusal::new(
+            "escape_empty_host_identity_set",
+            "HostIdentitySet must contain host uids and gids to prove non-reuse",
+        ));
+    }
     if ev.jailer_uid == 0 || ev.jailer_gid == 0 {
         return Err(Refusal::new(
             "escape_privileged_uid_gid",

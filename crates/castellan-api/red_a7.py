@@ -1,0 +1,40 @@
+"""Run on a disposable checkout after a green API gate, never on the editing host."""
+import os
+from pathlib import Path
+import subprocess
+
+from red import CASES
+
+recovery = "a7_park_and_resume_failures_and_crash_recovery"
+proofs = {
+    "a7-b1-reconcile-resume": (recovery, "interrupted resume must recover to parked"),
+    "a7-m2-rollback-status": (recovery, "failed stop must preserve running"),
+    "a7-m3-sweep-lock": ("a7_resume_concurrency_saturation_and_sweep_exclusion",
+                         "sweep must skip an isolate held by AdapterGate"),
+    "a7-m8-approval-still-active": (
+        "a7_persistent_park_resume_byte_identical_rechecks_concurrent_without_consuming_lifetime",
+        "active approval override must be refused"),
+}
+
+here = Path(__file__).resolve().parent
+if Path(os.environ["CASTELLAN_GATE_DIR"]).resolve() != here or Path.cwd() != here:
+    raise SystemExit("wrong gate directory")
+for case, (test, reason) in proofs.items():
+    print(f"== {case}", flush=True)
+    (file, old, new), = CASES[case]
+    path = Path(file)
+    original = path.read_text()
+    if original.count(old) != 1:
+        raise SystemExit(f"{case}: mutation target moved")
+    try:
+        path.write_text(original.replace(old, new))
+        run = subprocess.run(["bash", "gate.sh", "tests", test], text=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        print(run.stdout, flush=True)
+        lines = run.stdout.splitlines()
+        if (run.returncode != 101 or f"test {test} ... FAILED" not in lines
+                or not any(reason in line and "assertion" in line for line in lines)):
+            raise SystemExit(f"{case}: missing expected assertion failure")
+        print(f"RED {case}: {reason}", flush=True)
+    finally:
+        path.write_text(original)

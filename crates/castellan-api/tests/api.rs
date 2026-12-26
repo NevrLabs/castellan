@@ -7845,7 +7845,11 @@ async fn a7_persistent_park_resume_byte_identical_rechecks_concurrent_without_co
         ),
     )
     .await;
-    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert_eq!(
+        st,
+        StatusCode::CONFLICT,
+        "active approval override must be refused: {body}"
+    );
     assert_eq!(body["error"], "approval_still_active");
 
     // Revoke apr1 -> resume with original approval is REFUSED (`403 approval_revoked`), and
@@ -7903,6 +7907,61 @@ async fn a7_persistent_park_resume_byte_identical_rechecks_concurrent_without_co
             Some(&fx.human),
             Some(json!({ "approval": apr2_id })),
             Some("k-resume-conc-full"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "approval_exhausted");
+
+    // MINOR-2: replacement approval with a DIFFERENT resource class is refused
+    // (`403 approval_wrong_resource_class`), and a replacement approval whose `max_lifetime`
+    // is already exhausted (with `concurrent == 0`) is refused (`409 approval_exhausted`).
+    let (st, body) = send(
+        &app,
+        request(
+            "POST",
+            &format!("/v1/sandboxes/{sb_id}/resume"),
+            Some(&fx.human),
+            Some(json!({ "approval": "apr-gpu" })),
+            Some("k-resume-wrong-class"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], "approval_wrong_resource_class");
+
+    let (st, spent_sb) = create_with(
+        &app,
+        &fx.human,
+        "k-spend-life",
+        Some("apr-life"),
+        None,
+        "default",
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{spent_sb}");
+    let spent_sb_id = id(&spent_sb);
+    // Destroy it so concurrent == 0 while lifetime == 1 (max_lifetime == 1 exhausted).
+    let (st, _) = send(
+        &app,
+        request(
+            "DELETE",
+            &format!("/v1/sandboxes/{spent_sb_id}"),
+            Some(&fx.human),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, body) = send(
+        &app,
+        request(
+            "POST",
+            &format!("/v1/sandboxes/{sb_id}/resume"),
+            Some(&fx.human),
+            Some(json!({ "approval": "apr-life" })),
+            Some("k-resume-life-full"),
         ),
     )
     .await;
@@ -8012,12 +8071,36 @@ async fn a7_park_and_resume_failures_and_crash_recovery() {
     );
 
     // Startup reconciliation MUST restore `parked` (NOT `failed`), release lease, free key.
+    // Also seed a half-booted guest to prove `sweep_orphan_guests` cleans it up (MINOR-6).
+    fake.seed_running_guest("t1", &sb_id);
     db.reconcile_startup().await.unwrap();
     let row = db.sandbox("t1", &sb_id).await.unwrap().unwrap();
     assert_eq!(
         row.status,
         castellan_api::Status::Parked,
         "interrupted resume must recover to parked, not failed"
+    );
+    let client_b1 = raw(&url).await;
+    let released_at: Option<i64> = client_b1
+        .query_one(
+            "select released_at from lease where id = 'ls-b1-crashed'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(
+        released_at.is_some(),
+        "interrupted resume lease must be released by reconcile_startup"
+    );
+    let sweep_b1 = castellan_api::http::sweep_orphan_guests(&db, fake.clone())
+        .await
+        .unwrap();
+    assert_eq!(sweep_b1.seen, 1);
+    assert_eq!(sweep_b1.destroyed, 1);
+    assert!(
+        !fake.exists(&sb_id),
+        "half-booted guest behind recovered parked row must be swept"
     );
     // Retrying with the SAME idempotency key succeeds cleanly now!
     let (st, resumed) = send(
@@ -8093,7 +8176,8 @@ async fn a7_park_and_resume_failures_and_crash_recovery() {
     assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
         db2.sandbox("t1", &sb2_id).await.unwrap().unwrap().status,
-        castellan_api::Status::Running
+        castellan_api::Status::Running,
+        "failed stop must preserve running"
     );
 
     // Park failure on `snapshot` (after `stop` succeeded) -> status becomes `stopped`, guest kept.
@@ -8208,6 +8292,309 @@ async fn a7_park_and_resume_failures_and_crash_recovery() {
     assert_eq!(
         db4.sandbox("t1", &sb4_id).await.unwrap().unwrap().status,
         castellan_api::Status::Parked
+    );
+}
+
+/// MAJOR-1 (M3 + M7): concurrency, global saturation rollback, and orphan-sweep exclusion for
+/// `POST /v1/sandboxes/{id}/resume`:
+/// 1. Two concurrent resumes on the same parked sandbox -> one `200 ready` + one `409 isolate_busy`.
+/// 2. Resume while global adapter concurrency cap is saturated by another sandbox ->
+///    `503 adapter_saturated` and the parked sandbox rolls back cleanly to `parked`.
+/// 3. Shared `AdapterGate` excludes `sweep_orphan_guests_with_gate` from destroying a guest while
+///    its per-isolate lock is held (pre-reserve window AND live concurrent `POST /resume`).
+#[tokio::test]
+async fn a7_resume_concurrency_saturation_and_sweep_exclusion() {
+    // 1. Concurrent resume on the SAME parked sandbox -> 200 ready + 409 isolate_busy.
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new().slow(Duration::from_millis(250)));
+    let db = Db::open(&url).await.unwrap();
+    let fx = seed(&url).await;
+    let app = castellan_api::http::router_with_config(
+        db.clone(),
+        fake.clone(),
+        castellan_api::http::RouterConfig {
+            deadline: Duration::from_secs(5),
+            max_adapter_inflight: 4,
+            allow_persistent: true,
+        },
+    );
+    let (st, sb) = send(
+        &app,
+        request(
+            "POST",
+            "/v1/sandboxes",
+            Some(&fx.human),
+            Some(json!({
+                "image": "ubuntu-24.04-agent",
+                "approval": "apr-1",
+                "kind": "persistent",
+            })),
+            Some("k-rc-create"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{sb}");
+    let sb_id = id(&sb);
+    let (st, _) = send(
+        &app,
+        request(
+            "POST",
+            &format!("/v1/sandboxes/{sb_id}/park"),
+            Some(&fx.human),
+            None,
+            Some("k-rc-park"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (r1, r2) = tokio::join!(
+        send(
+            &app,
+            request(
+                "POST",
+                &format!("/v1/sandboxes/{sb_id}/resume"),
+                Some(&fx.human),
+                Some(json!({})),
+                Some("k-rc-res-1"),
+            )
+        ),
+        send(
+            &app,
+            request(
+                "POST",
+                &format!("/v1/sandboxes/{sb_id}/resume"),
+                Some(&fx.human),
+                Some(json!({})),
+                Some("k-rc-res-2"),
+            )
+        ),
+    );
+    let statuses = [r1.0, r2.0];
+    assert!(
+        statuses.contains(&StatusCode::OK) && statuses.contains(&StatusCode::CONFLICT),
+        "expected one 200 and one 409 isolate_busy on concurrent resume, got {:?} / {:?}",
+        r1,
+        r2
+    );
+    let busy_body = if r1.0 == StatusCode::CONFLICT {
+        &r1.1
+    } else {
+        &r2.1
+    };
+    assert_eq!(busy_body["error"], "isolate_busy");
+    assert_eq!(
+        db.sandbox("t1", &sb_id).await.unwrap().unwrap().status,
+        castellan_api::Status::Ready
+    );
+
+    // 2. Resume under global saturation (cap = 1, another sandbox holding the slot via slow exec)
+    //    -> 503 adapter_saturated AND parked sandbox rolls back cleanly to `parked`!
+    let url2 = fresh_db().await;
+    let fake2 = Arc::new(FakeAdapter::new().slow(Duration::from_millis(250)));
+    let db2 = Db::open(&url2).await.unwrap();
+    let fx2 = seed(&url2).await;
+    let app2 = castellan_api::http::router_with_config(
+        db2.clone(),
+        fake2.clone(),
+        castellan_api::http::RouterConfig {
+            deadline: Duration::from_secs(5),
+            max_adapter_inflight: 1,
+            allow_persistent: true,
+        },
+    );
+    let (st, sb_a) = send(
+        &app2,
+        request(
+            "POST",
+            "/v1/sandboxes",
+            Some(&fx2.human),
+            Some(json!({
+                "image": "ubuntu-24.04-agent",
+                "approval": "apr-1",
+                "kind": "persistent",
+            })),
+            Some("k-sat-a"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{sb_a}");
+    let sb_a_id = id(&sb_a);
+    let (st, _) = send(
+        &app2,
+        request(
+            "POST",
+            &format!("/v1/sandboxes/{sb_a_id}/park"),
+            Some(&fx2.human),
+            None,
+            Some("k-sat-park"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, sb_b) = send(
+        &app2,
+        request(
+            "POST",
+            "/v1/sandboxes",
+            Some(&fx2.human),
+            Some(json!({
+                "image": "ubuntu-24.04-agent",
+                "approval": "apr-1",
+            })),
+            Some("k-sat-b"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{sb_b}");
+    let sb_b_id = id(&sb_b);
+
+    let (exec_res, resume_res) = tokio::join!(
+        send(
+            &app2,
+            request(
+                "POST",
+                &format!("/v1/sandboxes/{sb_b_id}/exec"),
+                Some(&fx2.human),
+                Some(json!({ "argv": ["echo", "hold-slot"] })),
+                None,
+            )
+        ),
+        async {
+            // Wait for adapter entry, not a guessed HTTP scheduling delay.
+            let call = format!("exec:{sb_b_id}");
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while !fake2.calls().contains(&call) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("exec did not acquire the slot");
+            send(
+                &app2,
+                request(
+                    "POST",
+                    &format!("/v1/sandboxes/{sb_a_id}/resume"),
+                    Some(&fx2.human),
+                    Some(json!({})),
+                    Some("k-sat-resume"),
+                ),
+            )
+            .await
+        }
+    );
+    assert_eq!(exec_res.0, StatusCode::OK, "{exec_res:?}");
+    assert_eq!(
+        resume_res.0,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{resume_res:?}"
+    );
+    assert_eq!(resume_res.1["error"], "adapter_saturated");
+    assert_eq!(
+        db2.sandbox("t1", &sb_a_id).await.unwrap().unwrap().status,
+        castellan_api::Status::Parked,
+        "saturated resume must roll back to parked, never stick in creating"
+    );
+
+    // 3. M3: shared AdapterGate excludes `sweep_orphan_guests_with_gate` from destroying an
+    //    isolate while its per-isolate lock is held (both pre-reserve window and live resume).
+    let url3 = fresh_db().await;
+    let fake3 = Arc::new(FakeAdapter::new().slow(Duration::from_millis(200)));
+    let db3 = Db::open(&url3).await.unwrap();
+    let fx3 = seed(&url3).await;
+    let (app3, gate3) = castellan_api::http::router_and_gate_with_config(
+        db3.clone(),
+        fake3.clone(),
+        castellan_api::http::RouterConfig {
+            deadline: Duration::from_secs(5),
+            max_adapter_inflight: 4,
+            allow_persistent: true,
+        },
+    );
+    let (st, sb_s) = send(
+        &app3,
+        request(
+            "POST",
+            "/v1/sandboxes",
+            Some(&fx3.human),
+            Some(json!({
+                "image": "ubuntu-24.04-agent",
+                "approval": "apr-1",
+                "kind": "persistent",
+            })),
+            Some("k-sw-create"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{sb_s}");
+    let sb_s_id = id(&sb_s);
+    let (st, _) = send(
+        &app3,
+        request(
+            "POST",
+            &format!("/v1/sandboxes/{sb_s_id}/park"),
+            Some(&fx3.human),
+            None,
+            Some("k-sw-park"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Seed a leftover guest behind the `parked` row (simulating a park whose destroy_guest failed).
+    fake3.seed_running_guest("t1", &sb_s_id);
+    // 3a. Hold the per-isolate lock (exact pre-reserve window while row is still `parked`):
+    //     sweep MUST skip `sb_s_id` and leave the guest untouched!
+    let held = gate3
+        .try_lock_isolate(&sb_s_id)
+        .expect("isolate lock must be free");
+    let skip_rep = castellan_api::http::sweep_orphan_guests_with_gate(
+        &db3,
+        fake3.clone(),
+        &gate3,
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        skip_rep.seen, 0,
+        "sweep must skip an isolate held by AdapterGate (M3)"
+    );
+    assert_eq!(skip_rep.destroyed, 0);
+    assert!(fake3.exists(&sb_s_id));
+    drop(held);
+
+    // 3b. Run live `POST /resume` concurrently with `sweep_orphan_guests_with_gate`:
+    //     resume succeeds (`200 ready`) and the resumed guest survives!
+    let (res_live, sw_live) = tokio::join!(
+        send(
+            &app3,
+            request(
+                "POST",
+                &format!("/v1/sandboxes/{sb_s_id}/resume"),
+                Some(&fx3.human),
+                Some(json!({})),
+                Some("k-sw-resume"),
+            )
+        ),
+        async {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            castellan_api::http::sweep_orphan_guests_with_gate(
+                &db3,
+                fake3.clone(),
+                &gate3,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap()
+        }
+    );
+    assert_eq!(res_live.0, StatusCode::OK, "{res_live:?}");
+    assert_eq!(res_live.1["status"], "ready");
+    assert_eq!(sw_live.destroyed, 0);
+    assert!(
+        fake3.exists(&sb_s_id),
+        "concurrent orphan sweep must never destroy a resuming guest"
     );
 }
 
