@@ -103,6 +103,10 @@ fn memory_admission_admits_3_concurrent_isolates_and_refuses_stale_missing_or_ov
         .rule,
         "invalid_meminfo"
     );
+    for field in ["avg10", "avg60", "avg300"] {
+        let bad = format!("some {field}=99.00 {}", &SAMPLE_PSI_QUIET[5..]);
+        assert!(castellan_microvm::mem_admit::parse_memory_psi(&bad).is_err());
+    }
     // Duplicate PSI `some` line must be refused (MINOR-4).
     assert_eq!(
         adm.admit(
@@ -268,6 +272,15 @@ fn escape_checklist_verifies_3_concurrent_isolates_and_refuses_every_violation()
     host_uid.jailer_uid = 1000;
     assert_eq!(
         verify_escape_checklist(&host_uid, &host, NetworkPhase::PreA5NicLess)
+            .unwrap_err()
+            .rule,
+        "escape_reused_host_uid_gid"
+    );
+
+    let mut host_gid = batch[0].clone();
+    host_gid.jailer_gid = 1001;
+    assert_eq!(
+        verify_escape_checklist(&host_gid, &host, NetworkPhase::PreA5NicLess)
             .unwrap_err()
             .rule,
         "escape_reused_host_uid_gid"

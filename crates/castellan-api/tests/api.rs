@@ -15,7 +15,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
 use castellan_api::adapter::{Adapter, FakeAdapter};
 use castellan_api::catalog::{Db, Reserve, SCHEMA_VERSION};
-use castellan_api::http::{router, router_with};
+use castellan_api::http::{RouterConfig, router, router_with, router_with_config};
 use castellan_api::{Error, Status};
 use serde_json::{Value, json};
 use tokio_postgres::NoTls;
@@ -125,7 +125,11 @@ async fn seed(url: &str) -> Fixture {
 
 async fn app_with(url: &str, adapter: Arc<dyn Adapter>) -> (Router, Db) {
     let db = Db::open(url).await.unwrap();
-    (router(db.clone(), adapter), db)
+    let cfg = RouterConfig {
+        allow_persistent: true,
+        ..Default::default()
+    };
+    (router_with_config(db.clone(), adapter, cfg), db)
 }
 
 async fn app(url: &str) -> (Router, Db) {
@@ -1821,14 +1825,7 @@ async fn lists_are_bounded_and_page_by_cursor() {
 async fn persistent_create_is_refused_until_a7() {
     let url = fresh_db().await;
     let db = Db::open(&url).await.unwrap();
-    let app = castellan_api::http::router_with_config(
-        db,
-        Arc::new(FakeAdapter::new()),
-        castellan_api::http::RouterConfig {
-            allow_persistent: false,
-            ..Default::default()
-        },
-    );
+    let app = router(db, Arc::new(FakeAdapter::new()));
     let fx = seed(&url).await;
     let (status, body) = send(
         &app,
@@ -6984,7 +6981,7 @@ async fn schema_v4_refuses_v3_and_records_snapshot_consistency_levels() {
     match Db::open(&url).await {
         Err(Error::Schema(m)) => {
             assert!(m.contains("version 3"), "{m}");
-            assert!(m.contains("this build expects 4"), "{m}");
+            assert!(m.contains(&format!("this build expects {SCHEMA_VERSION}")));
         }
         Err(other) => panic!("expected schema v3 refusal, got {other:?}"),
         Ok(_) => panic!("a version-3 catalog was accepted by schema v4"),
@@ -6995,6 +6992,12 @@ async fn schema_v4_refuses_v3_and_records_snapshot_consistency_levels() {
         .unwrap()
         .get(0);
     assert_eq!(version, 3, "refusal rewrote the v3 stamp");
+
+    let v4 = include_str!("../migrations/0004_snapshot_consistency.sql");
+    client.batch_execute(v4).await.unwrap();
+    assert!(matches!(Db::open(&url).await, Err(Error::Schema(_))));
+    let stamp = "select version::bigint from castellan_schema";
+    assert_eq!(count(&client, stamp).await, 4);
 
     // Normal v1 capture records `stopped`.
     let ok_url = fresh_db().await;
@@ -7739,7 +7742,7 @@ async fn a7_persistent_park_resume_byte_identical_rechecks_concurrent_without_co
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{replayed}");
-    assert_eq!(replayed["status"], "ready");
+    assert_eq!(replayed, resumed);
 
     // Cross-tenant park & resume are refused with 404 (tenant isolation).
     let (st, _) = send(
@@ -7795,9 +7798,13 @@ async fn a7_persistent_park_resume_byte_identical_rechecks_concurrent_without_co
     .await;
     assert_eq!(st, StatusCode::OK, "{ex}");
 
-    // Park again, then test M8 active-approval override refusal, concurrent-count re-check,
-    // and revoked-approval refusal.
-    let (st, _) = send(
+    // An older snapshot can have the later timestamp after a clock correction.
+    let client = raw(&url).await;
+    client
+        .batch_execute("update snapshot set created_at = 9223372036854775807")
+        .await
+        .unwrap();
+    let (st, second_park) = send(
         &app,
         request(
             "POST",
@@ -7809,6 +7816,9 @@ async fn a7_persistent_park_resume_byte_identical_rechecks_concurrent_without_co
     )
     .await;
     assert_eq!(st, StatusCode::OK);
+
+    let stale = resume(&app, &fx.human, &sb_id, "k-resume-1").await;
+    assert_eq!(stale.0, StatusCode::CONFLICT);
 
     // Mint apr2 (`max_concurrent = 1, max_lifetime = 2`) BEFORE revoking apr1.
     let (st, apr2) = send(
@@ -7853,7 +7863,7 @@ async fn a7_persistent_park_resume_byte_identical_rechecks_concurrent_without_co
     assert_eq!(body["error"], "approval_still_active");
 
     // Revoke apr1 -> resume with original approval is REFUSED (`403 approval_revoked`), and
-    // attaching replacement `apr2` is now permitted (subject to `max_concurrent` and `max_lifetime`).
+    // attaching replacement `apr2` is now permitted (subject to `max_concurrent`).
     let (st, _) = send(
         &app,
         request(
@@ -7913,9 +7923,7 @@ async fn a7_persistent_park_resume_byte_identical_rechecks_concurrent_without_co
     assert_eq!(st, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["error"], "approval_exhausted");
 
-    // MINOR-2: replacement approval with a DIFFERENT resource class is refused
-    // (`403 approval_wrong_resource_class`), and a replacement approval whose `max_lifetime`
-    // is already exhausted (with `concurrent == 0`) is refused (`409 approval_exhausted`).
+    // The replacement must match the original class.
     let (st, body) = send(
         &app,
         request(
@@ -7929,44 +7937,6 @@ async fn a7_persistent_park_resume_byte_identical_rechecks_concurrent_without_co
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(body["error"], "approval_wrong_resource_class");
-
-    let (st, spent_sb) = create_with(
-        &app,
-        &fx.human,
-        "k-spend-life",
-        Some("apr-life"),
-        None,
-        "default",
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED, "{spent_sb}");
-    let spent_sb_id = id(&spent_sb);
-    // Destroy it so concurrent == 0 while lifetime == 1 (max_lifetime == 1 exhausted).
-    let (st, _) = send(
-        &app,
-        request(
-            "DELETE",
-            &format!("/v1/sandboxes/{spent_sb_id}"),
-            Some(&fx.human),
-            None,
-            None,
-        ),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    let (st, body) = send(
-        &app,
-        request(
-            "POST",
-            &format!("/v1/sandboxes/{sb_id}/resume"),
-            Some(&fx.human),
-            Some(json!({ "approval": "apr-life" })),
-            Some("k-resume-life-full"),
-        ),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CONFLICT, "{body}");
-    assert_eq!(body["error"], "approval_exhausted");
 
     // Destroy occupant -> concurrent slot frees -> resume under apr2 SUCCEEDS!
     let (st, _) = send(
@@ -7994,6 +7964,8 @@ async fn a7_persistent_park_resume_byte_identical_rechecks_concurrent_without_co
     .await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert_eq!(body["status"], "ready");
+    let expected = &second_park["snapshot_id"];
+    assert_eq!(&body["snapshot_id"], expected, "wrong park");
 }
 
 /// A7 failure & crash-recovery paths (B1, M2, M7):
@@ -8049,8 +8021,10 @@ async fn a7_park_and_resume_failures_and_crash_recovery() {
     .await;
     assert_eq!(st, StatusCode::OK);
 
-    // A replacement grant attaches at reservation and survives a crash (ADR 0013).
-    db.revoke_approval("t1", "apr-1").await.unwrap();
+    // Expire the creation grant, then widen it after replacement. No refund.
+    let client = raw(&url).await;
+    let expire = "update approval set expires_at = 1, max_lifetime = 1 where id = 'apr-1'";
+    client.batch_execute(expire).await.unwrap();
     let (res, _, _, _) = db
         .reserve_resume(
             "t1",
@@ -8103,6 +8077,11 @@ async fn a7_park_and_resume_failures_and_crash_recovery() {
         !fake.exists(&sb_id),
         "half-booted guest behind recovered parked row must be swept"
     );
+    db.widen_approval("t1", "apr-1", "p-human", 3600, 1000, 1, NOT_EXPIRED)
+        .await
+        .unwrap();
+    let refused = create(&app, &fx.human, "refunded").await;
+    assert_eq!(refused.1["error"], "approval_exhausted", "grant refunded");
     // Retrying with the SAME idempotency key succeeds cleanly now!
     let (st, resumed) = send(
         &app,
@@ -8117,6 +8096,13 @@ async fn a7_park_and_resume_failures_and_crash_recovery() {
     .await;
     assert_eq!(st, StatusCode::OK, "{resumed}");
     assert_eq!(resumed["status"], "ready");
+    let grant = Some("apr-one");
+    let create_again = || create_with(&app, &fx.human, "use", grant, None, "default");
+    assert_eq!(create_again().await.0, StatusCode::CONFLICT);
+    let path = format!("/v1/sandboxes/{sb_id}/park");
+    let park = request("POST", &path, Some(&fx.human), None, Some("park-again"));
+    assert_eq!(send(&app, park).await.0, StatusCode::OK);
+    assert_eq!(create_again().await.0, StatusCode::CREATED);
 
     // 2. M2: park failure on `stop` restores `running`; park failure on `snapshot` restores `stopped`.
     let url2 = fresh_db().await;
@@ -8298,7 +8284,9 @@ async fn a7_park_and_resume_failures_and_crash_recovery() {
     let client = raw(&url4).await;
     let sql = "select approval_id from sandbox where tenant_id = 't1' and id = $1";
     let attached: String = client.query_one(sql, &[&sb4_id]).await.unwrap().get(0);
-    assert_eq!(attached, "apr-one");
+    assert_eq!(attached, "apr-1");
+    let charge = "select count(*) from sandbox where approval_id = 'apr-1'";
+    assert_eq!(count(&client, charge).await, 1);
     assert_eq!(lease_field(&client, &sb4_id, "expires_at").await, None);
 }
 
@@ -8335,6 +8323,55 @@ async fn entered(signal: tokio::sync::oneshot::Receiver<()>) {
 }
 
 #[tokio::test]
+async fn a7_park_refuses_crash_consistency() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new().crashing_capture());
+    let (app, _) = app_with(&url, fake.clone()).await;
+    let token = seed(&url).await.human;
+    let sb = persistent(&app, &token).await;
+    let path = format!("/v1/sandboxes/{sb}/park");
+    let park = request("POST", &path, Some(&token), None, Some("park"));
+    let response = send(&app, park).await;
+    assert_eq!(response.1["error"], "park_not_stopped", "weak capture");
+    assert_eq!(status_of(&app, &token, &sb).await, "stopped");
+    assert!(fake.exists(&sb));
+    let client = raw(&url).await;
+    assert_eq!(count(&client, "select count(*) from snapshot").await, 0);
+    assert!(lease_field(&client, &sb, "expires_at").await.is_some());
+}
+
+#[tokio::test]
+async fn a7_resume_checks_lease_at_publication() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, db) = app_with(&url, fake.clone()).await;
+    let token = seed(&url).await.human;
+    let sb = persistent(&app, &token).await;
+    let path = format!("/v1/sandboxes/{sb}/park");
+    let park = request("POST", &path, Some(&token), None, Some("park"));
+    let (_, parked) = send(&app, park).await;
+    let snap = parked["snapshot_id"].as_str().unwrap();
+    let client = raw(&url).await;
+    let (ready, release) = fake.pause_next("branch");
+    let (result, ()) = tokio::join!(resume(&app, &token, &sb, "retry"), async {
+        entered(ready).await;
+        client
+            .batch_execute("update lease set expires_at = 1 where released_at is null")
+            .await
+            .unwrap();
+        release.send(()).unwrap();
+    });
+    assert_eq!(result.1["error"], "lease_expired", "expired resume");
+    assert!(!fake.exists(&sb));
+    assert_eq!(status_of(&app, &token, &sb).await, "parked");
+    assert_eq!(resume(&app, &token, &sb, "retry").await.0, StatusCode::OK);
+    let disabled = router(db, fake);
+    let grant = json!({ "approval": "apr-1" });
+    let branch = branch_of(&disabled, &token, snap, grant, "branch").await;
+    assert_eq!(branch.1["error"], "persistent_requires_a7");
+}
+
+#[tokio::test]
 async fn a7_park_excludes_resume_until_destroy_returns() {
     let url = fresh_db().await;
     let fake = Arc::new(FakeAdapter::new());
@@ -8366,26 +8403,29 @@ async fn a7_park_excludes_resume_until_destroy_returns() {
 
 #[tokio::test]
 async fn a7_resume_concurrency_saturation_and_sweep_exclusion() {
-    use castellan_api::http::{
-        RouterConfig, router_and_gate_with_config, sweep_orphan_guests_with_gate,
-    };
+    use castellan_api::http::{router_and_gate_with_config, sweep_orphan_guests_with_gate};
 
     let url = fresh_db().await;
     let db = Db::open(&url).await.unwrap();
-    let token = seed(&url).await.human;
+    let fx = seed(&url).await;
+    let token = fx.human;
     let fake = Arc::new(FakeAdapter::new());
     let (app, gate) = router_and_gate_with_config(
         db.clone(),
         fake.clone(),
         RouterConfig {
             max_adapter_inflight: 1,
+            allow_persistent: true,
             ..RouterConfig::default()
         },
     );
     let sb = persistent(&app, &token).await;
     let path = format!("/v1/sandboxes/{sb}/park");
     let park = request("POST", &path, Some(&token), None, Some("park"));
-    assert_eq!(send(&app, park).await.0, StatusCode::OK);
+    let (_, parked) = send(&app, park).await;
+    let snap = parked["snapshot_id"].as_str().unwrap();
+    let (_, idle) = create(&app, &token, "idle").await;
+    let idle = id(&idle);
     let (st, other) = create(&app, &token, "other").await;
     assert_eq!(st, StatusCode::CREATED);
     let other = id(&other);
@@ -8395,6 +8435,20 @@ async fn a7_resume_concurrency_saturation_and_sweep_exclusion() {
     let (exec, saturated) = tokio::join!(exec_ok(&app, &token, &other), async {
         entered(ready).await;
         let response = resume(&app, &token, &sb, "retry").await;
+        assert_eq!(create(&app, &token, "idle").await.0, StatusCode::OK);
+        let grant = json!({ "approval": "apr-1" });
+        let branch = branch_of(&app, &token, snap, grant, "branch").await;
+        assert_eq!(branch.1["error"], "adapter_saturated");
+        let create = create(&app, &token, "blocked").await;
+        assert_eq!(create.1["error"], "adapter_saturated");
+        let client = raw(&url).await;
+        let rows = count(&client, "select count(*) from sandbox").await;
+        assert_eq!(rows, 3, "saturation spent an approval");
+        let refused = exec_ok(&app, &token, &idle).await;
+        assert_eq!(refused.1["error"], "adapter_saturated");
+        assert_eq!(status_of(&app, &token, &idle).await, "ready");
+        let busy = snapshot_of(&app, &token, &other, "busy", "busy").await;
+        assert_eq!(busy.1["error"], "isolate_busy");
         release.send(()).unwrap();
         response
     });
@@ -8411,6 +8465,8 @@ async fn a7_resume_concurrency_saturation_and_sweep_exclusion() {
     fake.seed_running_guest("t1", &sb);
     let sweep = || sweep_orphan_guests_with_gate(&db, fake.clone(), &gate, Duration::from_secs(5));
     let held = gate.try_lock_isolate(&sb).unwrap();
+    let hidden = resume(&app, &fx.other, &sb, "hidden").await;
+    assert_eq!(hidden.0, StatusCode::NOT_FOUND, "foreign lock disclosed");
     let skipped = sweep().await.unwrap();
     assert_eq!(
         skipped.seen, 0,
