@@ -7,6 +7,13 @@ from red import CASES
 
 recovery = "a7_park_and_resume_failures_and_crash_recovery"
 proofs = {
+    "a7-n1-park-cleanup": ("a7_park_excludes_resume_until_destroy_returns", "park must block resume"),
+    "a7-n2-tenant-mismatch": ("inventory_sweep_destroys_orphan_guests_behind_destroyed_rows",
+                              "wrong owner is not a destroy"),
+    "a7-n2-late-destroy": ("a7_sweep_timeout_keeps_lock_until_destroy_exits",
+                           "late destroy must retain the isolate lock"),
+    "a7-n2-not-found": ("a7_inventory_disappearance_is_not_a_confirmed_destroy",
+                        "NotFound is not a confirmed destroy"),
     "a7-b1-reconcile-resume": (recovery, "interrupted resume must recover to parked"),
     "a7-m2-rollback-status": (recovery, "failed stop must preserve running"),
     "a7-m3-sweep-lock": ("a7_resume_concurrency_saturation_and_sweep_exclusion",
@@ -33,7 +40,8 @@ for case, (test, reason) in proofs.items():
         print(run.stdout, flush=True)
         lines = run.stdout.splitlines()
         if (run.returncode != 101 or f"test {test} ... FAILED" not in lines
-                or not any(reason in line and "assertion" in line for line in lines)):
+                or not any(line == reason or line.startswith(f"assertion `left == right` failed: {reason}")
+                           for line in lines)):
             raise SystemExit(f"{case}: missing expected assertion failure")
         print(f"RED {case}: {reason}", flush=True)
     finally:

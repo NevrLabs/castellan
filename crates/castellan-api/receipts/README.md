@@ -1,6 +1,8 @@
 # Receipts
 
-All runs on the MacBook under `~/.cache/hermes-verification.lock`, from
+The [offline PR workflow](../../../.github/workflows/offline.yml) now runs this gate on GitHub-hosted Ubuntu. The `api-<head SHA>` artifact contains `head.sha`, `gate.log` and, after a successful gate, `red-a7.log`. Match the SHA and input hashes before using a receipt. Each `RED` line requires the named test and intended assertion to fail, not just a nonzero exit. Earlier logs refer to their original source and mutation tables.
+
+Historical runs on the MacBook under `~/.cache/hermes-verification.lock`, from
 `~/castellan-work/api`, synced with `rsync` from this directory. The database is a
 throwaway Postgres 16 cluster created inside the run's own directory and removed on exit;
 credentials are generated in-test.

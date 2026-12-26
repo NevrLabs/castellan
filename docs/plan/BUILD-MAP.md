@@ -1,6 +1,6 @@
 # Castellan build map: agent-sandbox slices A0–A8
 
-Created 2026-12-09 against [concept r0.6.6](../concept.md) §8, which stays the contract: the slice outcomes, proofs and dependencies live there, not here. This file only assigns work, names owners and records status. Every builder works in its own worktree and branch, opens a PR into `castellan/concept-r06` (stacked on PR #1), runs heavy gates on the MacBook under `~/.cache/hermes-verification.lock`, and is reviewed by a different model family before it counts as done. Nobody pushes `main`.
+Created 2026-12-09 against [concept r0.6.6](../concept.md) §8, which stays the contract: the slice outcomes, proofs and dependencies live there, not here. This file only assigns work, names owners and records status. Each builder works on a branch and needs independent review before completion. The original PR stack targeted `castellan/concept-r06`. [PR #12](https://github.com/NevrLabs/castellan/pull/12) targets `main`; by owner request its [API and microVM gates](../../.github/workflows/offline.yml) run on GitHub-hosted Ubuntu instead of the MacBook. The host stop remains in effect. Nobody pushes `main`.
 
 ## Waves
 

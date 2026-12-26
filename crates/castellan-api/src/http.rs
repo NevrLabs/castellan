@@ -81,29 +81,9 @@ impl AdapterGate {
         }
     }
 
-    /// Acquire BOTH the per-isolate slot (`409 isolate_busy`) and a global concurrency permit
-    /// (`503 adapter_saturated`), nonblocking.
-    fn try_acquire(&self, sandbox_id: &str) -> Result<AdapterPermit> {
-        {
-            let mut busy = self.isolates.lock().unwrap_or_else(|e| e.into_inner());
-            if !busy.insert(sandbox_id.to_string()) {
-                return Err(Error::Conflict("isolate_busy"));
-            }
-        }
-        match self.global.clone().try_acquire_owned() {
-            Ok(permit) => Ok(AdapterPermit {
-                _global: permit,
-                isolates: self.isolates.clone(),
-                sandbox_id: sandbox_id.to_string(),
-            }),
-            Err(_) => {
-                self.isolates
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(sandbox_id);
-                Err(Error::Saturated("adapter_saturated"))
-            }
-        }
+    fn lock_isolate(&self, sandbox_id: &str) -> Result<IsolateLock> {
+        self.try_lock_isolate(sandbox_id)
+            .ok_or(Error::Conflict("isolate_busy"))
     }
 
     /// Acquire ONLY the per-isolate lock (bypasses the global user saturation semaphore). Used
@@ -118,21 +98,6 @@ impl AdapterGate {
         } else {
             None
         }
-    }
-}
-
-struct AdapterPermit {
-    _global: tokio::sync::OwnedSemaphorePermit,
-    isolates: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
-    sandbox_id: String,
-}
-
-impl Drop for AdapterPermit {
-    fn drop(&mut self) {
-        self.isolates
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.sandbox_id);
     }
 }
 
@@ -684,28 +649,38 @@ pub async fn sweep_orphan_guests_with_gate(
     let mut report = SweepReport::default();
     for entry in live_entries {
         // Skip any isolate currently held by an in-flight adapter/lifecycle operation (M3).
-        let Some(_iso_lock) = gate.try_lock_isolate(&entry.sandbox_id) else {
+        let Some(lock) = gate.try_lock_isolate(&entry.sandbox_id) else {
             continue;
         };
-        let should_destroy = match db.sandbox_status_any_tenant(&entry.sandbox_id).await? {
-            Some((row_tenant, Status::Destroyed | Status::Parked)) => Some(row_tenant),
-            None => Some(entry.tenant.clone()),
-            Some(_) => None,
-        };
-        if let Some(tenant) = should_destroy {
-            report.seen += 1;
-            let (t, i) = (tenant.clone(), entry.sandbox_id.clone());
-            match adapter_within(adapter.clone(), deadline, move |a| a.destroy(&t, &i)).await {
-                Ok(()) | Err(Error::NotFound) => {
-                    report.destroyed += 1;
-                }
-                Err(e) => {
-                    eprintln!(
-                        "castellan-api: orphan inventory sweep could not destroy {}: {e:?}",
-                        entry.sandbox_id
-                    );
-                    report.failed.push(entry.sandbox_id);
-                }
+        match db.sandbox_status_any_tenant(&entry.sandbox_id).await? {
+            Some((owner, _)) if owner != entry.tenant => {
+                report.seen += 1;
+                eprintln!(
+                    "castellan-api: inventory owner mismatch: {}",
+                    entry.sandbox_id
+                );
+                report.failed.push(entry.sandbox_id);
+                continue;
+            }
+            Some((_, Status::Destroyed | Status::Parked)) | None => {}
+            Some(_) => continue,
+        }
+        report.seen += 1;
+        let id = entry.sandbox_id.clone();
+        // A timeout ends the wait, not the blocking destroy. Keep its ID unavailable.
+        let result = adapter_within(adapter.clone(), deadline, move |a| {
+            let _sweep_lock = lock;
+            a.destroy(&entry.tenant, &id)
+        })
+        .await;
+        match result {
+            Ok(()) => report.destroyed += 1,
+            Err(e) => {
+                eprintln!(
+                    "castellan-api: orphan inventory sweep could not destroy {}: {e:?}",
+                    entry.sandbox_id
+                );
+                report.failed.push(entry.sandbox_id);
             }
         }
     }
@@ -802,18 +777,31 @@ where
     F: FnOnce(&dyn Adapter) -> std::result::Result<T, AdapterError> + Send + 'static,
     T: Send + 'static,
 {
-    let permit = state.adapter_gate.try_acquire(sandbox_id)?;
-    let adapter = state.adapter.clone();
-    match tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        f(adapter.as_ref())
+    let lock = state.adapter_gate.lock_isolate(sandbox_id)?;
+    run_adapter_locked(state, move |adapter| {
+        let _lock = lock;
+        f(adapter)
     })
     .await
-    {
-        Ok(Ok(value)) => Ok(value),
-        Ok(Err(e)) => Err(e.into()),
-        Err(_) => Err(Error::Adapter("adapter task failed".into())),
-    }
+}
+
+/// The caller owns the isolate lock, possibly across several backend operations.
+async fn run_adapter_locked<T, F>(state: &AppState, f: F) -> Result<T>
+where
+    F: FnOnce(&dyn Adapter) -> std::result::Result<T, AdapterError> + Send + 'static,
+    T: Send + 'static,
+{
+    let permit = state
+        .adapter_gate
+        .global
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Error::Saturated("adapter_saturated"))?;
+    run_adapter(state.adapter.clone(), move |adapter| {
+        let _permit = permit;
+        f(adapter)
+    })
+    .await
 }
 
 /// One blocking adapter call, off the async worker, so the request deadline can fire and a
@@ -1691,23 +1679,24 @@ async fn destroy_sandbox(
     if sandbox.status == Status::Destroyed {
         return Ok(Json(json!({ "id": id, "status": "destroyed" })));
     }
-    // No edge guard here: every state but `destroyed` has a `-> destroyed` edge (the state
-    // diagram test pins that), so an unreachable branch would only look like a guard.
-    // Backend first: a row marked `destroyed` in front of a live guest cannot be retried,
-    // because the retry would take the early return above.
-    let (tenant, owned) = (principal.tenant_id.clone(), id.clone());
-    // M5: user DELETE bypasses the global saturation semaphore so operators can always tear
-    // down sandboxes during saturation to reclaim capacity.
-    match run_adapter(state.adapter.clone(), move |a| a.destroy(&tenant, &owned)).await {
-        Ok(()) | Err(Error::NotFound) => {}
-        Err(e) => return Err(e),
-    }
-    state.db.close_destroyed(&principal.tenant_id, &id).await?;
-    state
-        .db
-        .release_active_lease(&principal.tenant_id, &id, crate::now_ms())
-        .await?;
-    Ok(Json(json!({ "id": id, "status": "destroyed" })))
+    // Bypass global saturation, not same-ID exclusion. Finish even if HTTP times out.
+    let lock = state.adapter_gate.lock_isolate(&id)?;
+    tokio::spawn(async move {
+        let _held = lock;
+        let (tenant, owned) = (principal.tenant_id.clone(), id.clone());
+        match run_adapter(state.adapter.clone(), move |a| a.destroy(&tenant, &owned)).await {
+            Ok(()) | Err(Error::NotFound) => {}
+            Err(e) => return Err(e),
+        }
+        state.db.close_destroyed(&principal.tenant_id, &id).await?;
+        state
+            .db
+            .release_active_lease(&principal.tenant_id, &id, crate::now_ms())
+            .await?;
+        Ok(Json(json!({ "id": id, "status": "destroyed" })))
+    })
+    .await
+    .map_err(join)?
 }
 
 #[derive(serde::Deserialize, serde::Serialize, Default)]
@@ -1733,6 +1722,7 @@ async fn park_sandbox(
     let operation = operation("POST", &format!("/v1/sandboxes/{id}/park"));
     let fingerprint = fingerprint(&json!({}))?;
     let snapshot_id = format!("sn-park-{}", crate::random_hex(8));
+    let park_lock = state.adapter_gate.lock_isolate(&id)?;
     let (reserve, prior_status) = state
         .db
         .reserve_park(
@@ -1770,6 +1760,7 @@ async fn park_sandbox(
                 id.clone(),
                 snapshot_id.clone(),
                 prior_status,
+                park_lock,
             ));
             task.await.map_err(join)??;
             Ok((
@@ -1788,6 +1779,7 @@ async fn park_now(
     id: String,
     snapshot_id: String,
     prior_status: Status,
+    _park_lock: IsolateLock,
 ) -> Result<()> {
     let tenant = principal.tenant_id.clone();
     // M2: if `stop` fails on a booted guest, restore `Running` (not `Stopped`) so the catalog
@@ -1798,7 +1790,7 @@ async fn park_now(
         Status::Running
     };
     let (t, i) = (tenant.clone(), id.clone());
-    if let Err(e) = run_adapter_bounded(&state, &id, move |a| a.stop(&t, &i)).await {
+    if let Err(e) = run_adapter_locked(&state, move |a| a.stop(&t, &i)).await {
         let _ = state
             .db
             .rollback_park(
@@ -1818,7 +1810,7 @@ async fn park_now(
         snapshot_id: snapshot_id.clone(),
         name: "park".into(),
     };
-    let capture = match run_adapter_bounded(&state, &id, move |a| a.snapshot(&spec)).await {
+    let capture = match run_adapter_locked(&state, move |a| a.snapshot(&spec)).await {
         Ok(c) => c,
         Err(e) => {
             let _ = state
@@ -1886,10 +1878,7 @@ async fn resume_sandbox(
     let lease_id = format!("ls-{}", crate::random_hex(8));
     // M3: acquire the per-isolate lock BEFORE reserve_resume and keep it across branch + commit
     // inside `resume_now` so `sweep_orphan_guests_with_gate` can never destroy a resuming guest.
-    let iso_lock = state
-        .adapter_gate
-        .try_lock_isolate(&id)
-        .ok_or(Error::Conflict("isolate_busy"))?;
+    let iso_lock = state.adapter_gate.lock_isolate(&id)?;
     let (reserve, snapshot_id, resource_class, lease_id) = state
         .db
         .reserve_resume(
@@ -1963,36 +1952,8 @@ async fn resume_now(
     _iso_lock: IsolateLock,
 ) -> Result<()> {
     let tenant = principal.tenant_id.clone();
-    // Acquire global concurrency permit (per-isolate lock is already held by `_iso_lock`).
-    let global_permit = state
-        .adapter_gate
-        .global
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| Error::Saturated("adapter_saturated"));
-    let global_permit = match global_permit {
-        Ok(p) => p,
-        Err(e) => {
-            let _ = state
-                .db
-                .rollback_resume(&tenant, &principal.id, &key, &id, &lease_id)
-                .await;
-            return Err(e);
-        }
-    };
-    let adapter = state.adapter.clone();
-    let branch_res = match tokio::task::spawn_blocking(move || {
-        let _p = global_permit;
-        adapter.branch(&spec)
-    })
-    .await
-    {
-        Ok(Ok(created)) => Ok(created.fence_ok),
-        Ok(Err(e)) => Err(Error::from(e)),
-        Err(_) => Err(Error::Adapter("adapter task failed".into())),
-    };
-    let fence_ok = match branch_res {
-        Ok(ok) => ok,
+    let fence_ok = match run_adapter_locked(&state, move |a| a.branch(&spec)).await {
+        Ok(created) => created.fence_ok,
         Err(e) => {
             let _ = state
                 .db

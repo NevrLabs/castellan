@@ -1046,10 +1046,34 @@ CASES = {
     "a7-m3-sweep-lock": [
         (
             "src/http.rs",
-            "        let Some(_iso_lock) = gate.try_lock_isolate(&entry.sandbox_id) else {\n"
+            "        let Some(lock) = gate.try_lock_isolate(&entry.sandbox_id) else {\n"
             "            continue;\n"
             "        };",
-            "        let _ = &gate;",
+            "        let lock = gate.try_lock_isolate(&entry.sandbox_id);",
+        )
+    ],
+    "a7-n1-park-cleanup": [
+        (
+            "src/http.rs",
+            "    if !destroy_guest(&state, &tenant, &id).await {",
+            "    drop(_park_lock);\n    if !destroy_guest(&state, &tenant, &id).await {",
+        )
+    ],
+    "a7-n2-tenant-mismatch": [
+        (
+            "src/http.rs",
+            "Some((owner, _)) if owner != entry.tenant =>",
+            "Some((owner, _)) if false && owner != entry.tenant =>",
+        )
+    ],
+    "a7-n2-late-destroy": [
+        ("src/http.rs", "            let _sweep_lock = lock;", "            // lock stays with the caller"),
+    ],
+    "a7-n2-not-found": [
+        (
+            "src/http.rs",
+            "        match result {\n            Ok(()) => report.destroyed += 1,",
+            "        match result {\n            Ok(()) | Err(Error::NotFound) => report.destroyed += 1,",
         )
     ],
     # A7 M8: bypass approval_still_active so resume can switch away from an active approval and

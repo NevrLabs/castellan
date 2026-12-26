@@ -8049,7 +8049,8 @@ async fn a7_park_and_resume_failures_and_crash_recovery() {
     .await;
     assert_eq!(st, StatusCode::OK);
 
-    // Simulate a crash right after `reserve_resume` moved `parked -> creating`.
+    // A replacement grant attaches at reservation and survives a crash (ADR 0013).
+    db.revoke_approval("t1", "apr-1").await.unwrap();
     let (res, _, _, _) = db
         .reserve_resume(
             "t1",
@@ -8058,7 +8059,7 @@ async fn a7_park_and_resume_failures_and_crash_recovery() {
             "resume",
             "fp-b1",
             &sb_id,
-            None,
+            Some("apr-one"),
             None,
             "ls-b1-crashed",
         )
@@ -8272,13 +8273,14 @@ async fn a7_park_and_resume_failures_and_crash_recovery() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
+    db4.revoke_approval("t1", "apr-1").await.unwrap();
     let (st, body) = send(
         &app_unf,
         request(
             "POST",
             &format!("/v1/sandboxes/{sb4_id}/resume"),
             Some(&fx4.human),
-            Some(json!({})),
+            Some(json!({ "approval": "apr-one" })),
             Some("k-unf-resume"),
         ),
     )
@@ -8293,6 +8295,11 @@ async fn a7_park_and_resume_failures_and_crash_recovery() {
         db4.sandbox("t1", &sb4_id).await.unwrap().unwrap().status,
         castellan_api::Status::Parked
     );
+    let client = raw(&url4).await;
+    let sql = "select approval_id from sandbox where tenant_id = 't1' and id = $1";
+    let attached: String = client.query_one(sql, &[&sb4_id]).await.unwrap().get(0);
+    assert_eq!(attached, "apr-one");
+    assert_eq!(lease_field(&client, &sb4_id, "expires_at").await, None);
 }
 
 async fn persistent(app: &Router, token: &str) -> String {
@@ -8337,15 +8344,20 @@ async fn a7_park_excludes_resume_until_destroy_returns() {
     let path = format!("/v1/sandboxes/{sb}/park");
     let (ready, release) = fake.pause_next("destroy");
     let park = request("POST", &path, Some(&token), None, Some("park"));
-    let (parked, busy) = tokio::join!(send(&app, park), async {
+    let (parked, (busy, deleted)) = tokio::join!(send(&app, park), async {
         entered(ready).await;
         assert_eq!(status_of(&app, &token, &sb).await, "parked");
         let response = resume(&app, &token, &sb, "retry").await;
+        let path = format!("/v1/sandboxes/{sb}");
+        let delete = request("DELETE", &path, Some(&token), None, None);
+        let deleted = send(&app, delete).await;
         release.send(()).unwrap();
-        response
+        (response, deleted)
     });
     assert_eq!(parked.0, StatusCode::OK);
     assert_eq!(busy.0, StatusCode::CONFLICT, "park must block resume");
+    assert_eq!(deleted.0, StatusCode::CONFLICT);
+    assert_eq!(deleted.1["error"], "isolate_busy");
     assert_eq!(busy.1["error"], "isolate_busy");
     assert!(!fake.calls().contains(&format!("branch:{sb}")));
     assert_eq!(resume(&app, &token, &sb, "retry").await.0, StatusCode::OK);

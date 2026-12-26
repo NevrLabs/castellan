@@ -1,6 +1,6 @@
 #!/bin/bash
-# Gate for castellan-api. Runs on the MacBook under the shared verification lock, from the
-# synced copy. From this directory on Terminus:
+# Gate for castellan-api. GitHub-hosted Ubuntu runs it from the exact PR head.
+# For a MacBook verification under the shared lock, from this directory on Terminus:
 #
 #   ssh macbook mkdir -p castellan-work/api
 #   rsync -a --delete --exclude target --exclude receipts ./ macbook:castellan-work/api/

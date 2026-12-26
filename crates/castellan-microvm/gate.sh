@@ -1,5 +1,6 @@
 #!/bin/bash
-# Gate for castellan-microvm. Runs on the MacBook, from this host:
+# Gate for castellan-microvm. GitHub-hosted Ubuntu builds musl from the exact PR head.
+# For a MacBook cross-build under the shared lock:
 #
 #   rsync -a --delete --exclude target --exclude receipts \
 #       crates/castellan-guest/ macbook:castellan-work/castellan-guest/
