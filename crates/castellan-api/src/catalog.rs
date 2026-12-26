@@ -786,7 +786,7 @@ impl Db {
         rows.into_iter().map(row_to_sandbox).collect()
     }
 
-    /// Saturated create/branch requests may read an existing answer but cannot spend a slot.
+    /// Read the scoped key without reserving work. The caller validates completion.
     pub(crate) async fn replay_only(
         &self,
         tenant: &str,
@@ -794,11 +794,9 @@ impl Db {
         key: &str,
         operation: &str,
         fingerprint: &str,
-    ) -> Result<String> {
+    ) -> Result<Option<String>> {
         let client = self.client.lock().await;
-        replay(&*client, tenant, principal, key, operation, fingerprint)
-            .await?
-            .ok_or(Error::Saturated("adapter_saturated"))
+        replay(&*client, tenant, principal, key, operation, fingerprint).await
     }
 
     /// Reserves the key, the sandbox row and its lease. The approval gate runs here, in the
@@ -1952,8 +1950,7 @@ impl Db {
 
     /// Reserve a persistent isolate park (`ready`/`running`/`stopped` -> `snapshotting`) with
     /// an idempotent pending snapshot row (slice A7 offline, ADR 0013 decision 3).
-    /// Returns `(Reserve, prior_status)` so `rollback_park` restores `Running` when `stop` fails
-    /// on a booted guest and `Stopped` when `snapshot` fails after `stop` (M2).
+    /// Rollback restores the prior status before a successful stop, then `Stopped`.
     #[allow(clippy::too_many_arguments)]
     pub async fn reserve_park(
         &self,

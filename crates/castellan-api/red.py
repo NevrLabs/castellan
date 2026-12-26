@@ -1031,11 +1031,39 @@ CASES = {
             "        let lock = gate.try_lock_isolate(&entry.sandbox_id);",
         )
     ],
+    "a7-delete-lock": [
+        (
+            "src/http.rs",
+            "    let (lock, status) = state.locked_sandbox(&principal.tenant_id, &id).await?;\n    if status == Status::Destroyed {",
+            "    let lock = ();\n    let status = state.db.sandbox(&principal.tenant_id, &id).await?.ok_or(Error::NotFound)?.status;\n    if status == Status::Destroyed {",
+        )
+    ],
+    "a7-replay-snapshot": [
+        (
+            "src/http.rs",
+            "return state.snapshot_replay(&principal.tenant_id, &prior).await;",
+            "return Err(Error::Conflict(\"isolate_busy\"));",
+        )
+    ],
+    "a7-replay-resume": [
+        (
+            "src/http.rs",
+            "return state.resume_replay(&principal.tenant_id, &id, &prior).await;",
+            "return Err(Error::Conflict(\"isolate_busy\"));",
+        )
+    ],
+    "a7-replay-park": [
+        (
+            "src/http.rs",
+            "return state.park_replay(&principal.tenant_id, &id, &prior).await;",
+            "return Err(Error::Conflict(\"isolate_busy\"));",
+        )
+    ],
     "a7-grant": [
         (
             "src/catalog.rs",
             "set status = 'creating', resume_approval_id = $3",
-            "set status = 'creating', approval_id = $3",
+            "set status = 'creating', resume_approval_id = $3, approval_id = $3",
         )
     ],
     "a7-expired": [

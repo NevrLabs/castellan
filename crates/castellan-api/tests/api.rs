@@ -8056,6 +8056,9 @@ async fn a7_park_and_resume_failures_and_crash_recovery() {
         "interrupted resume must recover to parked, not failed"
     );
     let client_b1 = raw(&url).await;
+    let sql = "select resume_approval_id from sandbox where tenant_id = 't1' and id = $1";
+    let grant = client_b1.query_one(sql, &[&sb_id]).await.unwrap();
+    assert_eq!(grant.get::<_, String>(0), "apr-one");
     let released_at: Option<i64> = client_b1
         .query_one(
             "select released_at from lease where id = 'ls-b1-crashed'",
@@ -8334,8 +8337,9 @@ async fn a7_completed_replays_while_exec_holds_the_isolate() {
     let (status, saved) = snapshot().await;
     assert_eq!(status, StatusCode::CREATED);
     let path = format!("/v1/sandboxes/{sb}/park");
-    let park = request("POST", &path, Some(token), None, Some("park"));
-    assert_eq!(send(&app, park).await.0, StatusCode::OK);
+    let park = || request("POST", &path, Some(token), None, Some("park"));
+    let parked = send(&app, park()).await;
+    assert_eq!(parked.0, StatusCode::OK);
     let wake = || resume(&app, token, &sb, "wake");
     let resumed = wake().await;
     assert_eq!(resumed.0, StatusCode::OK);
@@ -8346,12 +8350,14 @@ async fn a7_completed_replays_while_exec_holds_the_isolate() {
         let before = fake.calls();
         let snap = snapshot().await;
         let replay = wake().await;
+        let prior_park = send(&app, park()).await;
         let fresh = snapshot_of(&app, token, &sb, "new", "new").await;
         let changed = snapshot_of(&app, token, &sb, "other", "snapshot").await;
         let foreign = resume(&app, &fx.other, &sb, "wake").await;
         release.send(()).unwrap();
         assert_eq!(snap, (StatusCode::OK, saved), "snapshot replay blocked");
         assert_eq!(replay, resumed, "resume replay blocked");
+        assert_eq!(prior_park, parked, "park replay blocked");
         assert_eq!(fresh.1["error"], "isolate_busy");
         assert_eq!(changed.1["error"], "idempotency_conflict");
         assert_eq!(foreign.0, StatusCode::NOT_FOUND);
@@ -8431,7 +8437,7 @@ async fn a7_park_excludes_resume_until_destroy_returns() {
     });
     assert_eq!(parked.0, StatusCode::OK);
     assert_eq!(busy.0, StatusCode::CONFLICT, "park must block resume");
-    assert_eq!(deleted.0, StatusCode::CONFLICT);
+    assert_eq!(deleted.0, StatusCode::CONFLICT, "DELETE bypassed lock");
     assert_eq!(deleted.1["error"], "isolate_busy");
     assert_eq!(busy.1["error"], "isolate_busy");
     assert!(!fake.calls().contains(&format!("branch:{sb}")));

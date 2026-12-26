@@ -7,6 +7,10 @@ from red import CASES
 
 recovery = "a7_park_and_resume_failures_and_crash_recovery"
 proofs = {
+    "a7-delete-lock": ("a7_park_excludes_resume_until_destroy_returns", "DELETE bypassed lock"),
+    "a7-replay-snapshot": ("a7_completed_replays_while_exec_holds_the_isolate", "snapshot replay blocked"),
+    "a7-replay-resume": ("a7_completed_replays_while_exec_holds_the_isolate", "resume replay blocked"),
+    "a7-replay-park": ("a7_completed_replays_while_exec_holds_the_isolate", "park replay blocked"),
     "a7-foreign": ("a7_resume_concurrency_saturation_and_sweep_exclusion", "foreign lock disclosed"),
     "a7-consistency": ("a7_park_refuses_crash_consistency", "weak capture"),
     "a7-expired": ("a7_resume_checks_lease_at_publication", "expired resume"),

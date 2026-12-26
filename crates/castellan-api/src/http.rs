@@ -783,6 +783,47 @@ impl AppState {
         Ok((lock?, row.status))
     }
 
+    // Only a matching, completed result can bypass contention. Never reserve on this path.
+    async fn busy_replay(
+        &self,
+        principal: &Principal,
+        key: &str,
+        operation: &str,
+        fingerprint: &str,
+    ) -> Result<String> {
+        let tenant = &principal.tenant_id;
+        self.db
+            .replay_only(tenant, &principal.id, key, operation, fingerprint)
+            .await?
+            .ok_or(Error::Conflict("isolate_busy"))
+    }
+
+    async fn snapshot_replay(&self, tenant: &str, prior: &str) -> Result<Response> {
+        let snap = self.db.snapshot(tenant, prior).await?;
+        let committed = snap.ok_or(Error::Conflict("snapshot_incomplete"))?;
+        Ok(Json(committed).into_response())
+    }
+
+    async fn park_replay(&self, tenant: &str, id: &str, prior: &str) -> Result<Response> {
+        self.db
+            .snapshot(tenant, prior)
+            .await?
+            .ok_or(Error::Conflict("snapshot_incomplete"))?;
+        let answer = json!({ "id": id, "status": "parked", "snapshot_id": prior });
+        Ok(Json(answer).into_response())
+    }
+
+    async fn resume_replay(&self, tenant: &str, id: &str, lease: &str) -> Result<Response> {
+        let snapshot = self.db.resumed_snapshot(tenant, id, lease).await?;
+        Ok(Json(json!({
+            "id": id,
+            "status": "ready",
+            "lease_id": lease,
+            "snapshot_id": snapshot,
+        }))
+        .into_response())
+    }
+
     async fn saturated_replay(
         &self,
         principal: &Principal,
@@ -794,7 +835,8 @@ impl AppState {
         let prior = self
             .db
             .replay_only(tenant, &principal.id, key, operation, fingerprint)
-            .await?;
+            .await?
+            .ok_or(Error::Saturated("adapter_saturated"))?;
         let row = self.db.sandbox(tenant, &prior).await?;
         let sandbox = row.ok_or(Error::NotFound)?;
         Ok(Json(sandbox).into_response())
@@ -1381,9 +1423,17 @@ async fn snapshot_owned(
     id: String,
     body: SnapshotBody,
 ) -> Result<Response> {
-    let (_lock, status) = state.locked_sandbox(&principal.tenant_id, &id).await?;
     let operation = operation("POST", &format!("/v1/sandboxes/{id}/snapshots"));
     let fingerprint = fingerprint(&body)?;
+    let (_lock, status) = match state.locked_sandbox(&principal.tenant_id, &id).await {
+        Err(Error::Conflict("isolate_busy")) => {
+            let prior = state
+                .busy_replay(&principal, &key, &operation, &fingerprint)
+                .await?;
+            return state.snapshot_replay(&principal.tenant_id, &prior).await;
+        }
+        result => result?,
+    };
     let snapshot_id = format!("snap-{}", crate::random_hex(8));
     let reserve = state
         .db
@@ -1402,14 +1452,7 @@ async fn snapshot_owned(
     match reserve {
         // The replay is answered first, from the stored snapshot, whatever the sandbox's
         // state is now: a retry after a destroy must not become a 409.
-        Reserve::Replay(prior) => {
-            let snap = state
-                .db
-                .snapshot(&principal.tenant_id, &prior)
-                .await?
-                .ok_or(Error::Conflict("snapshot_incomplete"))?;
-            Ok((StatusCode::OK, Json(snap)).into_response())
-        }
+        Reserve::Replay(prior) => state.snapshot_replay(&principal.tenant_id, &prior).await,
         Reserve::New => {
             let spec = SnapshotSpec {
                 tenant: principal.tenant_id.clone(),
@@ -1756,7 +1799,15 @@ async fn park_owned(
     let operation = operation("POST", &format!("/v1/sandboxes/{id}/park"));
     let fingerprint = fingerprint(&json!({}))?;
     let snapshot_id = format!("sn-park-{}", crate::random_hex(8));
-    let (park_lock, _) = state.locked_sandbox(&principal.tenant_id, &id).await?;
+    let (park_lock, _) = match state.locked_sandbox(&principal.tenant_id, &id).await {
+        Err(Error::Conflict("isolate_busy")) if state.allow_persistent => {
+            let prior = state
+                .busy_replay(&principal, &key, &operation, &fingerprint)
+                .await?;
+            return state.park_replay(&principal.tenant_id, &id, &prior).await;
+        }
+        result => result?,
+    };
     if !state.allow_persistent {
         return Err(Error::Conflict("persistent_requires_a7"));
     }
@@ -1773,15 +1824,7 @@ async fn park_owned(
         )
         .await?;
     match reserve {
-        Reserve::Replay(prior_snap) => {
-            state
-                .db
-                .snapshot(&principal.tenant_id, &prior_snap)
-                .await?
-                .ok_or(Error::Conflict("snapshot_incomplete"))?;
-            let answer = json!({ "id": id, "status": "parked", "snapshot_id": prior_snap });
-            Ok(Json(answer).into_response())
-        }
+        Reserve::Replay(prior) => state.park_replay(&principal.tenant_id, &id, &prior).await,
         Reserve::New => {
             park_now(
                 state,
@@ -1911,7 +1954,15 @@ async fn resume_owned(
     let fingerprint = fingerprint(&body)?;
     let lease_id = format!("ls-{}", crate::random_hex(8));
     // The worker owns exclusion before reservation and through publication or rollback.
-    let (_iso_lock, _) = state.locked_sandbox(&principal.tenant_id, &id).await?;
+    let (_iso_lock, _) = match state.locked_sandbox(&principal.tenant_id, &id).await {
+        Err(Error::Conflict("isolate_busy")) if state.allow_persistent => {
+            let prior = state
+                .busy_replay(&principal, &key, &operation, &fingerprint)
+                .await?;
+            return state.resume_replay(&principal.tenant_id, &id, &prior).await;
+        }
+        result => result?,
+    };
     if !state.allow_persistent {
         return Err(Error::Conflict("persistent_requires_a7"));
     }
@@ -1930,19 +1981,7 @@ async fn resume_owned(
         )
         .await?;
     match reserve {
-        Reserve::Replay(prior_lease) => {
-            let snapshot_id = state
-                .db
-                .resumed_snapshot(&principal.tenant_id, &id, &prior_lease)
-                .await?;
-            Ok(Json(json!({
-                "id": id,
-                "status": "ready",
-                "lease_id": prior_lease,
-                "snapshot_id": snapshot_id,
-            }))
-            .into_response())
-        }
+        Reserve::Replay(prior) => state.resume_replay(&principal.tenant_id, &id, &prior).await,
         Reserve::New => {
             let spec = BranchSpec {
                 tenant: principal.tenant_id.clone(),
