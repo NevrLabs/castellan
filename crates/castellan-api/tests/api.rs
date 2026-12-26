@@ -8547,176 +8547,45 @@ async fn a7_inventory_disappearance_is_not_a_confirmed_destroy() {
 /// - exact per-operation 504 codes (`create_deadline`, `snapshot_deadline`).
 #[tokio::test]
 async fn p7a_adapter_saturation_and_per_op_deadline_codes() {
-    // 1a. Global saturation proof: cap = 1, slow adapter = 250ms, TWO distinct sandboxes ->
-    // 1 OK + 1 `503 adapter_saturated`, and `DELETE` on a third sandbox still succeeds!
+    // Hold the first call inside the adapter, not in HTTP authentication or a query.
     let url = fresh_db().await;
     let db = Db::open(&url).await.unwrap();
-    let fx = seed(&url).await;
-    let fake = Arc::new(FakeAdapter::new().slow(Duration::from_millis(250)));
-    let app = castellan_api::http::router_with_config(
-        db,
-        fake,
-        castellan_api::http::RouterConfig {
-            deadline: Duration::from_secs(5),
-            max_adapter_inflight: 1,
-            allow_persistent: true,
-        },
-    );
-
-    let (st, sb1) = send(
-        &app,
-        request(
-            "POST",
-            "/v1/sandboxes",
-            Some(&fx.human),
-            Some(json!({ "image": "ubuntu-24.04-agent", "approval": "apr-1" })),
-            Some("k-p7a-sb1"),
-        ),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED, "{sb1}");
-    let sb1_id = id(&sb1);
-    let (st, sb2) = send(
-        &app,
-        request(
-            "POST",
-            "/v1/sandboxes",
-            Some(&fx.human),
-            Some(json!({ "image": "ubuntu-24.04-agent", "approval": "apr-1" })),
-            Some("k-p7a-sb2"),
-        ),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED, "{sb2}");
-    let sb2_id = id(&sb2);
-    let (st, sb3) = send(
-        &app,
-        request(
-            "POST",
-            "/v1/sandboxes",
-            Some(&fx.human),
-            Some(json!({ "image": "ubuntu-24.04-agent", "approval": "apr-1" })),
-            Some("k-p7a-sb3"),
-        ),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED, "{sb3}");
-    let sb3_id = id(&sb3);
-
-    let (r1, r2, r_del) = tokio::join!(
-        send(
-            &app,
-            request(
-                "POST",
-                &format!("/v1/sandboxes/{sb1_id}/exec"),
-                Some(&fx.human),
-                Some(json!({ "argv": ["echo", "1"] })),
-                None
-            )
-        ),
-        send(
-            &app,
-            request(
-                "POST",
-                &format!("/v1/sandboxes/{sb2_id}/exec"),
-                Some(&fx.human),
-                Some(json!({ "argv": ["echo", "2"] })),
-                None
-            )
-        ),
-        send(
-            &app,
-            request(
-                "DELETE",
-                &format!("/v1/sandboxes/{sb3_id}"),
-                Some(&fx.human),
-                None,
-                None
-            )
-        ),
-    );
-    let statuses = [r1.0, r2.0];
-    assert!(
-        statuses.contains(&StatusCode::OK) && statuses.contains(&StatusCode::SERVICE_UNAVAILABLE),
-        "expected one 200 and one 503 adapter_saturated across two sandboxes, got {:?} / {:?}",
-        r1,
-        r2
-    );
-    let sat_body = if r1.0 == StatusCode::SERVICE_UNAVAILABLE {
-        &r1.1
-    } else {
-        &r2.1
+    let token = seed(&url).await.human;
+    let fake = Arc::new(FakeAdapter::new());
+    let cfg = RouterConfig {
+        max_adapter_inflight: 1,
+        ..Default::default()
     };
-    assert_eq!(sat_body["error"], "adapter_saturated");
-    assert_eq!(
-        r_del.0,
-        StatusCode::OK,
-        "DELETE must bypass global saturation cap: {:?}",
-        r_del
-    );
+    let app = router_with_config(db.clone(), fake.clone(), cfg);
+    let first = id(&create(&app, &token, "first").await.1);
+    let other = id(&create(&app, &token, "other").await.1);
+    let third = id(&create(&app, &token, "third").await.1);
+    let (ready, release) = fake.pause_next("exec");
+    let (exec, ()) = tokio::join!(exec_ok(&app, &token, &first), async {
+        entered(ready).await;
+        let saturated = exec_ok(&app, &token, &other).await;
+        assert_eq!(saturated.0, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(saturated.1["error"], "adapter_saturated");
+        let path = format!("/v1/sandboxes/{third}");
+        let delete = request("DELETE", &path, Some(&token), None, None);
+        assert_eq!(send(&app, delete).await.0, StatusCode::OK);
+        assert!(!fake.exists(&third));
+        release.send(()).unwrap();
+    });
+    assert_eq!(exec.0, StatusCode::OK);
 
-    // 1b. Per-isolate serialization: global cap = 4, two concurrent execs on SAME sandbox ->
-    // 1 OK + 1 `409 isolate_busy`.
-    let url_iso = fresh_db().await;
-    let db_iso = Db::open(&url_iso).await.unwrap();
-    let fx_iso = seed(&url_iso).await;
-    let app_iso = castellan_api::http::router_with_config(
-        db_iso,
-        Arc::new(FakeAdapter::new().slow(Duration::from_millis(250))),
-        castellan_api::http::RouterConfig {
-            deadline: Duration::from_secs(5),
-            max_adapter_inflight: 4,
-            allow_persistent: true,
-        },
-    );
-    let (st, sbi) = send(
-        &app_iso,
-        request(
-            "POST",
-            "/v1/sandboxes",
-            Some(&fx_iso.human),
-            Some(json!({ "image": "ubuntu-24.04-agent", "approval": "apr-1" })),
-            Some("k-p7a-iso"),
-        ),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CREATED, "{sbi}");
-    let sbi_id = id(&sbi);
-    let (i1, i2) = tokio::join!(
-        send(
-            &app_iso,
-            request(
-                "POST",
-                &format!("/v1/sandboxes/{sbi_id}/exec"),
-                Some(&fx_iso.human),
-                Some(json!({ "argv": ["echo", "a"] })),
-                None
-            )
-        ),
-        send(
-            &app_iso,
-            request(
-                "POST",
-                &format!("/v1/sandboxes/{sbi_id}/exec"),
-                Some(&fx_iso.human),
-                Some(json!({ "argv": ["echo", "b"] })),
-                None
-            )
-        ),
-    );
-    let iso_statuses = [i1.0, i2.0];
-    assert!(
-        iso_statuses.contains(&StatusCode::OK) && iso_statuses.contains(&StatusCode::CONFLICT),
-        "expected one 200 and one 409 isolate_busy on same sandbox, got {:?} / {:?}",
-        i1,
-        i2
-    );
-    let busy_body = if i1.0 == StatusCode::CONFLICT {
-        &i1.1
-    } else {
-        &i2.1
-    };
-    assert_eq!(busy_body["error"], "isolate_busy");
+    // With spare global capacity only the same-ID lock can refuse this exec.
+    let app = router(db, fake.clone());
+    let (ready, release) = fake.pause_next("exec");
+    let (exec, busy) = tokio::join!(exec_ok(&app, &token, &other), async {
+        entered(ready).await;
+        let response = exec_ok(&app, &token, &other).await;
+        release.send(()).unwrap();
+        response
+    });
+    assert_eq!(exec.0, StatusCode::OK);
+    assert_eq!(busy.0, StatusCode::CONFLICT);
+    assert_eq!(busy.1["error"], "isolate_busy");
 
     // 2. Per-operation DeadlineExceeded codes (create_deadline & snapshot_deadline).
     let url2 = fresh_db().await;
