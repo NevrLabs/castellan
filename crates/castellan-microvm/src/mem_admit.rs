@@ -170,11 +170,14 @@ fn parse_psi_line(rest: &str) -> Option<(u32, u32, u32)> {
     let mut a300 = None;
     for tok in rest.split_whitespace() {
         if let Some((k, v)) = tok.split_once('=') {
-            match k {
-                "avg10" => a10 = parse_pct_bp(v),
-                "avg60" => a60 = parse_pct_bp(v),
-                "avg300" => a300 = parse_pct_bp(v),
-                _ => {}
+            let slot = match k {
+                "avg10" => &mut a10,
+                "avg60" => &mut a60,
+                "avg300" => &mut a300,
+                _ => continue,
+            };
+            if slot.replace(parse_pct_bp(v)?).is_some() {
+                return None;
             }
         }
     }

@@ -7,6 +7,10 @@ from red import CASES
 
 recovery = "a7_park_and_resume_failures_and_crash_recovery"
 proofs = {
+    "a7-foreign": ("a7_resume_concurrency_saturation_and_sweep_exclusion", "foreign lock disclosed"),
+    "a7-consistency": ("a7_park_refuses_crash_consistency", "weak capture"),
+    "a7-expired": ("a7_resume_checks_lease_at_publication", "expired resume"),
+    "a7-grant": ("a7_park_and_resume_failures_and_crash_recovery", "grant refunded"),
     "a7-n1-park-cleanup": ("a7_park_excludes_resume_until_destroy_returns", "park must block resume"),
     "a7-n2-tenant-mismatch": ("inventory_sweep_destroys_orphan_guests_behind_destroyed_rows",
                               "wrong owner is not a destroy"),

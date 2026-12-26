@@ -16,7 +16,7 @@ use tokio_postgres::{Client, NoTls, Transaction};
 
 use crate::{Consistency, Error, Result, Status, now_ms};
 
-pub const SCHEMA_VERSION: i32 = 4;
+pub const SCHEMA_VERSION: i32 = 5;
 
 /// Session advisory-lock key: one `serve` per catalog. Arbitrary but stable ("CASTELLA").
 const INSTANCE_LOCK_KEY: i64 = 0x4341_5354_454c_4c41;
@@ -29,6 +29,8 @@ const DDL: &str = concat!(
     include_str!("../migrations/0003_image_publication.sql"),
     "\n",
     include_str!("../migrations/0004_snapshot_consistency.sql"),
+    "\n",
+    include_str!("../migrations/0005_park.sql"),
 );
 
 /// The exact shape this build writes. Startup compares it with the live catalog, so a
@@ -156,6 +158,8 @@ const EXPECTED_COLUMNS: &[(&str, &[&str])] = &[
             "created_at",
             "updated_at",
             "approval_id",
+            "resume_approval_id",
+            "park_snapshot_id",
         ],
     ),
     (
@@ -474,6 +478,14 @@ impl Db {
                                  on a.attrelid = c.confrelid and a.attnum = k.attnum)
                             = array['tenant_id', 'id'])
                     and exists (select 1 from pg_constraint
+                                where conname = 'sandbox_park_fk' and contype = 'f'
+                                  and conrelid = 'sandbox'::regclass
+                                  and confrelid = 'snapshot'::regclass)
+                    and exists (select 1 from pg_constraint
+                                where conname = 'sandbox_resume_fk' and contype = 'f'
+                                  and conrelid = 'sandbox'::regclass
+                                  and confrelid = 'approval'::regclass)
+                    and exists (select 1 from pg_constraint
                                 where conname = 'approval_widened_by_fk' and contype = 'f'
                                   and conrelid = 'approval'::regclass
                                   and confrelid = 'principal'::regclass)
@@ -541,7 +553,7 @@ impl Db {
             .get(0);
         if !gated {
             return Err(Error::Schema(
-                "catalog version 4 does not enforce sandbox.approval_id not null, \
+                "catalog version 5 does not enforce sandbox.approval_id not null, \
                  sandbox_approval_fk, approval_widened_by_fk, image_publication_approval_fk, \
                  or snapshot_consistency_check; refusing"
                     .into(),
@@ -774,6 +786,21 @@ impl Db {
         rows.into_iter().map(row_to_sandbox).collect()
     }
 
+    /// Saturated create/branch requests may read an existing answer but cannot spend a slot.
+    pub(crate) async fn replay_only(
+        &self,
+        tenant: &str,
+        principal: &str,
+        key: &str,
+        operation: &str,
+        fingerprint: &str,
+    ) -> Result<String> {
+        let client = self.client.lock().await;
+        replay(&*client, tenant, principal, key, operation, fingerprint)
+            .await?
+            .ok_or(Error::Saturated("adapter_saturated"))
+    }
+
     /// Reserves the key, the sandbox row and its lease. The approval gate runs here, in the
     /// same transaction and after the replay check: a replay of a successful create is
     /// answered even if its approval has since expired, while every new create locks its
@@ -968,6 +995,7 @@ impl Db {
         fingerprint: &str,
         id: &str,
         snapshot_id: &str,
+        allow_persistent: bool,
         approval_id: Option<&str>,
         resource_class: &str,
         ttl_seconds: Option<i64>,
@@ -1008,6 +1036,9 @@ impl Db {
         };
         let image_id: String = source.get(0);
         let kind: String = source.get(1);
+        if kind == "persistent" && !allow_persistent {
+            return Err(Error::Conflict("persistent_requires_a7"));
+        }
         let expires_at = gate(
             &tx,
             tenant,
@@ -1182,9 +1213,8 @@ impl Db {
     pub async fn lease_usable(&self, tenant: &str, sandbox_id: &str) -> Result<()> {
         // Fail closed: a clock that cannot be read refuses, instead of reading as time 0
         // and calling every lease live for ever.
-        let now = self.now()?;
         let client = self.client.lock().await;
-        lease_live(&*client, tenant, sandbox_id, now).await
+        lease_live(&*client, tenant, sandbox_id, self.now()?).await
     }
 
     pub async fn insert_token(
@@ -2007,6 +2037,9 @@ impl Db {
         snapshot_id: &str,
         consistency: crate::Consistency,
     ) -> Result<()> {
+        if consistency != Consistency::Stopped {
+            return Err(Error::AdapterStatus("park_not_stopped"));
+        }
         let mut client = self.client.lock().await;
         let tx = client.transaction().await.map_err(db)?;
         let now = self.now()?;
@@ -2023,9 +2056,9 @@ impl Db {
         }
         let sb_changed = tx
             .execute(
-                "update sandbox set status = 'parked', updated_at = $3
+                "update sandbox set status = 'parked', updated_at = $3, park_snapshot_id = $4
                  where tenant_id = $1 and id = $2 and status = 'snapshotting'",
-                &[&tenant, &sandbox_id, &now],
+                &[&tenant, &sandbox_id, &now, &snapshot_id],
             )
             .await
             .map_err(db)?;
@@ -2043,8 +2076,7 @@ impl Db {
         Ok(())
     }
 
-    /// Roll back a failed park: restores `snapshotting -> restore_to` (`Running` if `stop` failed
-    /// on a booted guest, `Stopped` if `snapshot` failed after `stop`, M2), deletes the pending
+    /// Restore the prior state before stop or `Stopped` after stop. Delete the pending
     /// snapshot row, and frees the idempotency key.
     pub async fn rollback_park(
         &self,
@@ -2116,7 +2148,8 @@ impl Db {
         }
         let sb = tx
             .query_opt(
-                "select kind, status, image_id, approval_id from sandbox
+                "select kind, status, image_id, coalesce(resume_approval_id, approval_id),
+                        park_snapshot_id from sandbox
                  where tenant_id = $1 and id = $2 for update",
                 &[&tenant, &sandbox_id],
             )
@@ -2137,10 +2170,9 @@ impl Db {
         }
         let snap_row = tx
             .query_opt(
-                "select id from snapshot
-                 where tenant_id = $1 and sandbox_id = $2 and state = 'committed'
-                 order by created_at desc, id desc limit 1",
-                &[&tenant, &sandbox_id],
+                "select id from snapshot where tenant_id = $1 and sandbox_id = $2
+                   and state = 'committed' and consistency = 'stopped' and id = $3",
+                &[&tenant, &sandbox_id, &sb.get::<_, Option<String>>(4)],
             )
             .await
             .map_err(db)?;
@@ -2153,9 +2185,7 @@ impl Db {
         let switching_approval = approval_id != current_approval;
         let now = self.now()?;
 
-        // M8: a replacement approval may ONLY be attached once the sandbox's original approval
-        // has expired or been revoked (so switching can never refund a live lifetime slot on the
-        // old approval), and MUST match the isolate's resource class and respect `max_lifetime`.
+        // M8: replace only an inactive grant. The creation charge never moves.
         let mut prior_resource_class: Option<String> = None;
         if switching_approval {
             let orig = tx
@@ -2180,7 +2210,7 @@ impl Db {
         let apr = tx
             .query_opt(
                 "select p.kind, a.image_id, a.resource_class, a.max_ttl_seconds,
-                        a.max_concurrent, a.max_lifetime, a.expires_at, a.revoked_at
+                        a.max_concurrent, a.expires_at, a.revoked_at
                  from approval a
                  join principal p on p.id = a.issued_by and p.tenant_id = a.tenant_id
                  where a.tenant_id = $1 and a.id = $2
@@ -2197,9 +2227,8 @@ impl Db {
         let resource_class: String = apr.get(2);
         let max_ttl: i64 = apr.get(3);
         let max_concurrent: i32 = apr.get(4);
-        let max_lifetime: i32 = apr.get(5);
-        let apr_expires_at: i64 = apr.get(6);
-        let apr_revoked_at: Option<i64> = apr.get(7);
+        let apr_expires_at: i64 = apr.get(5);
+        let apr_revoked_at: Option<i64> = apr.get(6);
 
         if apr_revoked_at.is_some() {
             return Err(Error::Forbidden("approval_revoked"));
@@ -2233,29 +2262,12 @@ impl Db {
             .ok_or(Error::BadRequest("invalid_ttl"))?
             .min(apr_expires_at);
 
-        // When attaching to a replacement approval (because the original expired/revoked),
-        // enforce `max_lifetime` on the new approval so re-attachment cannot bypass its ceiling.
-        // Resuming under the same approval consumes NO lifetime (concept §7.1).
-        if switching_approval {
-            let lifetime: i64 = tx
-                .query_one(
-                    "select count(*) from sandbox where tenant_id = $1 and approval_id = $2",
-                    &[&tenant, &approval_id],
-                )
-                .await
-                .map_err(db)?
-                .get(0);
-            if lifetime >= max_lifetime as i64 {
-                return Err(Error::Conflict("approval_exhausted"));
-            }
-        }
-
         // Concept §7.1: resume re-checks concurrent count (excluding parked/destroyed/failed)
         // WITHOUT consuming max_lifetime!
         let concurrent: i64 = tx
             .query_one(
                 "select count(*) from sandbox
-                 where tenant_id = $1 and approval_id = $2
+                 where tenant_id = $1 and coalesce(resume_approval_id, approval_id) = $2
                    and status not in ('failed', 'destroyed', 'parked')",
                 &[&tenant, &approval_id],
             )
@@ -2300,7 +2312,7 @@ impl Db {
             .get(0);
 
         tx.execute(
-            "update sandbox set status = 'creating', approval_id = $3, updated_at = $4
+            "update sandbox set status = 'creating', resume_approval_id = $3, updated_at = $4
              where tenant_id = $1 and id = $2",
             &[&tenant, &sandbox_id, &approval_id, &now],
         )
@@ -2333,22 +2345,62 @@ impl Db {
         ))
     }
 
-    /// Finish a successful resume (`creating -> ready`).
-    pub async fn commit_resume(&self, tenant: &str, sandbox_id: &str) -> Result<()> {
-        let client = self.client.lock().await;
+    /// Publish only the lease this worker reserved, after any row-lock waits.
+    pub async fn commit_resume(&self, tenant: &str, id: &str, lease: &str) -> Result<()> {
+        let mut client = self.client.lock().await;
+        let tx = client.transaction().await.map_err(db)?;
+        let row = tx
+            .query_opt(
+                "select l.expires_at from sandbox s join lease l
+                   on l.tenant_id = s.tenant_id and l.sandbox_id = s.id
+                 where s.tenant_id = $1 and s.id = $2 and s.status = 'creating'
+                   and l.id = $3 and l.released_at is null and l.revoked_at is null
+                 for update of s, l",
+                &[&tenant, &id, &lease],
+            )
+            .await
+            .map_err(db)?
+            .ok_or(Error::Conflict("lease_expired"))?;
         let now = self.now()?;
-        let changed = client
+        if row.get::<_, i64>(0) <= now {
+            return Err(Error::Conflict("lease_expired"));
+        }
+        let changed = tx
             .execute(
                 "update sandbox set status = 'ready', updated_at = $3
                  where tenant_id = $1 and id = $2 and status = 'creating'",
-                &[&tenant, &sandbox_id, &now],
+                &[&tenant, &id, &now],
             )
             .await
             .map_err(db)?;
         if changed != 1 {
             return Err(Error::Conflict("resume_not_creating"));
         }
-        Ok(())
+        tx.commit().await.map_err(db)
+    }
+
+    /// Replays must describe the same live lease, not its successor.
+    pub(crate) async fn resumed_snapshot(
+        &self,
+        tenant: &str,
+        id: &str,
+        lease: &str,
+    ) -> Result<String> {
+        let client = self.client.lock().await;
+        let now = self.now()?;
+        let row = client
+            .query_opt(
+                "select s.park_snapshot_id from sandbox s join lease l
+                   on l.tenant_id = s.tenant_id and l.sandbox_id = s.id
+                 where s.tenant_id = $1 and s.id = $2 and s.status in ('ready','running','stopped')
+                   and l.id = $3 and l.revoked_at is null and l.released_at is null
+                   and l.expires_at > $4 and s.park_snapshot_id is not null",
+                &[&tenant, &id, &lease, &now],
+            )
+            .await
+            .map_err(db)?
+            .ok_or(Error::Conflict("resume_not_current"))?;
+        Ok(row.get(0))
     }
 
     /// Roll back a failed or unfenced resume (`creating -> parked`, release lease, free key).
@@ -2363,6 +2415,19 @@ impl Db {
         let mut client = self.client.lock().await;
         let tx = client.transaction().await.map_err(db)?;
         let now = self.now()?;
+        let changed = tx
+            .execute(
+                "update sandbox set status = 'parked', updated_at = $3
+                 where tenant_id = $1 and id = $2 and status = 'creating'
+                   and exists (select 1 from lease where tenant_id = $1 and sandbox_id = $2
+                               and id = $4 and released_at is null)",
+                &[&tenant, &sandbox_id, &now, &lease_id],
+            )
+            .await
+            .map_err(db)?;
+        if changed != 1 {
+            return Err(Error::Conflict("resume_not_creating"));
+        }
         tx.execute(
             "update lease set released_at = $3
              where tenant_id = $1 and id = $2 and released_at is null",
@@ -2371,15 +2436,9 @@ impl Db {
         .await
         .map_err(db)?;
         tx.execute(
-            "update sandbox set status = 'parked', updated_at = $3
-             where tenant_id = $1 and id = $2 and status = 'creating'",
-            &[&tenant, &sandbox_id, &now],
-        )
-        .await
-        .map_err(db)?;
-        tx.execute(
-            "delete from idempotency where tenant_id = $1 and principal_id = $2 and key = $3",
-            &[&tenant, &principal, &key],
+            "delete from idempotency where tenant_id = $1 and principal_id = $2
+               and key = $3 and resource_id = $4",
+            &[&tenant, &principal, &key, &lease_id],
         )
         .await
         .map_err(db)?;
@@ -2724,7 +2783,7 @@ async fn gate(
     let concurrent: i64 = tx
         .query_one(
             "select count(*) from sandbox
-             where tenant_id = $1 and approval_id = $2
+             where tenant_id = $1 and coalesce(resume_approval_id, approval_id) = $2
                and status not in ('failed', 'destroyed', 'parked')",
             &[&tenant, &approval_id],
         )
@@ -2818,8 +2877,8 @@ fn row_to_sandbox(row: tokio_postgres::Row) -> Result<Sandbox> {
 }
 
 /// The stored answer for this key, if it is the same principal, operation and payload.
-async fn replay(
-    tx: &Transaction<'_>,
+async fn replay<C: tokio_postgres::GenericClient>(
+    tx: &C,
     tenant: &str,
     principal: &str,
     key: &str,

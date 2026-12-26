@@ -255,7 +255,7 @@ CASES = {
     "exec-claim": [
         (
             "src/http.rs",
-            "    if sandbox.status == Status::Ready\n"
+            "    if status == Status::Ready\n"
             "        && !state\n"
             "            .db\n"
             "            .set_status_from(&principal.tenant_id, &id, Status::Ready, Status::Running)\n"
@@ -270,7 +270,7 @@ CASES = {
             "            return Err(Error::Conflict(\"sandbox_not_ready\"));\n"
             "        }\n"
             "    }\n",
-            "    if sandbox.status == Status::Ready {\n"
+            "    if status == Status::Ready {\n"
             "        let _ = state\n"
             "            .db\n"
             "            .set_status_from(&principal.tenant_id, &id, Status::Ready, Status::Running)\n"
@@ -400,27 +400,16 @@ CASES = {
     "snapshot-spawn": [
         (
             "src/http.rs",
-            "            let task = tokio::spawn(snapshot_now(\n"
-            "                state.clone(),\n"
-            "                principal.clone(),\n"
-            "                key,\n"
-            "                spec,\n"
-            "                sandbox.status,\n"
-            "            ));\n"
-            "            task.await.map_err(join)??;\n",
-            "            snapshot_now(state.clone(), principal.clone(), key, spec, sandbox.status)\n"
-            "                .await?;\n",
+            "    let work = snapshot_owned(state, principal, key, id, body);\n    tokio::spawn(work).await.map_err(join)?",
+            "    let work = snapshot_owned(state, principal, key, id, body);\n    work.await",
         )
     ],
     # Q4(f): the branch task is awaited inline, so a dropped request drops the work.
     "branch-spawn": [
         (
             "src/http.rs",
-            "            let task = tokio::spawn(branch_now(state.clone(), principal.clone(), key, spec));\n"
-            "            // The key is freed inside the task: a dropped request future must not spend it.\n"
-            "            task.await.map_err(join)??;\n",
-            "            // red: awaited inline, so a dropped request drops the work\n"
-            "            branch_now(state.clone(), principal.clone(), key, spec).await?;\n",
+            "    let work = branch_owned(state, principal, key, id, body);\n    tokio::spawn(work).await.map_err(join)?",
+            "    let work = branch_owned(state, principal, key, id, body);\n    work.await",
         )
     ],
     # Q4: the caller's byte cap is not clamped to EXEC_CAP.
@@ -622,16 +611,16 @@ CASES = {
         (
             "src/http.rs",
             "    state.db.lease_usable(&principal.tenant_id, &id).await?;\n"
-            "    // Ready -> Running is a transition two first-execs can race for. Losing the compare-and-\n",
+            "    let permit = state.adapter_gate.capacity()?;\n",
             "    // red: exec does not read the lease\n"
-            "    // Ready -> Running is a transition two first-execs can race for. Losing the compare-and-\n",
+            "    let permit = state.adapter_gate.capacity()?;\n",
         )
     ],
     "lease-guard-start": [
         (
             "src/http.rs",
-            "    state.db.lease_usable(&principal.tenant_id, &id).await?;\n    match sandbox.status {\n",
-            "    // red: start does not read the lease\n    match sandbox.status {\n",
+            "    state.db.lease_usable(&principal.tenant_id, &id).await?;\n    match status {\n",
+            "    // red: start does not read the lease\n    match status {\n",
         )
     ],
     "lease-guard-put": [
@@ -658,14 +647,14 @@ CASES = {
             "    if !valid_path(&query.path) {\n"
             "        return Err(Error::BadRequest(\"invalid_path\"));\n"
             "    }\n"
-            "    let (tenant, path) = (principal.tenant_id.clone(), query.path.clone());\n"
-            "    let data = run_adapter(state.adapter.clone(), move |a| {\n",
+            "    let tenant = principal.tenant_id;\n"
+            "    let data = run_adapter_locked(&state, move |a| {\n",
             "    // red: get does not read the lease\n"
             "    if !valid_path(&query.path) {\n"
             "        return Err(Error::BadRequest(\"invalid_path\"));\n"
             "    }\n"
-            "    let (tenant, path) = (principal.tenant_id.clone(), query.path.clone());\n"
-            "    let data = run_adapter(state.adapter.clone(), move |a| {\n",
+            "    let tenant = principal.tenant_id;\n"
+            "    let data = run_adapter_locked(&state, move |a| {\n",
         )
     ],
     "lease-guard-snapshot": [
@@ -680,14 +669,8 @@ CASES = {
     "start-spawn": [
         (
             "src/http.rs",
-            "            let task = tokio::spawn(start_now(\n"
-            "                state.clone(),\n"
-            "                principal.tenant_id.clone(),\n"
-            "                id.clone(),\n"
-            "            ));\n"
-            "            task.await.map_err(join)??;\n",
-            "            // red: awaited inline, so a dropped request drops the claim and its undo\n"
-            "            start_now(state.clone(), principal.tenant_id.clone(), id.clone()).await?;\n",
+            "            let task = tokio::spawn(start);\n            task.await.map_err(join)??;",
+            "            start.await?;",
         )
     ],
     # R4(a): the two counts are two guards. Removing one leaves the other green on the old
@@ -1033,12 +1016,8 @@ CASES = {
     "a7-m2-rollback-status": [
         (
             "src/http.rs",
-            "    let stop_restore = if prior_status == Status::Stopped {\n"
-            "        Status::Stopped\n"
-            "    } else {\n"
-            "        Status::Running\n"
-            "    };",
-            "    let _ = prior_status;\n    let stop_restore = Status::Stopped;",
+            "                &snapshot_id,\n                prior_status,",
+            "                &snapshot_id,\n                Status::Stopped,",
         )
     ],
     # A7 M3: drop the per-isolate lock check in sweep_orphan_guests_with_gate so an orphan sweep
@@ -1050,6 +1029,34 @@ CASES = {
             "            continue;\n"
             "        };",
             "        let lock = gate.try_lock_isolate(&entry.sandbox_id);",
+        )
+    ],
+    "a7-grant": [
+        (
+            "src/catalog.rs",
+            "set status = 'creating', resume_approval_id = $3",
+            "set status = 'creating', approval_id = $3",
+        )
+    ],
+    "a7-expired": [
+        (
+            "src/catalog.rs",
+            "if row.get::<_, i64>(0) <= now {",
+            "if false && row.get::<_, i64>(0) <= now {",
+        )
+    ],
+    "a7-consistency": [
+        (
+            "src/catalog.rs",
+            "if consistency != Consistency::Stopped {",
+            "if false && consistency != Consistency::Stopped {",
+        )
+    ],
+    "a7-foreign": [
+        (
+            "src/http.rs",
+            "let lock = self.adapter_gate.lock_isolate(id);",
+            "let lock: Result<IsolateLock> = Ok(self.adapter_gate.lock_isolate(id)?);",
         )
     ],
     "a7-n1-park-cleanup": [
@@ -1076,8 +1083,7 @@ CASES = {
             "        match result {\n            Ok(()) | Err(Error::NotFound) => report.destroyed += 1,",
         )
     ],
-    # A7 M8: bypass approval_still_active so resume can switch away from an active approval and
-    # refund its lifetime slot.
+    # A7 M8: allow switching away from a still-active grant.
     "a7-m8-approval-still-active": [
         (
             "src/catalog.rs",
