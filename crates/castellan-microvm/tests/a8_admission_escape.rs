@@ -108,7 +108,8 @@ fn memory_admission_admits_3_concurrent_isolates_and_refuses_stale_missing_or_ov
             let dup = format!("{record} {field}=99.00");
             let bad = SAMPLE_PSI_QUIET.replace(record, &dup);
             let parsed = castellan_microvm::mem_admit::parse_memory_psi(&bad);
-            assert_eq!(parsed.unwrap_err().rule, "missing_memory_psi");
+            let err = parsed.expect_err("duplicate PSI average accepted");
+            assert_eq!(err.rule, "missing_memory_psi");
         }
     }
     // Duplicate PSI `some` line must be refused (MINOR-4).
@@ -285,7 +286,7 @@ fn escape_checklist_verifies_3_concurrent_isolates_and_refuses_every_violation()
     host_gid.jailer_gid = 1001;
     assert_eq!(
         verify_escape_checklist(&host_gid, &host, NetworkPhase::PreA5NicLess)
-            .unwrap_err()
+            .expect_err("host GID accepted")
             .rule,
         "escape_reused_host_uid_gid"
     );

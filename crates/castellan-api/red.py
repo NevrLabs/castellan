@@ -1031,31 +1031,83 @@ CASES = {
             "        let lock = gate.try_lock_isolate(&entry.sandbox_id);",
         )
     ],
-    "a7-delete-lock": [
+    "a7-late-rollback": [
         (
             "src/http.rs",
-            "    let (lock, status) = state.locked_sandbox(&principal.tenant_id, &id).await?;\n    if status == Status::Destroyed {",
-            "    let lock = ();\n    let status = state.db.sandbox(&principal.tenant_id, &id).await?.ok_or(Error::NotFound)?.status;\n    if status == Status::Destroyed {",
+            "            .rollback_resume(&tenant, &principal.id, &key, &id, &lease_id)\n            .await?;",
+            "            .rollback_resume(&tenant, &principal.id, &key, &id, &lease_id)\n            .await.ok();",
         )
+    ],
+    "a7-lost-park": [
+        (
+            "src/catalog.rs",
+            "if removed != 1 {",
+            "if false && removed != 1 {",
+        )
+    ],
+    "a7-stale-park": [
+        (
+            "src/catalog.rs",
+            "and sn.id = $3 and sn.state = 'committed'",
+            "and $3::text is not null and sn.state = 'committed'",
+        )
+    ],
+    "a7-stale-resume": [
+        (
+            "src/http.rs",
+            "let snapshot = self.db.resumed_snapshot(tenant, id, lease).await?;",
+            "let snapshot = self.db.resumed_snapshot(tenant, id, lease).await.unwrap_or_default();",
+        )
+    ],
+    "a7-generation": [
+        (
+            "src/catalog.rs",
+            "and consistency = 'stopped' and id = $3",
+            "and consistency = 'stopped' and $3::text is not null order by created_at desc limit 1",
+        )
+    ],
+    "a7-persistent-branch": [
+        (
+            "src/catalog.rs",
+            "if kind == \"persistent\" && !allow_persistent {",
+            "if false && kind == \"persistent\" && !allow_persistent {",
+        )
+    ],
+    "a7-saturated-grant": [
+        (
+            "src/http.rs",
+            "let (_iso_lock, _, _permit) = match state.admit_lifecycle(tenant, &id).await {",
+            "let (_iso_lock, _) = match state.locked_sandbox(tenant, &id).await {",
+        )
+    ],
+    "a7-saturated-snapshot": [
+        (
+            "src/http.rs",
+            "let (_lock, status, _permit) = match state.admit_lifecycle(tenant, &id).await {",
+            "let (_lock, status) = match state.locked_sandbox(tenant, &id).await {",
+        )
+    ],
+    "a7-delete-lock": [
+        ("src/http.rs", "    let lock = lock?;", "    let lock = ();"),
     ],
     "a7-replay-snapshot": [
         (
             "src/http.rs",
-            "return state.snapshot_replay(&principal.tenant_id, &prior).await;",
+            "return state.snapshot_replay(tenant, &prior).await;",
             "return Err(Error::Conflict(\"isolate_busy\"));",
         )
     ],
     "a7-replay-resume": [
         (
             "src/http.rs",
-            "return state.resume_replay(&principal.tenant_id, &id, &prior).await;",
+            "return state.resume_replay(tenant, &id, &prior).await;",
             "return Err(Error::Conflict(\"isolate_busy\"));",
         )
     ],
     "a7-replay-park": [
         (
             "src/http.rs",
-            "return state.park_replay(&principal.tenant_id, &id, &prior).await;",
+            "return state.park_replay(tenant, &id, &prior).await;",
             "return Err(Error::Conflict(\"isolate_busy\"));",
         )
     ],

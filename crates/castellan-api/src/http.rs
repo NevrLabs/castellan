@@ -783,19 +783,30 @@ impl AppState {
         Ok((lock?, row.status))
     }
 
+    // One permit covers the whole operation, including a snapshot's stop and restart.
+    async fn admit_lifecycle(
+        &self,
+        tenant: &str,
+        id: &str,
+    ) -> Result<(IsolateLock, Status, OwnedSemaphorePermit)> {
+        let (lock, status) = self.locked_sandbox(tenant, id).await?;
+        Ok((lock, status, self.adapter_gate.capacity()?))
+    }
+
     // Only a matching, completed result can bypass contention. Never reserve on this path.
-    async fn busy_replay(
+    async fn denied_replay(
         &self,
         principal: &Principal,
         key: &str,
         operation: &str,
         fingerprint: &str,
+        denial: Error,
     ) -> Result<String> {
         let tenant = &principal.tenant_id;
         self.db
             .replay_only(tenant, &principal.id, key, operation, fingerprint)
             .await?
-            .ok_or(Error::Conflict("isolate_busy"))
+            .ok_or(denial)
     }
 
     async fn snapshot_replay(&self, tenant: &str, prior: &str) -> Result<Response> {
@@ -805,10 +816,7 @@ impl AppState {
     }
 
     async fn park_replay(&self, tenant: &str, id: &str, prior: &str) -> Result<Response> {
-        self.db
-            .snapshot(tenant, prior)
-            .await?
-            .ok_or(Error::Conflict("snapshot_incomplete"))?;
+        self.db.check_park(tenant, id, prior).await?;
         let answer = json!({ "id": id, "status": "parked", "snapshot_id": prior });
         Ok(Json(answer).into_response())
     }
@@ -1425,12 +1433,13 @@ async fn snapshot_owned(
 ) -> Result<Response> {
     let operation = operation("POST", &format!("/v1/sandboxes/{id}/snapshots"));
     let fingerprint = fingerprint(&body)?;
-    let (_lock, status) = match state.locked_sandbox(&principal.tenant_id, &id).await {
-        Err(Error::Conflict("isolate_busy")) => {
+    let tenant = &principal.tenant_id;
+    let (_lock, status, _permit) = match state.admit_lifecycle(tenant, &id).await {
+        Err(e @ (Error::Conflict("isolate_busy") | Error::Saturated(_))) => {
             let prior = state
-                .busy_replay(&principal, &key, &operation, &fingerprint)
+                .denied_replay(&principal, &key, &operation, &fingerprint, e)
                 .await?;
-            return state.snapshot_replay(&principal.tenant_id, &prior).await;
+            return state.snapshot_replay(tenant, &prior).await;
         }
         result => result?,
     };
@@ -1493,7 +1502,7 @@ fn snapshot_failure(e: Error, code: &'static str) -> Error {
 /// One `start` of a stopped guest, after the stop half of a capture.
 async fn start_guest(state: &AppState, tenant: &str, id: &str) -> Result<()> {
     let (tenant, id) = (tenant.to_string(), id.to_string());
-    run_adapter_locked(state, move |a| a.start(&tenant, &id)).await
+    run_adapter(state.adapter.clone(), move |a| a.start(&tenant, &id)).await
 }
 
 /// §5.4: stop, capture, commit, start. `ready` and `running` both name a **booted** guest
@@ -1525,7 +1534,7 @@ async fn snapshot_now(
         // v1 captures a stopped isolate only; the stop is the caller's job, not the
         // backend's, so a capture can never be labelled better than it was.
         let (t, i) = (tenant.clone(), sandbox_id.clone());
-        if let Err(e) = run_adapter_locked(&state, move |a| a.stop(&t, &i)).await {
+        if let Err(e) = run_adapter(state.adapter.clone(), move |a| a.stop(&t, &i)).await {
             // The stop failed, so the guest is still booted. A booted guest is `running`
             // (the trait says so) and `snapshotting -> ready` is not a lifecycle edge, so
             // that is the honest row. Nothing is published or spent.
@@ -1538,7 +1547,7 @@ async fn snapshot_now(
         }
     }
     let was_running = status == Status::Running;
-    let capture = run_adapter_locked(&state, move |a| a.snapshot(&spec)).await;
+    let capture = run_adapter(state.adapter.clone(), move |a| a.snapshot(&spec)).await;
     if let Err(e) = capture {
         // Snapshotting -> Stopped: the local copy is kept, nothing is published.
         let _ = state
@@ -1743,10 +1752,12 @@ async fn destroy_sandbox(
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>> {
-    let (lock, status) = state.locked_sandbox(&principal.tenant_id, &id).await?;
-    if status == Status::Destroyed {
+    let lock = state.adapter_gate.lock_isolate(&id);
+    let row = state.db.sandbox(&principal.tenant_id, &id).await?;
+    if row.ok_or(Error::NotFound)?.status == Status::Destroyed {
         return Ok(Json(json!({ "id": id, "status": "destroyed" })));
     }
+    let lock = lock?;
     // Bypass global saturation, not same-ID exclusion. Finish even if HTTP times out.
     tokio::spawn(async move {
         let _held = lock;
@@ -1799,18 +1810,19 @@ async fn park_owned(
     let operation = operation("POST", &format!("/v1/sandboxes/{id}/park"));
     let fingerprint = fingerprint(&json!({}))?;
     let snapshot_id = format!("sn-park-{}", crate::random_hex(8));
-    let (park_lock, _) = match state.locked_sandbox(&principal.tenant_id, &id).await {
-        Err(Error::Conflict("isolate_busy")) if state.allow_persistent => {
-            let prior = state
-                .busy_replay(&principal, &key, &operation, &fingerprint)
-                .await?;
-            return state.park_replay(&principal.tenant_id, &id, &prior).await;
-        }
-        result => result?,
-    };
     if !state.allow_persistent {
         return Err(Error::Conflict("persistent_requires_a7"));
     }
+    let tenant = &principal.tenant_id;
+    let (park_lock, _, _permit) = match state.admit_lifecycle(tenant, &id).await {
+        Err(e @ (Error::Conflict("isolate_busy") | Error::Saturated(_))) => {
+            let prior = state
+                .denied_replay(&principal, &key, &operation, &fingerprint, e)
+                .await?;
+            return state.park_replay(tenant, &id, &prior).await;
+        }
+        result => result?,
+    };
     let (reserve, prior_status) = state
         .db
         .reserve_park(
@@ -1856,7 +1868,7 @@ async fn park_now(
 ) -> Result<()> {
     let tenant = principal.tenant_id.clone();
     let (t, i) = (tenant.clone(), id.clone());
-    if let Err(e) = run_adapter_locked(&state, move |a| a.stop(&t, &i)).await {
+    if let Err(e) = run_adapter(state.adapter.clone(), move |a| a.stop(&t, &i)).await {
         let _ = state
             .db
             .rollback_park(
@@ -1876,7 +1888,7 @@ async fn park_now(
         snapshot_id: snapshot_id.clone(),
         name: "park".into(),
     };
-    let capture = match run_adapter_locked(&state, move |a| a.snapshot(&spec)).await {
+    let capture = match run_adapter(state.adapter.clone(), move |a| a.snapshot(&spec)).await {
         Ok(c) => c,
         Err(e) => {
             let _ = state
@@ -1922,7 +1934,7 @@ async fn park_now(
 }
 
 /// Slice A7: resume a `parked` persistent isolate. Re-checks approval expiry/revocation and
-/// `max_concurrent` WITHOUT consuming `max_lifetime` when resuming under the original approval
+/// `max_concurrent` WITHOUT consuming `max_lifetime` even with a replacement approval
 /// (concept §7.1, §8 row A7). Runs inside `tokio::spawn` (`resume_now`) while holding the
 /// per-isolate lock across reserve->branch->commit so neither request deadlines nor orphan sweeps
 /// can race a resume (M1, M3).
@@ -1954,18 +1966,19 @@ async fn resume_owned(
     let fingerprint = fingerprint(&body)?;
     let lease_id = format!("ls-{}", crate::random_hex(8));
     // The worker owns exclusion before reservation and through publication or rollback.
-    let (_iso_lock, _) = match state.locked_sandbox(&principal.tenant_id, &id).await {
-        Err(Error::Conflict("isolate_busy")) if state.allow_persistent => {
-            let prior = state
-                .busy_replay(&principal, &key, &operation, &fingerprint)
-                .await?;
-            return state.resume_replay(&principal.tenant_id, &id, &prior).await;
-        }
-        result => result?,
-    };
     if !state.allow_persistent {
         return Err(Error::Conflict("persistent_requires_a7"));
     }
+    let tenant = &principal.tenant_id;
+    let (_iso_lock, _, _permit) = match state.admit_lifecycle(tenant, &id).await {
+        Err(e @ (Error::Conflict("isolate_busy") | Error::Saturated(_))) => {
+            let prior = state
+                .denied_replay(&principal, &key, &operation, &fingerprint, e)
+                .await?;
+            return state.resume_replay(tenant, &id, &prior).await;
+        }
+        result => result?,
+    };
     let (reserve, snapshot_id, resource_class, lease_id) = state
         .db
         .reserve_resume(
@@ -2014,7 +2027,7 @@ async fn resume_now(
     spec: BranchSpec,
 ) -> Result<()> {
     let tenant = principal.tenant_id.clone();
-    let fence_ok = match run_adapter_locked(&state, move |a| a.branch(&spec)).await {
+    let fence_ok = match run_adapter(state.adapter.clone(), move |a| a.branch(&spec)).await {
         Ok(created) => created.fence_ok,
         Err(e) => {
             let _ = state

@@ -39,6 +39,11 @@ jobs:
           git rev-parse HEAD | tee "$RUNNER_TEMP/head.sha"
           bash gate.sh gate 2>&1 | tee "$RUNNER_TEMP/gate.log"
           git diff --exit-code
+      - name: Verify A8 pressure and host identity assertions
+        if: matrix.crate == 'microvm'
+        run: |
+          bash gate.sh red-a8 2>&1 | tee "$RUNNER_TEMP/red-a8.log"
+          git diff --exit-code
       - name: Verify A7 regression assertions with each guard removed
         if: matrix.crate == 'api'
         run: |
@@ -52,5 +57,6 @@ jobs:
             ${{ runner.temp }}/head.sha
             ${{ runner.temp }}/gate.log
             ${{ runner.temp }}/red-a7.log
+            ${{ runner.temp }}/red-a8.log
           if-no-files-found: error
           retention-days: 14

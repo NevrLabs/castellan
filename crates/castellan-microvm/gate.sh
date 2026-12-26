@@ -17,6 +17,7 @@
 #        dev  = resolve Cargo.lock if missing, format, tests only (to watch checks fail, then pass).
 #        fmt  = resolve Cargo.lock if missing, format.
 #        red  = remove one guard at a time and prove the named test fails (red-guards.py).
+#        red-a8 = only A8 after the locked gate on the disposable PR runner.
 # After dev or fmt, copy Cargo.lock, src/, tests/ and fixtures/ back before running the gate.
 # Everything runs under the shared verification lock. Output ends with exit=<rc>.
 exec 2>&1
@@ -78,6 +79,7 @@ STEPS = {
     "fmt": [LOCK, "cargo fmt"],
     "dev": [LOCK, "cargo fmt", "cargo test --no-fail-fast -- --nocapture"],
     "red": [LOCK, "python3 red-guards.py"],
+    "red-a8": ["python3 -B red-guards.py --a8"],
     "gate": [
         "cargo fmt --check",
         "cargo clippy --locked --all-targets -- -D warnings",
@@ -92,7 +94,7 @@ with open(os.path.expanduser("~/.cache/hermes-verification.lock")) as lock:
     print("mode=%s" % MODE, flush=True)
     try:
         rc = sh("date -u && uname -sm && rustc -vV && cargo -V")
-        if not rc and MODE in ("gate", "red"):
+        if not rc and MODE in ("gate", "red", "red-a8"):
             rc = sh("shasum -a 256 " + INPUTS)
         # rsync preserves the sender's mtime, which can be older than this host's build outputs
         # when the two clocks disagree; without this, a gate can pass on a stale binary. Touch every

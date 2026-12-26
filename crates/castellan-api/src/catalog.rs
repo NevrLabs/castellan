@@ -462,29 +462,30 @@ impl Db {
                 "select exists (select 1 from information_schema.columns
                                 where table_schema = 'public' and table_name = 'sandbox'
                                   and column_name = 'approval_id' and is_nullable = 'NO')
-                    and exists (
-                      select 1 from pg_constraint c
-                      where c.conname = 'sandbox_approval_fk' and c.contype = 'f'
-                        and c.conrelid = 'sandbox'::regclass
-                        and c.confrelid = 'approval'::regclass
-                        and (select array_agg(a.attname::text order by k.ord)
-                               from unnest(c.conkey) with ordinality as k(attnum, ord)
-                               join pg_attribute a
-                                 on a.attrelid = c.conrelid and a.attnum = k.attnum)
-                            = array['tenant_id', 'approval_id']
-                        and (select array_agg(a.attname::text order by k.ord)
-                               from unnest(c.confkey) with ordinality as k(attnum, ord)
-                               join pg_attribute a
-                                 on a.attrelid = c.confrelid and a.attnum = k.attnum)
-                            = array['tenant_id', 'id'])
-                    and exists (select 1 from pg_constraint
-                                where conname = 'sandbox_park_fk' and contype = 'f'
-                                  and conrelid = 'sandbox'::regclass
-                                  and confrelid = 'snapshot'::regclass)
-                    and exists (select 1 from pg_constraint
-                                where conname = 'sandbox_resume_fk' and contype = 'f'
-                                  and conrelid = 'sandbox'::regclass
-                                  and confrelid = 'approval'::regclass)
+                    and not exists (
+                      select 1 from (values
+                        ('sandbox_approval_fk', 'approval'::regclass,
+                         array['tenant_id','approval_id'], array['tenant_id','id']),
+                        ('sandbox_resume_fk', 'approval'::regclass,
+                         array['tenant_id','resume_approval_id'], array['tenant_id','id']),
+                        ('sandbox_park_fk', 'snapshot'::regclass,
+                         array['tenant_id','id','park_snapshot_id'], array['tenant_id','sandbox_id','id'])
+                      ) as expected(fk, target, src, dst)
+                      where not exists (
+                        select 1 from pg_constraint c
+                        where c.conname = expected.fk and c.contype = 'f' and c.convalidated
+                          and c.conrelid = 'sandbox'::regclass and c.confrelid = expected.target
+                          and array(select a.attname::text from unnest(c.conkey) with ordinality k(n,i)
+                                    join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.n
+                                    order by k.i) = expected.src
+                          and array(select a.attname::text from unnest(c.confkey) with ordinality k(n,i)
+                                    join pg_attribute a on a.attrelid = c.confrelid and a.attnum = k.n
+                                    order by k.i) = expected.dst))
+                    and exists (select 1 from pg_constraint c
+                                where c.conrelid = 'snapshot'::regclass and c.contype = 'u'
+                                  and array(select a.attname::text from unnest(c.conkey) with ordinality k(n,i)
+                                            join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.n
+                                            order by k.i) = array['tenant_id','sandbox_id','id'])
                     and exists (select 1 from pg_constraint
                                 where conname = 'approval_widened_by_fk' and contype = 'f'
                                   and conrelid = 'approval'::regclass
@@ -554,7 +555,8 @@ impl Db {
         if !gated {
             return Err(Error::Schema(
                 "catalog version 5 does not enforce sandbox.approval_id not null, \
-                 sandbox_approval_fk, approval_widened_by_fk, image_publication_approval_fk, \
+                 sandbox_approval_fk, sandbox_resume_fk, sandbox_park_fk, snapshot uniqueness, \
+                 approval_widened_by_fk, image_publication_approval_fk, \
                  or snapshot_consistency_check; refusing"
                     .into(),
             ));
@@ -2073,8 +2075,7 @@ impl Db {
         Ok(())
     }
 
-    /// Restore the prior state before stop or `Stopped` after stop. Delete the pending
-    /// snapshot row, and frees the idempotency key.
+    /// The exact pending capture owns rollback. Never undo a committed park or a successor.
     pub async fn rollback_park(
         &self,
         tenant: &str,
@@ -2087,6 +2088,17 @@ impl Db {
         let mut client = self.client.lock().await;
         let tx = client.transaction().await.map_err(db)?;
         let now = self.now()?;
+        let removed = tx
+            .execute(
+                "delete from snapshot where tenant_id = $1 and sandbox_id = $2
+                   and id = $3 and state = 'pending'",
+                &[&tenant, &sandbox_id, &snapshot_id],
+            )
+            .await
+            .map_err(db)?;
+        if removed != 1 {
+            return Err(Error::Conflict("park_snapshot_not_pending"));
+        }
         tx.execute(
             "update sandbox set status = $4, updated_at = $3
              where tenant_id = $1 and id = $2 and status = 'snapshotting'",
@@ -2095,14 +2107,9 @@ impl Db {
         .await
         .map_err(db)?;
         tx.execute(
-            "delete from snapshot where tenant_id = $1 and id = $2 and state = 'pending'",
-            &[&tenant, &snapshot_id],
-        )
-        .await
-        .map_err(db)?;
-        tx.execute(
-            "delete from idempotency where tenant_id = $1 and principal_id = $2 and key = $3",
-            &[&tenant, &principal, &key],
+            "delete from idempotency where tenant_id = $1 and principal_id = $2
+               and key = $3 and resource_id = $4",
+            &[&tenant, &principal, &key, &snapshot_id],
         )
         .await
         .map_err(db)?;
@@ -2374,6 +2381,22 @@ impl Db {
             return Err(Error::Conflict("resume_not_creating"));
         }
         tx.commit().await.map_err(db)
+    }
+
+    pub(crate) async fn check_park(&self, tenant: &str, id: &str, prior: &str) -> Result<()> {
+        let client = self.client.lock().await;
+        client
+            .query_opt(
+                "select 1 from sandbox s join snapshot sn
+                   on sn.tenant_id = s.tenant_id and sn.sandbox_id = s.id and sn.id = s.park_snapshot_id
+                 where s.tenant_id = $1 and s.id = $2 and s.status = 'parked'
+                   and sn.id = $3 and sn.state = 'committed' and sn.consistency = 'stopped'",
+                &[&tenant, &id, &prior],
+            )
+            .await
+            .map_err(db)?
+            .ok_or(Error::Conflict("park_not_current"))?;
+        Ok(())
     }
 
     /// Replays must describe the same live lease, not its successor.

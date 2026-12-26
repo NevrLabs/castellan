@@ -20,6 +20,22 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 
 # id, file, old, new, [(test binary, exact test name)], seconds before "still running" counts
 MUTATIONS = [
+    (
+        "duplicate PSI average accepted",
+        "src/mem_admit.rs",
+        "if slot.replace(parse_pct_bp(v)?).is_some() {",
+        "if slot.replace(parse_pct_bp(v)?).is_some() && false {",
+        [("a8_admission_escape", "memory_admission_admits_3_concurrent_isolates_and_refuses_stale_missing_or_over_capacity")],
+        120,
+    ),
+    (
+        "host GID accepted",
+        "src/escape.rs",
+        " || host_ids.host_gids.contains(&ev.jailer_gid)",
+        "",
+        [("a8_admission_escape", "escape_checklist_verifies_3_concurrent_isolates_and_refuses_every_violation")],
+        120,
+    ),
     # ---- launch: config and path containment (unchanged by A1 fix round 2) ----
     (
         "A1 launch: a spec with a network interface is refused",
@@ -1498,20 +1514,26 @@ def main():
     if "--check" in sys.argv:
         sys.exit(check())
 
-    print("building the test binaries", flush=True)
-    rc, out = run("attestation", "no_such_test_just_build", 600)
-    # `cargo test` builds before it filters; a "0 filtered out" run is fine.
-    if "error" in out and ("error[E" in out or "could not compile" in out):
-        print(out)
-        print("red-guards: the tree does not build")
-        return 1
+    cases = MUTATIONS
+    if "--a8" in sys.argv:
+        cases = [case for case in cases if case[4][0][0] == "a8_admission_escape"]
+        if not cases:
+            return 1
+    else:
+        print("building the test binaries", flush=True)
+        rc, out = run("attestation", "no_such_test_just_build", 600)
+        # `cargo test` builds before it filters; a "0 filtered out" run is fine.
+        if "error" in out and ("error[E" in out or "could not compile" in out):
+            print(out)
+            print("red-guards: the tree does not build")
+            return 1
 
     # A mutation whose named test does not exist would "pass" red by running zero tests.
     listed_names = {}
-    for binary in sorted({b for _n, _p, _o, _w, ts, _t in MUTATIONS for b, _ in ts}):
+    for binary in sorted({b for _n, _p, _o, _w, ts, _t in cases for b, _ in ts}):
         listed_names[binary] = listed(binary)
     missing = []
-    for name, _path, _old, _new, tests, _timeout in MUTATIONS:
+    for name, _path, _old, _new, tests, _timeout in cases:
         for binary, test in tests:
             if test not in listed_names[binary]:
                 missing.append("%s -> %s::%s (no such test)" % (name, binary, test))
@@ -1521,7 +1543,7 @@ def main():
         return 1
 
     failures = []
-    for name, path, old, new, tests, timeout in MUTATIONS:
+    for name, path, old, new, tests, timeout in cases:
         full = os.path.join(ROOT, path)
         original = open(full, encoding="utf-8").read()
         assert original.count(old) == 1, "mutation target moved: %s" % name
@@ -1536,6 +1558,12 @@ def main():
                 elif "error[E" in out or "could not compile" in out:
                     print("INVALID (does not compile) %s::%s\n%s" % (binary, test, out[-600:]), flush=True)
                     failures.append((name, test, "compile error"))
+                elif binary == "a8_admission_escape" and (
+                    rc != 101 or f"test {test} ... FAILED" not in out.splitlines()
+                    or name + ":" not in panicked(out)
+                ):
+                    print("INVALID A8 failure", out[-900:], flush=True)
+                    failures.append((name, test, "missing expected assertion"))
                 else:
                     print(
                         "RED %s::%s rc=%d (as required)\n%s"
@@ -1548,9 +1576,11 @@ def main():
     # Rebuild from the restored sources: a restored file whose mtime ties a build output can
     # otherwise leave the next run executing a mutated object file.
     print("\nrebuilding from the restored sources", flush=True)
-    run("attestation", "no_such_test_just_build", 600)
+    binary = "a8_admission_escape" if "--a8" in sys.argv else "attestation"
+    if run(binary, "no_such_test_just_build", 600)[0]:
+        return 1
 
-    print("\nred-guards: %d mutations, %d failures" % (len(MUTATIONS), len(failures)))
+    print("\nred-guards: %d mutations, %d failures" % (len(cases), len(failures)))
     for name, test, why in failures:
         print("  FAILED %s -> %s (%s)" % (name, test, why))
     return 1 if failures else 0

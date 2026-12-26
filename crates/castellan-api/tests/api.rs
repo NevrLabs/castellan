@@ -8377,10 +8377,11 @@ async fn a7_saturation_cannot_attach_a_replacement() {
         result
     });
     assert_eq!(exec.0, StatusCode::OK);
-    assert_eq!(refused.1["error"], "adapter_saturated");
     let client = raw(&url).await;
     let sql = "select count(*) from sandbox where resume_approval_id is not null";
     assert_eq!(count(&client, sql).await, 0, "grant moved on 503");
+    assert_eq!(refused.0, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(refused.1["error"], "adapter_saturated");
     assert_eq!(send(&app, wake()).await.0, StatusCode::OK);
 }
 
@@ -8413,8 +8414,8 @@ async fn a7_committed_results_survive_late_rollback() {
         release.send(()).unwrap();
         lease
     });
-    assert_eq!(failed.1["error"], "resume_not_creating");
     assert!(fake.is_running(&sb), "destroyed committed guest");
+    assert_eq!(failed.1["error"], "resume_not_creating");
     let replay = wake().await;
     assert_eq!(replay.0, StatusCode::OK);
     assert_eq!(replay.1["lease_id"], lease);
@@ -8593,9 +8594,12 @@ async fn a7_resume_concurrency_saturation_and_sweep_exclusion() {
         assert_eq!(refused.1["error"], "adapter_saturated");
         assert_eq!(status_of(&app, &token, &idle).await, "ready");
         let snap = snapshot_of(&app, &token, &idle, "s", "s").await;
-        assert_eq!(snap.1["error"], "adapter_saturated");
         let after = status_of(&app, &token, &idle).await;
         assert_eq!(after, "ready", "snapshot advanced status");
+        assert_eq!(snap.0, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(snap.1["error"], "adapter_saturated");
+        let retry = request("POST", &path, Some(&token), None, Some("park"));
+        assert_eq!(send(&app, retry).await.1, parked);
         let busy = snapshot_of(&app, &token, &other, "busy", "busy").await;
         assert_eq!(busy.1["error"], "isolate_busy");
         release.send(()).unwrap();
@@ -8642,6 +8646,16 @@ async fn a7_resume_concurrency_saturation_and_sweep_exclusion() {
     assert_eq!(resumed.1["status"], "ready");
     assert_eq!(status_of(&app, &token, &sb).await, "ready");
     assert!(fake.is_running(&sb));
+
+    let (ready, release) = fake.pause_next("exec");
+    let (exec, retry) = tokio::join!(exec_ok(&app, &token, &other), async {
+        entered(ready).await;
+        let replay = resume(&app, &token, &sb, "retry").await;
+        release.send(()).unwrap();
+        replay
+    });
+    assert_eq!(exec.0, StatusCode::OK);
+    assert_eq!(retry, resumed);
 }
 
 #[tokio::test]
@@ -8795,7 +8809,12 @@ async fn p7a_adapter_saturation_and_per_op_deadline_codes() {
 async fn inventory_sweep_destroys_orphan_guests_behind_destroyed_rows() {
     let url = fresh_db().await;
     let fake = Arc::new(FakeAdapter::new());
-    let (app, db) = app_with(&url, fake.clone()).await;
+    let db = Db::open(&url).await.unwrap();
+    let (app, gate) = castellan_api::http::router_and_gate_with_config(
+        db.clone(),
+        fake.clone(),
+        RouterConfig::default(),
+    );
     let fx = seed(&url).await;
 
     let (st, sb) = send(
@@ -8826,6 +8845,13 @@ async fn inventory_sweep_destroys_orphan_guests_behind_destroyed_rows() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
+    let held = gate.try_lock_isolate(&sb_id).unwrap();
+    let before = fake.calls();
+    let path = format!("/v1/sandboxes/{sb_id}");
+    let retry = request("DELETE", &path, Some(&fx.human), None, None);
+    assert_eq!(send(&app, retry).await.0, StatusCode::OK);
+    assert_eq!(fake.calls(), before);
+    drop(held);
     fake.seed_running_guest("t2", &sb_id);
     let before = fake.calls().len();
     let mismatch = castellan_api::http::sweep_orphan_guests(&db, fake.clone())

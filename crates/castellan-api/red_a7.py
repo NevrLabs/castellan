@@ -7,10 +7,18 @@ from red import CASES
 
 recovery = "a7_park_and_resume_failures_and_crash_recovery"
 proofs = {
+    "a7-late-rollback": ("a7_committed_results_survive_late_rollback", "destroyed committed guest"),
+    "a7-lost-park": ("a7_committed_results_survive_late_rollback", "lost park key"),
+    "a7-stale-park": ("a7_persistent_park_resume_byte_identical_rechecks_concurrent_without_consuming_lifetime", "old park replayed"),
+    "a7-stale-resume": ("a7_persistent_park_resume_byte_identical_rechecks_concurrent_without_consuming_lifetime", "stale resume"),
+    "a7-generation": ("a7_persistent_park_resume_byte_identical_rechecks_concurrent_without_consuming_lifetime", "wrong park"),
+    "a7-persistent-branch": ("a7_resume_checks_lease_at_publication", "persistent branch"),
+    "a7-saturated-grant": ("a7_saturation_cannot_attach_a_replacement", "grant moved on 503"),
+    "a7-saturated-snapshot": ("a7_resume_concurrency_saturation_and_sweep_exclusion", "snapshot advanced status"),
     "a7-delete-lock": ("a7_park_excludes_resume_until_destroy_returns", "DELETE bypassed lock"),
     "a7-replay-snapshot": ("a7_completed_replays_while_exec_holds_the_isolate", "snapshot replay blocked"),
     "a7-replay-resume": ("a7_completed_replays_while_exec_holds_the_isolate", "resume replay blocked"),
-    "a7-replay-park": ("a7_completed_replays_while_exec_holds_the_isolate", "park replay blocked"),
+    "a7-replay-park": ("a7_park_excludes_resume_until_destroy_returns", "park replay blocked"),
     "a7-foreign": ("a7_resume_concurrency_saturation_and_sweep_exclusion", "foreign lock disclosed"),
     "a7-consistency": ("a7_park_refuses_crash_consistency", "weak capture"),
     "a7-expired": ("a7_resume_checks_lease_at_publication", "expired resume"),
