@@ -103,9 +103,13 @@ fn memory_admission_admits_3_concurrent_isolates_and_refuses_stale_missing_or_ov
         .rule,
         "invalid_meminfo"
     );
-    for field in ["avg10", "avg60", "avg300"] {
-        let bad = format!("some {field}=99.00 {}", &SAMPLE_PSI_QUIET[5..]);
-        assert!(castellan_microvm::mem_admit::parse_memory_psi(&bad).is_err());
+    for record in ["some", "full"] {
+        for field in ["avg10", "avg60", "avg300"] {
+            let dup = format!("{record} {field}=99.00");
+            let bad = SAMPLE_PSI_QUIET.replace(record, &dup);
+            let parsed = castellan_microvm::mem_admit::parse_memory_psi(&bad);
+            assert_eq!(parsed.unwrap_err().rule, "missing_memory_psi");
+        }
     }
     // Duplicate PSI `some` line must be refused (MINOR-4).
     assert_eq!(

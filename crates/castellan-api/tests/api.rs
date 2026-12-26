@@ -6196,6 +6196,24 @@ async fn the_catalog_carries_the_gate_keys_and_the_ceiling_checks() {
         .await
         .unwrap();
 
+    for (key, source, target) in [
+        ("sandbox_park_fk", "park_snapshot_id", "snapshot"),
+        ("sandbox_resume_fk", "resume_approval_id", "approval"),
+    ] {
+        let url = fresh_db().await;
+        Db::open(&url).await.unwrap();
+        raw(&url)
+            .await
+            .batch_execute(&format!(
+                "alter table sandbox drop constraint {key};
+                 alter table sandbox add constraint {key}
+                   foreign key ({source}) references {target} (id)"
+            ))
+            .await
+            .unwrap();
+        assert!(matches!(Db::open(&url).await, Err(Error::Schema(_))));
+    }
+
     // A v2 catalog whose `sandbox_approval_fk` names the right tables but the wrong columns
     // is not this build's gate, so the shape check refuses it (it used to accept the name).
     let gapped = fresh_db().await;
@@ -7817,8 +7835,12 @@ async fn a7_persistent_park_resume_byte_identical_rechecks_concurrent_without_co
     .await;
     assert_eq!(st, StatusCode::OK);
 
+    let path = format!("/v1/sandboxes/{sb_id}/park");
+    let old = request("POST", &path, Some(&fx.human), None, Some("k-park-1"));
+    let stale_park = send(&app, old).await;
+    assert_eq!(stale_park.0, StatusCode::CONFLICT, "old park replayed");
     let stale = resume(&app, &fx.human, &sb_id, "k-resume-1").await;
-    assert_eq!(stale.0, StatusCode::CONFLICT);
+    assert_eq!(stale.0, StatusCode::CONFLICT, "stale resume");
 
     // Mint apr2 (`max_concurrent = 1, max_lifetime = 2`) BEFORE revoking apr1.
     let (st, apr2) = send(
@@ -8326,6 +8348,81 @@ async fn entered(signal: tokio::sync::oneshot::Receiver<()>) {
 }
 
 #[tokio::test]
+async fn a7_saturation_cannot_attach_a_replacement() {
+    let url = fresh_db().await;
+    let db = Db::open(&url).await.unwrap();
+    let token = seed(&url).await.human;
+    let fake = Arc::new(FakeAdapter::new());
+    let cfg = RouterConfig {
+        max_adapter_inflight: 1,
+        allow_persistent: true,
+        ..Default::default()
+    };
+    let app = router_with_config(db.clone(), fake.clone(), cfg);
+    let sb = persistent(&app, &token).await;
+    let other = id(&create(&app, &token, "other").await.1);
+    let path = format!("/v1/sandboxes/{sb}/park");
+    let park = request("POST", &path, Some(&token), None, Some("park"));
+    assert_eq!(send(&app, park).await.0, StatusCode::OK);
+    db.revoke_approval("t1", "apr-1").await.unwrap();
+    let path = format!("/v1/sandboxes/{sb}/resume");
+    let grant = json!({ "approval": "apr-one" });
+    let token = token.as_str();
+    let wake = || request("POST", &path, Some(token), Some(grant.clone()), Some("r"));
+    let (ready, release) = fake.pause_next("exec");
+    let (exec, refused) = tokio::join!(exec_ok(&app, token, &other), async {
+        entered(ready).await;
+        let result = send(&app, wake()).await;
+        release.send(()).unwrap();
+        result
+    });
+    assert_eq!(exec.0, StatusCode::OK);
+    assert_eq!(refused.1["error"], "adapter_saturated");
+    let client = raw(&url).await;
+    let sql = "select count(*) from sandbox where resume_approval_id is not null";
+    assert_eq!(count(&client, sql).await, 0, "grant moved on 503");
+    assert_eq!(send(&app, wake()).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a7_committed_results_survive_late_rollback() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, db) = app_with(&url, fake.clone()).await;
+    let token = seed(&url).await.human;
+    let sb = persistent(&app, &token).await;
+    let path = format!("/v1/sandboxes/{sb}/park");
+    let park = || request("POST", &path, Some(&token), None, Some("park"));
+    let parked = send(&app, park()).await;
+    let snap = parked.1["snapshot_id"].as_str().unwrap();
+    let _ = db
+        .rollback_park("t1", "p-human", "park", &sb, snap, Status::Stopped)
+        .await;
+    let retry = send(&app, park()).await;
+
+    // Model a lost reply: publish the reserved lease independently. The worker
+    // observes a failed publish even though the exact ready write has landed.
+    let client = raw(&url).await;
+    let (ready, release) = fake.pause_next("branch");
+    let wake = || resume(&app, &token, &sb, "wake");
+    let (failed, lease) = tokio::join!(wake(), async {
+        entered(ready).await;
+        let sql = "select id from lease where sandbox_id = $1 and released_at is null";
+        let lease: String = client.query_one(sql, &[&sb]).await.unwrap().get(0);
+        db.commit_resume("t1", &sb, &lease).await.unwrap();
+        release.send(()).unwrap();
+        lease
+    });
+    assert_eq!(failed.1["error"], "resume_not_creating");
+    assert!(fake.is_running(&sb), "destroyed committed guest");
+    let replay = wake().await;
+    assert_eq!(replay.0, StatusCode::OK);
+    assert_eq!(replay.1["lease_id"], lease);
+    assert_eq!(replay.1["snapshot_id"], snap);
+    assert_eq!(retry, parked, "lost park key");
+}
+
+#[tokio::test]
 async fn a7_completed_replays_while_exec_holds_the_isolate() {
     let url = fresh_db().await;
     let fake = Arc::new(FakeAdapter::new());
@@ -8357,7 +8454,7 @@ async fn a7_completed_replays_while_exec_holds_the_isolate() {
         release.send(()).unwrap();
         assert_eq!(snap, (StatusCode::OK, saved), "snapshot replay blocked");
         assert_eq!(replay, resumed, "resume replay blocked");
-        assert_eq!(prior_park, parked, "park replay blocked");
+        assert_eq!(prior_park.1["error"], "park_not_current");
         assert_eq!(fresh.1["error"], "isolate_busy");
         assert_eq!(changed.1["error"], "idempotency_conflict");
         assert_eq!(foreign.0, StatusCode::NOT_FOUND);
@@ -8412,7 +8509,8 @@ async fn a7_resume_checks_lease_at_publication() {
     let disabled = router(db, fake);
     let grant = json!({ "approval": "apr-1" });
     let branch = branch_of(&disabled, &token, snap, grant, "branch").await;
-    assert_eq!(branch.1["error"], "persistent_requires_a7");
+    let code = &branch.1["error"];
+    assert_eq!(code, "persistent_requires_a7", "persistent branch");
 }
 
 #[tokio::test]
@@ -8427,6 +8525,9 @@ async fn a7_park_excludes_resume_until_destroy_returns() {
     let park = request("POST", &path, Some(&token), None, Some("park"));
     let (parked, (busy, deleted)) = tokio::join!(send(&app, park), async {
         entered(ready).await;
+        let retry = request("POST", &path, Some(&token), None, Some("park"));
+        let replay = send(&app, retry).await;
+        assert_eq!(replay.0, StatusCode::OK, "park replay blocked");
         assert_eq!(status_of(&app, &token, &sb).await, "parked");
         let response = resume(&app, &token, &sb, "retry").await;
         let path = format!("/v1/sandboxes/{sb}");
@@ -8474,7 +8575,7 @@ async fn a7_resume_concurrency_saturation_and_sweep_exclusion() {
     assert_eq!(st, StatusCode::CREATED);
     let other = id(&other);
 
-    // Saturation must release the lease and key. Retry with the very same key below.
+    // Saturation must not reserve a lease or key. Retry with the same key below.
     let (ready, release) = fake.pause_next("exec");
     let (exec, saturated) = tokio::join!(exec_ok(&app, &token, &other), async {
         entered(ready).await;
@@ -8491,6 +8592,10 @@ async fn a7_resume_concurrency_saturation_and_sweep_exclusion() {
         let refused = exec_ok(&app, &token, &idle).await;
         assert_eq!(refused.1["error"], "adapter_saturated");
         assert_eq!(status_of(&app, &token, &idle).await, "ready");
+        let snap = snapshot_of(&app, &token, &idle, "s", "s").await;
+        assert_eq!(snap.1["error"], "adapter_saturated");
+        let after = status_of(&app, &token, &idle).await;
+        assert_eq!(after, "ready", "snapshot advanced status");
         let busy = snapshot_of(&app, &token, &other, "busy", "busy").await;
         assert_eq!(busy.1["error"], "isolate_busy");
         release.send(()).unwrap();
