@@ -8323,6 +8323,44 @@ async fn entered(signal: tokio::sync::oneshot::Receiver<()>) {
 }
 
 #[tokio::test]
+async fn a7_completed_replays_while_exec_holds_the_isolate() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, _) = app_with(&url, fake.clone()).await;
+    let fx = seed(&url).await;
+    let token = &fx.human;
+    let sb = persistent(&app, token).await;
+    let snapshot = || snapshot_of(&app, token, &sb, "saved", "snapshot");
+    let (status, saved) = snapshot().await;
+    assert_eq!(status, StatusCode::CREATED);
+    let path = format!("/v1/sandboxes/{sb}/park");
+    let park = request("POST", &path, Some(token), None, Some("park"));
+    assert_eq!(send(&app, park).await.0, StatusCode::OK);
+    let wake = || resume(&app, token, &sb, "wake");
+    let resumed = wake().await;
+    assert_eq!(resumed.0, StatusCode::OK);
+
+    let (ready, release) = fake.pause_next("exec");
+    let (exec, ()) = tokio::join!(exec_ok(&app, token, &sb), async {
+        entered(ready).await;
+        let before = fake.calls();
+        let snap = snapshot().await;
+        let replay = wake().await;
+        let fresh = snapshot_of(&app, token, &sb, "new", "new").await;
+        let changed = snapshot_of(&app, token, &sb, "other", "snapshot").await;
+        let foreign = resume(&app, &fx.other, &sb, "wake").await;
+        release.send(()).unwrap();
+        assert_eq!(snap, (StatusCode::OK, saved), "snapshot replay blocked");
+        assert_eq!(replay, resumed, "resume replay blocked");
+        assert_eq!(fresh.1["error"], "isolate_busy");
+        assert_eq!(changed.1["error"], "idempotency_conflict");
+        assert_eq!(foreign.0, StatusCode::NOT_FOUND);
+        assert_eq!(fake.calls(), before);
+    });
+    assert_eq!(exec.0, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn a7_park_refuses_crash_consistency() {
     let url = fresh_db().await;
     let fake = Arc::new(FakeAdapter::new().crashing_capture());
