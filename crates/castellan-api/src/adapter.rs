@@ -47,8 +47,10 @@
 //! The adapter has its own error type: the backend's failures are not the API's vocabulary.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+use std::sync::{Mutex, mpsc};
 use std::time::Duration;
+
+use tokio::sync::oneshot;
 
 /// The backend's own failures. Mapped to [`crate::Error`] at the API edge.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,6 +208,13 @@ pub struct FakeAdapter {
     /// (P7b: proves a non-quiesced capture is labelled as such and never upgraded).
     crash_capture: bool,
     delay: Duration,
+    pause: Mutex<Option<Pause>>,
+}
+
+struct Pause {
+    op: &'static str,
+    entered: oneshot::Sender<()>,
+    release: mpsc::Receiver<()>,
 }
 
 impl FakeAdapter {
@@ -240,6 +249,20 @@ impl FakeAdapter {
     pub fn panicking(mut self, ops: &[&'static str]) -> Self {
         self.panic.extend(ops.iter().copied());
         self
+    }
+
+    /// Hold the next matching call after entry, without holding the fake's state mutex.
+    pub fn pause_next(&self, op: &'static str) -> (oneshot::Receiver<()>, mpsc::Sender<()>) {
+        let (entered, ready) = oneshot::channel();
+        let (resume, release) = mpsc::channel();
+        let mut pause = self.pause.lock().unwrap();
+        assert!(pause.is_none());
+        *pause = Some(Pause {
+            op,
+            entered,
+            release,
+        });
+        (ready, resume)
     }
 
     /// Slow every call: proves the deadline can interrupt a blocking adapter call, and
@@ -353,6 +376,14 @@ impl FakeAdapter {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(format!("{op}:{id}"));
+        let pause = self.pause.lock().unwrap().take_if(|p| p.op == op);
+        if let Some(pause) = pause {
+            let _ = pause.entered.send(());
+            pause
+                .release
+                .recv_timeout(Duration::from_secs(10))
+                .map_err(|_| AdapterError::Failed("pause not released"))?;
+        }
         self.gate(op)
     }
 
