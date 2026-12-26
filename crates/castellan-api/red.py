@@ -90,8 +90,8 @@ CASES = {
     "destroy-order":     [
         (
             'src/http.rs',
-            '    let (tenant, owned) = (principal.tenant_id.clone(), id.clone());\n    match run_adapter(state.adapter.clone(), move |a| a.destroy(&tenant, &owned)).await {\n        Ok(()) | Err(Error::NotFound) => {}\n        Err(e) => return Err(e),\n    }\n    state.db.close_destroyed(&principal.tenant_id, &id).await?;\n',
-            '    state.db.close_destroyed(&principal.tenant_id, &id).await?;\n    let (tenant, owned) = (principal.tenant_id.clone(), id.clone());\n    match run_adapter(state.adapter.clone(), move |a| a.destroy(&tenant, &owned)).await {\n        Ok(()) | Err(Error::NotFound) => {}\n        Err(e) => return Err(e),\n    }\n',
+            '        let (tenant, owned) = (principal.tenant_id.clone(), id.clone());\n        match run_adapter(state.adapter.clone(), move |a| a.destroy(&tenant, &owned)).await {\n            Ok(()) | Err(Error::NotFound) => {}\n            Err(e) => return Err(e),\n        }\n        state.db.close_destroyed(&principal.tenant_id, &id).await?;\n',
+            '        state.db.close_destroyed(&principal.tenant_id, &id).await?;\n        let (tenant, owned) = (principal.tenant_id.clone(), id.clone());\n        match run_adapter(state.adapter.clone(), move |a| a.destroy(&tenant, &owned)).await {\n            Ok(()) | Err(Error::NotFound) => {}\n            Err(e) => return Err(e),\n        }\n',
         ),
     ],
     # M4: the cap is applied to a String, which panics inside a character.
@@ -129,8 +129,8 @@ CASES = {
     "tenant-paths-snapshot": [
         (
             "src/catalog.rs",
-            '                 where tenant_id = $1 and id = $2 and state = \'committed\'",',
-            '                 where ($1::text is not null) and id = $2 and state = \'committed\'",',
+            '                 where tenant_id = $1 and id = $2 and state = \'committed\'",\n                &[&tenant, &id],',
+            '                 where ($1::text is not null) and id = $2 and state = \'committed\'",\n                &[&tenant, &id],',
         ),
     ],
     "tenant-paths-lease":     [
@@ -292,7 +292,6 @@ CASES = {
     "reconcile-create-key": [
         (
             "src/catalog.rs",
-            "        // Before the update: these are the keys that named the `creating` rows.\n"
             "        tx.execute(\n"
             "            \"delete from idempotency\n"
             "             where resource_id in (select id from sandbox where status = 'creating')\",\n"
@@ -307,9 +306,9 @@ CASES = {
     "adapter-status-code": [
         (
             "src/lib.rs",
-            "            | Error::Deadline(c)\n"
+            "            | Error::Saturated(c)\n"
             "            | Error::AdapterStatus(c) => c,\n",
-            "            | Error::Deadline(c) => c,\n"
+            "            | Error::Saturated(c) => c,\n"
             "            Error::AdapterStatus(_) => \"adapter_failure\",\n",
         )
     ],
@@ -443,7 +442,7 @@ CASES = {
     ],
     # A4b: an expired approval passes.
     "approval-expired": [
-        ("src/catalog.rs", "    if expires_at <= now {\n", "    if false {\n")
+        ("src/catalog.rs", "\n    if expires_at <= now {\n", "\n    if false {\n")
     ],
     # A4b: an approval for another image passes.
     "approval-image": [
@@ -455,7 +454,7 @@ CASES = {
     ],
     # A4b: a TTL above the approval's ceiling passes.
     "approval-ttl": [
-        ("src/catalog.rs", "    if ttl > max_ttl {\n", "    if false {\n")
+        ("src/catalog.rs", "\n    if ttl > max_ttl {\n", "\n    if false {\n")
     ],
     # A4b: both create count guards are ignored, so a 1/1 grant is never exhausted and a race
     # creates two sandboxes.
@@ -467,8 +466,8 @@ CASES = {
         ),
         (
             "src/catalog.rs",
-            "    if concurrent >= max_concurrent as i64 {\n",
-            "    if false {\n",
+            "\n    if concurrent >= max_concurrent as i64 {\n",
+            "\n    if false {\n",
         ),
     ],
     # A4b: expiry destroys before revoking (the revoke is skipped).
@@ -681,8 +680,8 @@ CASES = {
     "approval-concurrent": [
         (
             "src/catalog.rs",
-            "    if concurrent >= max_concurrent as i64 {\n",
-            "    if false {\n",
+            "\n    if concurrent >= max_concurrent as i64 {\n",
+            "\n    if false {\n",
         )
     ],
     # R4(b): the gate's tenant predicate.
@@ -712,13 +711,13 @@ CASES = {
     "gate-lock": [
         (
             "src/catalog.rs",
-            "             for update of a\",\n",
-            "             -- red: the counts are read without the row lock\n\",\n",
+            "\n             for update of a\",\n",
+            "\n             -- red: the counts are read without the row lock\n\",\n",
         )
     ],
     # R4(e): the two codes nothing named.
     "invalid-ttl": [
-        ("src/catalog.rs", "    if ttl < 1 {\n", "    if false {\n")
+        ("src/catalog.rs", "\n    if ttl < 1 {\n", "\n    if false {\n")
     ],
     "mint-limits": [
         (
@@ -771,18 +770,18 @@ CASES = {
     "lease-release-destroy": [
         (
             "src/http.rs",
-            "    state\n"
-            "        .db\n"
-            "        .release_active_lease(&principal.tenant_id, &id, crate::now_ms())\n"
-            "        .await?;\n",
-            "    // red: a destroyed sandbox keeps its lease\n",
+            "        state\n"
+            "            .db\n"
+            "            .release_active_lease(&principal.tenant_id, &id, crate::now_ms())\n"
+            "            .await?;\n",
+            "        // red: a destroyed sandbox keeps its lease\n",
         )
     ],
     # Note: this probe mutates the write, not the predicate — `and false` keeps the statement
     # valid and references `$3`, so the red is the 403 the check expects, not a 500.
     # R7: a revoked approval is refused at use, and the revoke really writes the column.
     "approval-revoked": [
-        ("src/catalog.rs", "    if revoked_at.is_some() {\n", "    if false {\n")
+        ("src/catalog.rs", "\n    if revoked_at.is_some() {\n", "\n    if false {\n")
     ],
     "approval-revoke-write": [
         (
@@ -931,16 +930,16 @@ CASES = {
     "serve-sweep-beside": [
         (
             "src/http.rs",
-            '    if let Err(e) = sweep_once(&db, &adapter).await {\n        eprintln!("castellan-api: startup sweep: {e}");\n        return Err(std::io::Error::other("startup sweep failed"));\n    }\n',
-            '    let (sweep_db, sweep_adapter) = (db.clone(), adapter.clone());\n    tokio::spawn(async move {\n        let _ = sweep_once(&sweep_db, &sweep_adapter).await; // red: sweep beside accept\n    });\n',
+            '    if let Err(e) = sweep_once_with_gate(&db, &adapter, &gate, REQUEST_TIMEOUT).await {\n        eprintln!("castellan-api: startup sweep: {e}");\n        return Err(std::io::Error::other("startup sweep failed"));\n    }\n',
+            '    let (sweep_db, sweep_adapter, sweep_gate) = (db.clone(), adapter.clone(), gate.clone());\n    tokio::spawn(async move {\n        let _ = sweep_once_with_gate(&sweep_db, &sweep_adapter, &sweep_gate, REQUEST_TIMEOUT).await; // red: sweep beside accept\n    });\n',
         ),
     ],
     # N1(d): serve carries on after a startup sweep failure instead of refusing to start.
     "serve-startup-sweep": [
         (
             "src/http.rs",
-            '    if let Err(e) = sweep_once(&db, &adapter).await {\n        eprintln!("castellan-api: startup sweep: {e}");\n        return Err(std::io::Error::other("startup sweep failed"));\n    }\n',
-            '    if let Err(e) = sweep_once(&db, &adapter).await {\n        eprintln!("castellan-api: startup sweep: {e}"); // red: serve carries on\n    }\n',
+            '    if let Err(e) = sweep_once_with_gate(&db, &adapter, &gate, REQUEST_TIMEOUT).await {\n        eprintln!("castellan-api: startup sweep: {e}");\n        return Err(std::io::Error::other("startup sweep failed"));\n    }\n',
+            '    if let Err(e) = sweep_once_with_gate(&db, &adapter, &gate, REQUEST_TIMEOUT).await {\n        eprintln!("castellan-api: startup sweep: {e}"); // red: serve carries on\n    }\n',
         ),
     ],
     # N1(b): no periodic pass at all. The check that drives a lease through expiry can only
@@ -948,7 +947,7 @@ CASES = {
     "sweep-loop": [
         (
             "src/http.rs",
-            "    spawn_sweep_supervisor(db.clone(), adapter.clone(), period);\n",
+            "    spawn_sweep_supervisor(db.clone(), adapter.clone(), gate.clone(), period);\n",
             "    let _ = (&db, &adapter, period); // red: no periodic pass\n",
         )
     ],
@@ -984,8 +983,10 @@ CASES = {
     "clock-fail-branch": [
         (
             "src/catalog.rs",
-            "        }\n        let now = self.now()?;\n        if !claim(",
-            "        }\n        let now = now_ms(); // red: a dead clock is time 0 on the branch path\n        if !claim(",
+            "        let now = self.now()?;\n"
+            "        if !claim(&tx, tenant, principal, key, operation, fingerprint, id, now).await? {\n            return match replay(&tx, tenant, principal, key, operation, fingerprint).await? {\n                Some(prior) => Ok(Reserve::Replay(prior)),\n                None => Err(Error::Conflict(\"idempotency_race\")),\n            };\n        }\n        // A branch inherits",
+            "        let now = now_ms();\n"
+            "        if !claim(&tx, tenant, principal, key, operation, fingerprint, id, now).await? {\n            return match replay(&tx, tenant, principal, key, operation, fingerprint).await? {\n                Some(prior) => Ok(Reserve::Replay(prior)),\n                None => Err(Error::Conflict(\"idempotency_race\")),\n            };\n        }\n        // A branch inherits",
         )
     ],
     # N1(e): the approval revoke's tenant predicate.
