@@ -14,7 +14,7 @@ Before this, the public repository had no license file, so a reader had no grant
 
 ## Consequences
 
-- Anyone may use, change and redistribute the Software for any purpose except a Competing Use: a commercial product or service that substitutes for Castellan, or offers the same or substantially similar functionality. The definition is in `LICENSE`.
+- Anyone may use, change and redistribute the Software for any purpose except a Competing Use, which `LICENSE` defines: a commercial product or service that substitutes for Castellan, substitutes for another product or service NevrLabs offers using the Software and that exists when that version is made available, or offers the same or substantially similar functionality. `LICENSE` governs over this summary.
 - Each version is additionally licensed under Apache 2.0 two years after that version is made available. The date belongs to the version, not to the project.
 - NevrLabs products built on Castellan, including Stellarc's use of its CLI and HTTP API, are the licensor's own use and are not restricted.
 - Third-party dependencies keep their own licenses (ADR 0001: `rustic_core` and `rustic_backend` are Apache-2.0 OR MIT).
