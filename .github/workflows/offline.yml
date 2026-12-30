@@ -34,6 +34,16 @@ jobs:
           else
             rustup target add x86_64-unknown-linux-musl
           fi
+          if [[ $PWD == */castellan-guest ]]; then
+            # O6: the cgroup tests need a cgroup v2 subtree this user may create cgroups under and
+            # move processes into. Moving a process needs write access to the common ancestor's
+            # cgroup.procs, which for a step is the job's own cgroup, so that directory and its
+            # cgroup.procs are delegated to the runner, as systemd does for Delegate=yes.
+            own="/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)"
+            sudo chown "$(id -u):$(id -g)" "$own" "$own/cgroup.procs"
+            mkdir "$own/castellan-gate"
+            echo "CASTELLAN_CGROUP_ROOT=$own/castellan-gate" >> "$GITHUB_ENV"
+          fi
       - name: Locked format, lint, tests and release build
         run: |
           git rev-parse HEAD | tee "$RUNNER_TEMP/head.sha"

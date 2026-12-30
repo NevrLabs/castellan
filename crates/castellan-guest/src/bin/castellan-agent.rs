@@ -3,15 +3,21 @@
 //! ```text
 //! castellan-agent [--port N]
 //!                 [--machine-id-path PATH --agent-identity-path PATH]
+//!                 [--cgroup-root PATH] [--require-cgroup]
 //! ```
 //!
 //! Environment equivalents: `CASTELLAN_GUEST_PORT` (default `1024`), `CASTELLAN_MACHINE_ID_PATH`,
-//! and `CASTELLAN_AGENT_IDENTITY_PATH`.
+//! `CASTELLAN_AGENT_IDENTITY_PATH` and `CASTELLAN_CGROUP_ROOT`.
 //!
 //! Listens on AF_VSOCK and serves one node connection at a time. When both identity paths are
 //! configured, `RESET_IDENTITY` uses [`castellan_guest::server::FileIdentityHooks`] (ADR 0011,
 //! O5); when omitted, hooks stay [`castellan_guest::server::Unwired`]. `QUIESCE` stays
 //! `UNIMPLEMENTED` until `fs-quiesced` exists.
+//!
+//! With `--cgroup-root` every exec runs in a cgroup v2 of its own under that directory and is
+//! killed with `cgroup.kill` at the end (ADR 0015). The image must mount cgroup v2 there and the
+//! agent must be allowed to create cgroups under it. With `--require-cgroup` an unusable root
+//! stops the agent instead of falling back to the `/proc` sweep.
 
 #[cfg(target_os = "linux")]
 fn main() {
@@ -52,6 +58,10 @@ fn main() {
     let mut agent_identity_path = std::env::var_os("CASTELLAN_AGENT_IDENTITY_PATH")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
+    let mut cgroup_root = std::env::var_os("CASTELLAN_CGROUP_ROOT")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let mut require_cgroup = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--port" {
@@ -78,6 +88,16 @@ fn main() {
                     std::process::exit(2);
                 }
             }
+        } else if arg == "--cgroup-root" {
+            match args.next() {
+                Some(p) if !p.is_empty() => cgroup_root = Some(PathBuf::from(p)),
+                _ => {
+                    eprintln!("castellan-agent: --cgroup-root needs a path");
+                    std::process::exit(2);
+                }
+            }
+        } else if arg == "--require-cgroup" {
+            require_cgroup = true;
         } else {
             eprintln!("castellan-agent: unknown argument {arg:?}");
             std::process::exit(2);
@@ -121,7 +141,39 @@ fn main() {
     };
     eprintln!("castellan-agent: listening on vsock port {port}");
 
-    let policy = Policy::default();
+    let mut policy = Policy::default();
+    policy.require_cgroup = require_cgroup;
+    if let Some(root) = cgroup_root {
+        match castellan_guest::exec::CgroupBase::open(root) {
+            Ok(base) => {
+                // A previous agent may have died with an exec still running: kill and remove what
+                // it left, and say so when something would not go.
+                for left in base.sweep_stale() {
+                    eprintln!(
+                        "castellan-agent: stale exec cgroup still populated: {}",
+                        left.display()
+                    );
+                }
+                eprintln!(
+                    "castellan-agent: one cgroup v2 per exec under {}",
+                    base.root().display()
+                );
+                policy.cgroup = Some(base);
+            }
+            Err(e) if require_cgroup => {
+                eprintln!("castellan-agent: --require-cgroup: unusable cgroup root: {e}");
+                std::process::exit(1);
+            }
+            Err(e) => {
+                eprintln!(
+                    "castellan-agent: no cgroup per exec ({e}); the /proc sweep is the fallback"
+                );
+            }
+        }
+    } else if require_cgroup {
+        eprintln!("castellan-agent: --require-cgroup needs --cgroup-root");
+        std::process::exit(2);
+    }
     loop {
         let mut conn = match listener.accept() {
             Ok(c) => c,

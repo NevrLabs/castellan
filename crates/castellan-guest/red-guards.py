@@ -306,8 +306,8 @@ MUTATIONS = [
     (
         "[linux] M3 the /proc sweep kills a descendant that left the group",
         "src/exec.rs",
-        "    group.sweep_descendants();\n    group.kill();",
-        "    group.kill();",
+        "        None => group.sweep_descendants(),\n    }\n    group.kill();",
+        "        None => (),\n    }\n    group.kill();",
         [("escapes", "a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed")],
         60,
     ),
@@ -483,6 +483,38 @@ MUTATIONS = [
         [("escapes", "a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed")],
         90,
     ),
+    (
+        "[cgroup] O6 the exec ends with cgroup.kill",
+        "src/exec.rs",
+        '        std::fs::write(self.dir.join("cgroup.kill"), b"1")',
+        "        Ok(())",
+        [("escapes", "a_command_runs_in_its_own_cgroup_and_an_orphan_dies_with_it")],
+        60,
+    ),
+    (
+        "[cgroup] O6 the child joins the exec cgroup before it execs",
+        "src/exec.rs",
+        '            let rc = libc::write(fd, b"self".as_ptr().cast::<libc::c_void>(), 4);',
+        "            let rc = 4;\n            let _ = fd;",
+        [("escapes", "a_command_runs_in_its_own_cgroup_and_an_orphan_dies_with_it")],
+        60,
+    ),
+    (
+        "[cgroup] O6 a stale exec cgroup is killed before it is removed",
+        "src/exec.rs",
+        "            let _ = ExecCgroup { dir: path.clone() }.kill();",
+        "            let _ = path.clone();",
+        [("escapes", "stale_exec_cgroups_are_killed_and_removed_at_startup")],
+        60,
+    ),
+    (
+        "O6 --require-cgroup refuses exec without a cgroup base",
+        "src/server.rs",
+        "    if policy.require_cgroup && policy.cgroup.is_none() {",
+        "    if false && policy.require_cgroup && policy.cgroup.is_none() {",
+        [("escapes", "require_cgroup_refuses_exec_without_a_base")],
+        60,
+    ),
 ]
 
 
@@ -557,15 +589,22 @@ def main():
     if "--check" in sys.argv:
         sys.exit(check())
 
-    # A Linux-only mutation names a test that does not exist or cannot fail on the macOS gate host;
-    # the hosted Linux gate runs it. Never report a false STILL GREEN.
+    # A Linux-only or cgroup-only mutation names a test that does not exist or cannot fail on this
+    # gate host; the hosted Linux gate runs it. Never report a false STILL GREEN.
     global MUTATIONS
     if not sys.platform.startswith("linux"):
-        skipped = [m for m in MUTATIONS if m[0].startswith("[linux]")]
-        MUTATIONS = [m for m in MUTATIONS if not m[0].startswith("[linux]")]
+        skipped = [m for m in MUTATIONS if m[0].startswith(("[linux]", "[cgroup]"))]
+        MUTATIONS = [m for m in MUTATIONS if not m[0].startswith(("[linux]", "[cgroup]"))]
         if skipped:
             print("skipping %d Linux-only mutations on %s (the hosted Linux gate runs them)"
                   % (len(skipped), sys.platform), flush=True)
+    if not os.environ.get("CASTELLAN_CGROUP_ROOT") and any(
+        m[0].startswith("[cgroup]") for m in MUTATIONS
+    ):
+        skipped = [m for m in MUTATIONS if m[0].startswith("[cgroup]")]
+        MUTATIONS = [m for m in MUTATIONS if not m[0].startswith("[cgroup]")]
+        print("skipping %d cgroup mutations: CASTELLAN_CGROUP_ROOT is unset "
+              "(the hosted Linux gate runs them)" % len(skipped), flush=True)
 
     print("building the test binaries", flush=True)
     rc, out = build()

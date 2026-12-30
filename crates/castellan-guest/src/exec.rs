@@ -5,14 +5,20 @@
 //! child is reaped). The SSH/mux half of that file is deliberately absent: this is child I/O only.
 //!
 //! Both pipes are read with `poll` on the calling thread, so an exec owns no reader threads that
-//! a descendant could pin. A descendant that calls `setsid` leaves the process group; Linux gets a
-//! bounded `/proc` sweep before the group kill, and everywhere the drain is time-bounded and both
-//! pipe descriptors are closed before `run` returns.
+//! a descendant could pin. With a [`CgroupBase`] every exec gets a cgroup v2 of its own and ends
+//! with `cgroup.kill`, which no double fork or `setsid` escapes (O6, ADR 0015). Without one, a
+//! descendant that calls `setsid` leaves the process group and Linux gets a bounded `/proc`
+//! sweep; everywhere the drain is time-bounded and both pipe descriptors are closed before `run`
+//! returns.
 
+use std::ffi::CString;
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 pub use crate::proto::Out;
@@ -21,6 +27,9 @@ pub use crate::proto::Out;
 const KILL_GRACE: Duration = Duration::from_secs(2);
 /// How long the drain may run after the kill before output is declared uncertain.
 const DRAIN_GRACE: Duration = Duration::from_secs(1);
+/// How long a killed cgroup may take to become empty and removable before containment is
+/// called uncertain. A zombie stays in it until its parent, or init, reaps it.
+const CGROUP_GRACE: Duration = Duration::from_secs(2);
 /// Polling interval while the child runs; also the chunk-forwarding granularity.
 const POLL: Duration = Duration::from_millis(20);
 /// Read size from one pipe.
@@ -51,11 +60,161 @@ pub struct Outcome {
     pub stderr_truncated: bool,
     pub stdout_total: u64,
     pub stderr_total: u64,
+    /// What contained the exec's descendants at the end of it.
+    pub containment: Containment,
 }
 
-/// Run one child. `sink` receives each capped chunk as it arrives; if it fails, the group is
-/// killed and the error is returned (the caller's peer is gone).
-pub fn run<F>(spec: &Spec, mut sink: F) -> io::Result<Outcome>
+/// How the exec's descendants were contained. The node is told nothing: this is for the agent's
+/// own log, so a configured cgroup that did not work is never mistaken for a working one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Containment {
+    /// `cgroup.kill` was written and the cgroup was removed empty.
+    Cgroup,
+    /// No cgroup was configured: the process group and, on Linux, the `/proc` sweep.
+    Sweep,
+    /// A cgroup was configured but could not be killed, emptied or removed in time. The sweep ran
+    /// as well, so something may have survived the exec.
+    Uncertain,
+}
+
+/// The cgroup v2 directory under which every exec gets a cgroup of its own (O6, ADR 0015).
+///
+/// No controller is enabled on the per-exec cgroups: only `cgroup.kill` is used, so the agent's
+/// own process may stay where it is and the base itself holds no processes. Enabling controllers
+/// later would need the agent to live in a leaf cgroup of its own (the v2 "no internal process"
+/// rule).
+#[derive(Debug, Clone)]
+pub struct CgroupBase {
+    root: PathBuf,
+}
+
+impl CgroupBase {
+    /// Open the base, creating it if missing. Only a cgroup v2 directory has `cgroup.kill`;
+    /// anything else is refused, so a misconfigured image never reports containment it lacks.
+    pub fn open(root: impl Into<PathBuf>) -> io::Result<Self> {
+        let root = root.into();
+        std::fs::create_dir_all(&root)?;
+        if !root.join("cgroup.kill").try_exists()? {
+            return Err(io::Error::other(format!(
+                "{} is not a cgroup v2 directory",
+                root.display()
+            )));
+        }
+        Ok(CgroupBase { root })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Kill and remove every `exec-*` cgroup a previous agent left here. Returns the ones still
+    /// populated after [`CGROUP_GRACE`]: something survived a SIGKILL, or nobody reaps it.
+    pub fn sweep_stale(&self) -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(&self.root) else {
+            return Vec::new();
+        };
+        let mut left = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_exec = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("exec-"));
+            if !is_exec {
+                continue;
+            }
+            let _ = ExecCgroup { dir: path.clone() }.kill();
+            let kept = ExecCgroup { dir: path.clone() }.drain_and_remove(CGROUP_GRACE);
+            if kept == Containment::Uncertain {
+                left.push(path);
+            }
+        }
+        left
+    }
+
+    /// A new cgroup for one exec. The name carries the agent's pid, so two agents sharing a base
+    /// cannot collide, and a counter, so a name is never reused within one agent.
+    fn exec_dir(&self) -> io::Result<ExecCgroup> {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let dir = self.root.join(format!(
+                "exec-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Ok(ExecCgroup { dir }),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+/// One exec's cgroup. Removed on every exit path; a populated one cannot be removed, so a
+/// survivor is left behind for the next agent's [`CgroupBase::sweep_stale`], never called clean.
+struct ExecCgroup {
+    dir: PathBuf,
+}
+
+impl ExecCgroup {
+    /// SIGKILL everything in the cgroup. Membership does not depend on any parent being alive,
+    /// which is what a double fork or `setsid` exploits against the `/proc` sweep.
+    fn kill(&self) -> io::Result<()> {
+        std::fs::write(self.dir.join("cgroup.kill"), b"1")
+    }
+
+    /// `<dir>/cgroup.procs`, built before the fork: the child writes `self` into it.
+    fn procs(&self) -> io::Result<CString> {
+        CString::new(self.dir.join("cgroup.procs").as_os_str().as_bytes())
+            .map_err(|_| io::Error::other("cgroup path contains NUL"))
+    }
+
+    /// Wait for the cgroup to be empty and remove it. Emptiness, not the kill write, is what
+    /// proves nothing is left: a zombie stays listed until its parent, or init, reaps it, and a
+    /// process forked while the previous kill was running is still in the cgroup.
+    fn drain_and_remove(self, budget: Duration) -> Containment {
+        let deadline = Instant::now() + budget;
+        loop {
+            match std::fs::read_to_string(self.dir.join("cgroup.procs")) {
+                // Already gone: an empty cgroup is the only kind that can be removed.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Containment::Cgroup,
+                Err(_) => return Containment::Uncertain,
+                Ok(procs) if !procs.trim().is_empty() => {}
+                Ok(_) => {
+                    if std::fs::remove_dir(&self.dir).is_ok() {
+                        return Containment::Cgroup;
+                    }
+                }
+            }
+            if Instant::now() >= deadline {
+                return Containment::Uncertain;
+            }
+            let _ = self.kill();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for ExecCgroup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir(&self.dir);
+    }
+}
+
+/// Run one child with no cgroup: the process group and the `/proc` sweep are the containment.
+pub fn run<F>(spec: &Spec, sink: F) -> io::Result<Outcome>
+where
+    F: FnMut(Out, &[u8]) -> io::Result<()>,
+{
+    run_in(spec, None, sink)
+}
+
+/// Run one child. With a base, the child joins a cgroup of its own before anything it runs can
+/// fork, and the cgroup is killed at the end of the exec, whatever ended it. `sink` receives each
+/// capped chunk as it arrives; if it fails, the group is killed and the error is returned (the
+/// caller's peer is gone).
+pub fn run_in<F>(spec: &Spec, cgroup: Option<&CgroupBase>, mut sink: F) -> io::Result<Outcome>
 where
     F: FnMut(Out, &[u8]) -> io::Result<()>,
 {
@@ -77,6 +236,32 @@ where
     }
     if let Some(dir) = &spec.cwd {
         cmd.current_dir(dir);
+    }
+    // Created before the fork and removed on every exit path, including a failed spawn.
+    let exec_cgroup = match cgroup {
+        Some(base) => Some(base.exec_dir()?),
+        None => None,
+    };
+    if let Some(cg) = &exec_cgroup {
+        let procs = cg.procs()?;
+        // The child joins the exec cgroup itself, before `exec`. No untrusted code runs between
+        // the move and `exec`, so every descendant inherits the cgroup. Only `open`, `write` and
+        // `close` after the fork, with nothing allocated: async-signal-safe.
+        unsafe {
+            cmd.pre_exec(move || {
+                let fd = libc::open(procs.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+                if fd < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let rc = libc::write(fd, b"self".as_ptr().cast::<libc::c_void>(), 4);
+                let err = io::Error::last_os_error();
+                libc::close(fd);
+                if rc != 4 {
+                    return Err(err);
+                }
+                Ok(())
+            });
+        }
     }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -115,11 +300,26 @@ where
     let deadline = Instant::now() + spec.deadline;
     let driven = drive(&mut group, &mut out, &mut err, &mut sink, deadline);
 
-    // Whatever happened, kill and reap before returning. The unreaped leader still anchors the
-    // process-group id, so the group is signalled before `wait`.
-    group.sweep_descendants();
+    // Whatever happened, kill and reap before returning. With a cgroup, `cgroup.kill` goes first:
+    // membership does not depend on any parent being alive, so a double fork or `setsid` cannot
+    // escape it. Without one, the unreaped leader still anchors both its process-group id and its
+    // tree, so the sweep and the group signal both come before `wait`.
+    let mut containment = Containment::Sweep;
+    match &exec_cgroup {
+        Some(cg) => match cg.kill() {
+            Ok(()) => containment = Containment::Cgroup,
+            Err(_) => group.sweep_descendants(),
+        },
+        None => group.sweep_descendants(),
+    }
     group.kill();
     let status = group.reap(KILL_GRACE);
+    // The leader is reaped, so what is left in the cgroup is dead and waiting for its parent, or
+    // for init, to reap it. Only an empty cgroup can be removed, so a survivor is never called
+    // clean. Before the `?`s, so a failed drive still cleans up.
+    if let Some(cg) = exec_cgroup {
+        containment = cg.drain_and_remove(CGROUP_GRACE);
+    }
     let timed_out = driven?;
     let status = status?;
 
@@ -158,6 +358,7 @@ where
         stderr_truncated,
         stdout_total,
         stderr_total,
+        containment,
     })
 }
 
@@ -441,5 +642,21 @@ impl Drop for Group {
     fn drop(&mut self) {
         self.kill();
         let _ = self.reap(Duration::from_millis(500));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plain_directory_is_not_a_cgroup_base() {
+        let dir = std::env::temp_dir().join(format!("castellan-notcgroup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(
+            CgroupBase::open(&dir).is_err(),
+            "a directory without cgroup.kill was accepted as a cgroup base"
+        );
+        let _ = std::fs::remove_dir(&dir);
     }
 }

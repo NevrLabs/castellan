@@ -91,23 +91,45 @@ otherwise stay blocked mid-put with its temp file open.
 - After the deadline the group is `SIGKILL`ed, then the drain runs for at most 1 s. When it
   expires the result says `drain_uncertain` and both pipe descriptors are closed, so no pipe of
   the exec outlives `run`.
+- **One cgroup v2 per exec (O6, [ADR 0015](../../docs/adr/0015-per-exec-cgroup-and-pid-1.md)).**
+  With `--cgroup-root PATH` (or `CASTELLAN_CGROUP_ROOT`) the agent creates `exec-<pid>-<n>` under
+  that directory for every exec, and the child joins it **before it execs**, by writing `self` to
+  its `cgroup.procs` in a `pre_exec` hook. No untrusted code runs before the move, so every
+  descendant inherits the cgroup. At the end of every exec, deadline or not, the agent writes
+  `cgroup.kill`, reaps the leader, and removes the cgroup **only once `cgroup.procs` is empty**
+  (within 2 s), re-killing while it waits: a zombie stays listed until its parent, or init, reaps
+  it, and a process forked during the kill is still in the cgroup. A cgroup that cannot be
+  emptied and removed is reported `Uncertain` and left for the next agent's startup sweep, never
+  called clean. No controller is enabled on these cgroups. At startup the agent kills and removes
+  every `exec-*` cgroup a previous agent left under the base.
+- With `--require-cgroup` an unusable root stops the agent (exit 1), and a server whose policy
+  requires a cgroup but has none refuses EXEC with `NO_CGROUP` instead of running it.
+- Without a cgroup root the containment is the `/proc` sweep below, and the agent says so on
+  startup (`no cgroup per exec ...; the /proc sweep is the fallback`).
 - A descendant that calls `setsid`/`setpgid` leaves the process group. On Linux the guest reads
   `/proc` after `drive` returns, takes the leader's whole tree from that one reading and kills it,
   then repeats up to three times for anything the leader started meanwhile. The leader is not yet
   reaped, so its process-group id is still anchored. This runs before the group kill.
-- **Limit of that sweep (open item for A1):** on Linux a child is reparented when its parent
-  *exits*, not when it is reaped, so an escapee whose intermediate parent has already exited has
-  `ppid = 1` and is never attributed, however slowly it daemonised. A `daemon(3)` double fork and
+- **Limit of that sweep (the fallback):** on Linux a child is reparented when its parent *exits*,
+  not when it is reaped, so an escapee whose intermediate parent has already exited has `ppid = 1`
+  and is never attributed, however slowly it daemonised. A `daemon(3)` double fork and
   `setsid cmd &` followed by a normal leader exit are both outside the sweep, and so is a process
-  forked after the `/proc` reading that would have listed it. There is also a
-  pid-reuse window between reading `/proc` and signalling. The real fix is one cgroup v2 per exec
-  killed with `cgroup.kill`, an A1 entry criterion.
-  `an_escapee_whose_leader_exits_first_cannot_pin_the_exec` covers what holds today: the bounded
-  drain and the dropped pipe descriptors still stop the escape from leaking an agent descriptor or
-  thread.
-- **PID 1 question (open item for A1):** if `castellan-agent` is PID 1 in the A2 image, every
-  orphan reparents to it and nothing in the agent reaps pids it did not spawn, so zombies
-  accumulate. Either the image runs a minimal init or the agent grows an orphan reaper; A1 decides.
+  forked after the `/proc` reading that would have listed it. There is also a pid-reuse window
+  between reading `/proc` and signalling. `an_escapee_whose_leader_exits_first_cannot_pin_the_exec`
+  covers what holds on that path: the bounded drain and the dropped pipe descriptors still stop
+  the escape from leaking an agent descriptor or thread.
+  `a_command_runs_in_its_own_cgroup_and_an_orphan_dies_with_it` shows the same orphan dying
+  under a cgroup.
+- **What the cgroup does not close:** the exec runs as the same uid as the agent, so a root
+  command can `mkdir` a sub-cgroup, move itself out of the exec cgroup, or remount cgroupfs.
+  Against a hostile root in the guest the boundary is the microVM, not the cgroup. Closing this
+  needs exec under a uid that cannot write cgroupfs, which changes the exec contract (concept §7.1)
+  and is an owner decision; it is open item O6b in `docs/plan/BUILD-MAP.md`.
+- **PID 1 (decided, ADR 0015):** the image runs a minimal init as PID 1 that reaps orphans and
+  forwards signals, and `castellan-agent` is never PID 1. A reaper inside the agent would race
+  the exec's own `waitid` on its direct child. Without a reaping PID 1, the zombies `cgroup.kill`
+  leaves behind stay in the cgroup and every exec would end `Uncertain`. The init binary is the
+  A2 image lane's to ship.
 - If a child cannot be reaped inside the grace (uninterruptible sleep), it is handed to a
   background thread that `wait()`s for it, so it never becomes a zombie; the exec reports the
   failure.
@@ -169,17 +191,23 @@ removes one guard at a time and shows the test that names it fail. Receipts: `re
 `receipts/red.log` (the original stub-first run) and `receipts/red-guards.log` (one mutation per
 guard) are from macOS; the workflow uploads the Linux logs as `guest-<sha>`.
 
-Five mutations are marked `[linux]` and print as **skipped** on macOS, never as green. One removes
+Five mutations are marked `[linux]` and three `[cgroup]`; both print as **skipped** on macOS,
+never as green, and the `[cgroup]` ones also skip wherever `CASTELLAN_CGROUP_ROOT` is unset. The
+hosted gate sets it to a cgroup v2 directory delegated to the runner (see the workflow), so all
+run there. One `[linux]` mutation removes
 `MSG_DONTWAIT` alone from the send, which only
-`a_send_after_the_flag_is_cleared_still_holds_the_deadline` can prove. The others need `/proc`: three
-break the descendant sweep and one leaks a thread. A mutation counts as caught only when the named
-test panics, and the log keeps the panic; a hang or a crash fails the run.
+`a_send_after_the_flag_is_cleared_still_holds_the_deadline` can prove. The others need `/proc`:
+three break the descendant sweep and one leaks a thread. The `[cgroup]` mutations remove the
+`cgroup.kill` write, the child's move into the exec cgroup, and the kill of a stale cgroup. A
+mutation counts as caught only when the named test panics, and the log keeps the panic; a hang or
+a crash fails the run.
 
 ## Not in this slice
 
 Live microVM boot and rootfs assembly (owner-approved live work for A0, not this branch); the
 AF_VSOCK path has never accepted a real connection, and the peer-CID refusal
-(`VMADDR_CID_HOST`) is unverified against Firecracker. No PTY; no cgroup per exec (the `/proc`
-sweep is the fallback); no filesystem freeze. The accepted connection has no idle read bound —
+(`VMADDR_CID_HOST`) is unverified against Firecracker. No PTY; the cgroup per exec is built and
+proven on the hosted gate but no image mounts a cgroup root for the agent yet, and the PID 1 init
+is not written (ADR 0015); no filesystem freeze. The accepted connection has no idle read bound —
 the node is the trusted side, and an idle bound belongs to the mux/transport layer (A1).
 
