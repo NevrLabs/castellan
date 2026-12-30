@@ -15,7 +15,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
 use castellan_api::adapter::{Adapter, FakeAdapter};
 use castellan_api::catalog::{Db, Reserve, SCHEMA_VERSION};
-use castellan_api::http::{RouterConfig, router, router_with, router_with_config};
+use castellan_api::http::{AppState, RouterConfig, router, router_with, router_with_config};
 use castellan_api::{Error, Status};
 use serde_json::{Value, json};
 use tokio_postgres::NoTls;
@@ -8396,9 +8396,7 @@ async fn a7_committed_results_survive_late_rollback() {
     let park = || request("POST", &path, Some(&token), None, Some("park"));
     let parked = send(&app, park()).await;
     let snap = parked.1["snapshot_id"].as_str().unwrap();
-    let _ = db
-        .rollback_park("t1", "p-human", "park", &sb, snap, Status::Stopped)
-        .await;
+    let _ = db.rollback_park("t1", &sb, snap, Status::Stopped).await;
     let retry = send(&app, park()).await;
 
     // Model a lost reply: publish the reserved lease independently. The worker
@@ -8815,6 +8813,222 @@ async fn a7_unsettled_create_keeps_its_guest_until_expiry() {
     assert_eq!(report.unwrap().destroyed, 1);
     assert!(!fake.exists(&sb));
     assert_eq!(stored_status(&client, &sb).await, "destroyed");
+}
+
+const EXPIRE: &str = "update lease set expires_at = 1 where released_at is null";
+const PASS: Duration = Duration::from_secs(5);
+
+/// A router and the state behind it, so a sweep shares the router's gate and switch.
+async fn app_and_state(url: &str, fake: &Arc<FakeAdapter>) -> (Router, AppState) {
+    let db = Db::open(url).await.unwrap();
+    let cfg = RouterConfig {
+        allow_persistent: true,
+        ..Default::default()
+    };
+    let state = AppState::new(db, fake.clone(), cfg);
+    let app = castellan_api::http::router_with_state(state.clone(), cfg.deadline);
+    (app, state)
+}
+
+#[tokio::test]
+async fn a7_expiry_parks_a_persistent_guest() {
+    use castellan_api::http::{sweep_once_with_gate, sweep_parks};
+
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, state) = app_and_state(&url, &fake).await;
+    let token = seed(&url).await.human;
+    let sb = persistent(&app, &token).await;
+    fake.put("t1", &sb, "/w/a", b"kept").unwrap();
+    assert_eq!(exec_ok(&app, &token, &sb).await.0, StatusCode::OK);
+    let client = raw(&url).await;
+    client.batch_execute(EXPIRE).await.unwrap();
+
+    // The first capture fails: the local copy and the open lease stay for the next pass.
+    let (_, release) = fake.pause_next("snapshot");
+    drop(release);
+    sweep_once_with_gate(&state, PASS).await.unwrap();
+    let after = stored_status(&client, &sb).await;
+    assert_eq!(after, "stopped", "expiry did not park");
+    assert!(fake.exists(&sb));
+    assert!(lease_field(&client, &sb, "revoked_at").await.is_some());
+    assert_eq!(count(&client, "select count(*) from snapshot").await, 0);
+
+    sweep_once_with_gate(&state, PASS).await.unwrap();
+    assert_eq!(stored_status(&client, &sb).await, "parked");
+    assert!(!fake.exists(&sb));
+    assert_eq!(lease_field(&client, &sb, "expires_at").await, None);
+    let owned = "select count(*) from snapshot where created_by = 'p-human'";
+    assert_eq!(count(&client, owned).await, 1);
+    assert_eq!(sweep_parks(&state, PASS).await.unwrap().seen, 0);
+
+    let woken = resume(&app, &token, &sb, "wake").await;
+    assert_eq!(woken.0, StatusCode::OK, "{}", woken.1);
+    assert_eq!(fake.get("t1", &sb, "/w/a", 16).unwrap(), b"kept");
+}
+
+#[tokio::test]
+async fn a7_expiry_spares_a_resumed_successor() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, state) = app_and_state(&url, &fake).await;
+    let fx = seed(&url).await;
+    let first = persistent(&app, &fx.human).await;
+    let second = persistent(&app, &fx.human2).await;
+    let client = raw(&url).await;
+    client.batch_execute(EXPIRE).await.unwrap();
+    let sql = "update lease set expires_at = 2 where sandbox_id = $1";
+    client.execute(sql, &[&second]).await.unwrap();
+
+    // Hold the pass on the first park. By then it has already listed the second lease.
+    let (ready, release) = fake.pause_next("stop");
+    let sweep = castellan_api::http::sweep_parks(&state, PASS);
+    let (report, woken) = tokio::join!(sweep, async {
+        entered(ready).await;
+        let path = format!("/v1/sandboxes/{second}/park");
+        let park = request("POST", &path, Some(&fx.human), None, Some("park"));
+        let parked = send(&app, park).await;
+        let woken = resume(&app, &fx.human, &second, "wake").await;
+        release.send(()).unwrap();
+        assert_eq!(parked.0, StatusCode::OK);
+        woken
+    });
+    assert_eq!(woken.0, StatusCode::OK);
+    let after = stored_status(&client, &second).await;
+    assert_eq!(after, "ready", "parked a successor lease");
+    assert!(fake.is_running(&second));
+    assert!(report.unwrap().failed.is_empty());
+    assert_eq!(stored_status(&client, &first).await, "parked");
+}
+
+#[tokio::test]
+async fn a7_expiry_respects_the_isolate_lock_and_the_switch() {
+    use castellan_api::http::sweep_parks;
+
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, state) = app_and_state(&url, &fake).await;
+    let token = seed(&url).await.human;
+    let sb = persistent(&app, &token).await;
+    let client = raw(&url).await;
+    client.batch_execute(EXPIRE).await.unwrap();
+    let before = fake.calls();
+
+    let held = state.adapter_gate.try_lock_isolate(&sb).unwrap();
+    let busy = sweep_parks(&state, PASS).await.unwrap();
+    assert_eq!(fake.calls(), before, "expiry ignored the isolate lock");
+    assert_eq!(busy.failed, [sb.as_str()]);
+    drop(held);
+
+    let cfg = RouterConfig::default();
+    let disabled = AppState::new(state.db.clone(), fake.clone(), cfg);
+    let refused = sweep_parks(&disabled, PASS).await.unwrap();
+    assert_eq!(fake.calls(), before, "disabled service parked");
+    assert_eq!(refused.failed, [sb.as_str()]);
+    assert_eq!(stored_status(&client, &sb).await, "ready");
+
+    // A brief hold, like a refused request's, delays the park but does not skip it.
+    let held = state.adapter_gate.try_lock_isolate(&sb).unwrap();
+    let (report, ()) = tokio::join!(sweep_parks(&state, PASS), async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        drop(held);
+    });
+    let missed = report.unwrap().failed;
+    assert!(missed.is_empty(), "expiry gave up on a brief hold");
+    assert_eq!(stored_status(&client, &sb).await, "parked");
+}
+
+#[tokio::test]
+async fn a7_expiry_timeout_keeps_the_lock_until_the_park_ends() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, state) = app_and_state(&url, &fake).await;
+    let token = seed(&url).await.human;
+    let sb = persistent(&app, &token).await;
+    let client = raw(&url).await;
+    client.batch_execute(EXPIRE).await.unwrap();
+
+    let (ready, release) = fake.pause_next("stop");
+    let limit = Duration::from_millis(500);
+    let sweep = castellan_api::http::sweep_parks(&state, limit);
+    let (report, ()) = tokio::join!(sweep, entered(ready));
+    assert_eq!(report.unwrap().failed, [sb.as_str()]);
+    let gate = &state.adapter_gate;
+    let blocked = gate.try_lock_isolate(&sb).is_none();
+    release.send(()).unwrap();
+    assert!(blocked, "late park lost its lock");
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while gate.try_lock_isolate(&sb).is_none() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(stored_status(&client, &sb).await, "parked");
+    assert!(!fake.exists(&sb));
+}
+
+#[tokio::test]
+async fn a7_expiry_settles_a_persistent_row_left_creating() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, state) = app_and_state(&url, &fake).await;
+    let fx = seed(&url).await;
+    let sb = persistent(&app, &fx.human).await;
+    fake.put("t1", &sb, "/w/a", b"kept").unwrap();
+    let path = format!("/v1/sandboxes/{sb}/park");
+    let park = request("POST", &path, Some(&fx.human), None, Some("park"));
+    assert_eq!(send(&app, park).await.0, StatusCode::OK);
+
+    // Refuse the ready write and the lease release, so neither attempt can settle itself.
+    let client = raw(&url).await;
+    client
+        .batch_execute(
+            "create function refuse() returns trigger language plpgsql as $$
+             begin
+               raise exception 'refused';
+             end $$;
+             create trigger refuse_ready before update on sandbox
+               for each row when (new.status = 'ready') execute function refuse();
+             create trigger refuse_release before update on lease
+               for each row execute function refuse();",
+        )
+        .await
+        .unwrap();
+    let failed = resume(&app, &fx.human, &sb, "wake").await;
+    assert_eq!(failed.0, StatusCode::INTERNAL_SERVER_ERROR);
+    let body = json!({
+        "image": "ubuntu-24.04-agent",
+        "approval": "apr-1",
+        "kind": "persistent",
+    });
+    let token = Some(fx.human.as_str());
+    let made = request("POST", "/v1/sandboxes", token, Some(body), Some("new"));
+    let failed = send(&app, made).await;
+    assert_eq!(failed.0, StatusCode::INTERNAL_SERVER_ERROR);
+    let sql = "select id from sandbox where id <> $1";
+    let new: String = client.query_one(sql, &[&sb]).await.unwrap().get(0);
+    for id in [&sb, &new] {
+        assert_eq!(stored_status(&client, id).await, "creating");
+        assert!(fake.is_running(id));
+    }
+
+    let thaw = "drop trigger refuse_ready on sandbox; drop trigger refuse_release on lease";
+    client.batch_execute(thaw).await.unwrap();
+    client.batch_execute(EXPIRE).await.unwrap();
+    let pass = castellan_api::http::sweep_once_with_gate(&state, PASS);
+    pass.await.unwrap();
+    let after = stored_status(&client, &new).await;
+    assert_eq!(after, "destroyed", "stuck create not settled");
+    let after = stored_status(&client, &sb).await;
+    assert_eq!(after, "parked", "expired resume lost its park");
+    assert!(!fake.exists(&new));
+    assert!(!fake.exists(&sb));
+
+    // The same key works again, from the same park.
+    let woken = resume(&app, &fx.human, &sb, "wake").await;
+    assert_eq!(woken.0, StatusCode::OK, "{}", woken.1);
+    assert_eq!(fake.get("t1", &sb, "/w/a", 16).unwrap(), b"kept");
 }
 
 #[tokio::test]

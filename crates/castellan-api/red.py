@@ -813,17 +813,17 @@ CASES = {
     "clock-fail-sweep": [
         (
             "src/http.rs",
-            "    let now = db.now()?;\n    let leases = db.expired_leases(now).await?;\n",
+            "    let now = db.now()?;\n    let leases = db.expired_leases(now, \"ephemeral\").await?;\n",
             "    let now = crate::now_ms(); // red: a dead clock is time 0\n"
-            "    let leases = db.expired_leases(now).await?;\n",
+            "    let leases = db.expired_leases(now, \"ephemeral\").await?;\n",
         )
     ],
     # R9: the expiry sweep must not destroy a persistent isolate.
     "expiry-kind": [
         (
             "src/catalog.rs",
-            "                 where l.released_at is null and l.expires_at <= $1 and s.kind = 'ephemeral'\n",
-            "                 where l.released_at is null and l.expires_at <= $1\n",
+            "                 where l.released_at is null and l.expires_at <= $1 and s.kind = $2\n",
+            "                 where l.released_at is null and l.expires_at <= $1 and $2::text is not null\n",
         )
     ],
     # R9: one control plane per catalog.
@@ -940,16 +940,16 @@ CASES = {
     "serve-sweep-beside": [
         (
             "src/http.rs",
-            '    if let Err(e) = sweep_once_with_gate(&db, &adapter, &gate, REQUEST_TIMEOUT).await {\n        eprintln!("castellan-api: startup sweep: {e}");\n        return Err(std::io::Error::other("startup sweep failed"));\n    }\n',
-            '    let (sweep_db, sweep_adapter, sweep_gate) = (db.clone(), adapter.clone(), gate.clone());\n    tokio::spawn(async move {\n        let _ = sweep_once_with_gate(&sweep_db, &sweep_adapter, &sweep_gate, REQUEST_TIMEOUT).await; // red: sweep beside accept\n    });\n',
+            '    if let Err(e) = sweep_once_with_gate(&state, REQUEST_TIMEOUT).await {\n        eprintln!("castellan-api: startup sweep: {e}");\n        return Err(std::io::Error::other("startup sweep failed"));\n    }\n',
+            '    let swept = state.clone();\n    tokio::spawn(async move {\n        let _ = sweep_once_with_gate(&swept, REQUEST_TIMEOUT).await; // red: sweep beside accept\n    });\n',
         ),
     ],
     # N1(d): serve carries on after a startup sweep failure instead of refusing to start.
     "serve-startup-sweep": [
         (
             "src/http.rs",
-            '    if let Err(e) = sweep_once_with_gate(&db, &adapter, &gate, REQUEST_TIMEOUT).await {\n        eprintln!("castellan-api: startup sweep: {e}");\n        return Err(std::io::Error::other("startup sweep failed"));\n    }\n',
-            '    if let Err(e) = sweep_once_with_gate(&db, &adapter, &gate, REQUEST_TIMEOUT).await {\n        eprintln!("castellan-api: startup sweep: {e}"); // red: serve carries on\n    }\n',
+            '    if let Err(e) = sweep_once_with_gate(&state, REQUEST_TIMEOUT).await {\n        eprintln!("castellan-api: startup sweep: {e}");\n        return Err(std::io::Error::other("startup sweep failed"));\n    }\n',
+            '    if let Err(e) = sweep_once_with_gate(&state, REQUEST_TIMEOUT).await {\n        eprintln!("castellan-api: startup sweep: {e}"); // red: serve carries on\n    }\n',
         ),
     ],
     # N1(b): no periodic pass at all. The check that drives a lease through expiry can only
@@ -957,8 +957,8 @@ CASES = {
     "sweep-loop": [
         (
             "src/http.rs",
-            "    spawn_sweep_supervisor(db.clone(), adapter.clone(), gate.clone(), period);\n",
-            "    let _ = (&db, &adapter, period); // red: no periodic pass\n",
+            "    spawn_sweep_supervisor(state.clone(), period);\n",
+            "    let _ = period; // red: no periodic pass\n",
         )
     ],
     # N1(a): revocation without expiry. The fixture revokes a lease that has not expired.
@@ -1027,8 +1027,8 @@ CASES = {
     "a7-m2-rollback-status": [
         (
             "src/http.rs",
-            "                &snapshot_id,\n                prior_status,",
-            "                &snapshot_id,\n                Status::Stopped,",
+            ".rollback_park(&tenant, &id, &snapshot_id, prior_status)",
+            ".rollback_park(&tenant, &id, &snapshot_id, Status::Stopped)",
         )
     ],
     # A7 M3: drop the per-isolate lock check in sweep_orphan_guests_with_gate so an orphan sweep
@@ -1045,8 +1045,8 @@ CASES = {
     "a7-late-rollback": [
         (
             "src/http.rs",
-            "            .rollback_resume(&tenant, &principal.id, &key, &id, &lease_id)\n            .await?;",
-            "            .rollback_resume(&tenant, &principal.id, &key, &id, &lease_id)\n            .await.ok();",
+            "state.db.rollback_resume(&tenant, &id, &lease_id).await?;",
+            "state.db.rollback_resume(&tenant, &id, &lease_id).await.ok();",
         )
     ],
     "a7-lost-park": [
@@ -1341,6 +1341,63 @@ CASES = {
             "src/http.rs",
             '                Some(row) if row.status == Status::Destroyed => Ok(destroyed(&id)),\n',
             '                Some(row) if false && row.status == Status::Destroyed => Ok(destroyed(&id)),\n',
+        )
+    ],
+    # AE1: lease expiry parks a persistent isolate and settles a row left `creating`.
+    "a7-expiry-parks": [
+        (
+            "src/http.rs",
+            '    let parks = sweep_parks(state, deadline).await;\n',
+            '    let parks: Result<SweepReport> = Ok(SweepReport::default());\n',
+        )
+    ],
+    "a7-expiry-successor": [
+        (
+            "src/http.rs",
+            '    if !state.db.revoke_lease(&tenant, &lease.id, now).await? {\n',
+            '    if !state.db.revoke_lease(&tenant, &lease.id, now).await? && false {\n',
+        )
+    ],
+    "a7-expiry-lock": [
+        (
+            "src/http.rs",
+            '        match state.adapter_gate.lock_isolate(&id) {\n',
+            '        match AdapterGate::new(1).lock_isolate(&id) {\n',
+        )
+    ],
+    "a7-expiry-retry": [
+        (
+            "src/http.rs",
+            '            Err(_) if tries > 0 => tries -= 1,\n',
+            '            Err(_) if false && tries > 0 => tries -= 1,\n',
+        )
+    ],
+    "a7-expiry-disabled": [
+        (
+            "src/http.rs",
+            'so the local copy stays.\n    if !state.allow_persistent {\n',
+            'so the local copy stays.\n    if false {\n',
+        )
+    ],
+    "a7-expiry-late": [
+        (
+            "src/http.rs",
+            '        let park = tokio::spawn(park_expired(state.clone(), lease, now));\n',
+            '        let park = async {\n            Ok::<_, tokio::task::JoinError>(park_expired(state.clone(), lease, now).await)\n        };\n',
+        )
+    ],
+    "a7-expiry-creating": [
+        (
+            "src/http.rs",
+            '    if status == Status::Creating {\n',
+            '    if false && status == Status::Creating {\n',
+        )
+    ],
+    "a7-expiry-resumed": [
+        (
+            "src/http.rs",
+            '        if lease.resumed {\n',
+            '        if false && lease.resumed {\n',
         )
     ],
 }
