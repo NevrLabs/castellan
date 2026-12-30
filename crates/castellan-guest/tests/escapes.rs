@@ -265,8 +265,10 @@ fn a_command_runs_in_its_own_cgroup_and_an_orphan_dies_with_it() {
     let work = std::env::temp_dir().join(format!("castellan-cgroup-{}", std::process::id()));
     std::fs::create_dir_all(&work).unwrap();
     let pidfile = work.join("orphan.pid");
-    let mut policy = Policy::default();
-    policy.cgroup = Some(base);
+    let policy = Policy {
+        cgroup: Some(base),
+        ..Policy::default()
+    };
 
     let fds_before = open_fds();
     let threads_before = threads();
@@ -368,8 +370,10 @@ fn stale_exec_cgroups_are_killed_and_removed_at_startup() {
 /// O6: an agent told to require a cgroup, with none it can use, runs nothing at all.
 #[test]
 fn require_cgroup_refuses_exec_without_a_base() {
-    let mut policy = Policy::default();
-    policy.require_cgroup = true;
+    let policy = Policy {
+        require_cgroup: true,
+        ..Policy::default()
+    };
     let (near, far) = UnixStream::pair().unwrap();
     let srv = thread::spawn(move || {
         let mut far = far;

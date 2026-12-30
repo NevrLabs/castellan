@@ -141,8 +141,10 @@ fn main() {
     };
     eprintln!("castellan-agent: listening on vsock port {port}");
 
-    let mut policy = Policy::default();
-    policy.require_cgroup = require_cgroup;
+    let mut policy = Policy {
+        require_cgroup,
+        ..Policy::default()
+    };
     if let Some(root) = cgroup_root {
         match castellan_guest::exec::CgroupBase::open(root) {
             Ok(base) => {
