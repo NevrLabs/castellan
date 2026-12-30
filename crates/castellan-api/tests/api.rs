@@ -9119,7 +9119,8 @@ async fn cut_after(
 async fn restart(url: &str, fake: &Arc<FakeAdapter>) -> Router {
     let (app, state) = app_and_state(url, fake).await;
     for (tenant, id) in state.db.reconcile_startup().await.unwrap() {
-        fake.stop(&tenant, &id).unwrap();
+        // `serve` only logs a failed stop, so a missing guest must reach the caller's assertion.
+        let _ = fake.stop(&tenant, &id);
     }
     let pass = castellan_api::http::sweep_once_with_gate(&state, PASS);
     pass.await.unwrap();
