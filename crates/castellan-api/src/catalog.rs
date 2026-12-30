@@ -1573,7 +1573,7 @@ impl Db {
     }
 
     /// Step two of expiry: the guest is gone, so the lease ends and the sandbox is destroyed.
-    /// Step one already revoked the lease.
+    /// On expiry, step one already revoked the lease.
     pub async fn finish_expiry(&self, tenant: &str, sandbox_id: &str, now: i64) -> Result<()> {
         let mut client = self.client.lock().await;
         let tx = client.transaction().await.map_err(db)?;

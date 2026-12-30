@@ -1090,7 +1090,8 @@ async fn create_owned(
 
 /// A failed attempt is a `failed` row, a free key and no active lease: the retry is a new
 /// attempt, not a replay of a row that already failed. `true` means the attempt has ended, so
-/// its guest may be destroyed. A catalog that cannot say leaves the row to the sweeps.
+/// its guest may be destroyed. If the catalog cannot say, the guest stays: an ephemeral row waits
+/// for lease expiry, a persistent one for DELETE or startup.
 async fn fail_attempt(state: &AppState, tenant: &str, id: &str) -> bool {
     match state.db.fail_creating(tenant, id).await {
         Ok(ended) => ended,

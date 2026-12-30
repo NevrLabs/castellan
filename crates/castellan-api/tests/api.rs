@@ -8771,6 +8771,53 @@ async fn a7_expiry_during_create_leaves_no_guest() {
 }
 
 #[tokio::test]
+async fn a7_unsettled_create_keeps_its_guest_until_expiry() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, db) = app_with(&url, fake.clone()).await;
+    let token = seed(&url).await.human;
+    let client = raw(&url).await;
+    // Refuse the ready write, then the lease release: `failed` is already written by then, so
+    // the row still reads `creating` only if the whole settlement rolled back.
+    client
+        .batch_execute(
+            "create function refuse() returns trigger language plpgsql as $$
+             begin
+               raise exception 'refused';
+             end $$;
+             create trigger refuse_ready before update on sandbox
+               for each row when (new.status = 'ready') execute function refuse();
+             create trigger refuse_release before update on lease
+               for each row execute function refuse();",
+        )
+        .await
+        .unwrap();
+    let failed = create(&app, &token, "k").await;
+    assert_eq!(failed.0, StatusCode::INTERNAL_SERVER_ERROR);
+    let sql = "select id from sandbox";
+    let sb: String = client.query_one(sql, &[]).await.unwrap().get(0);
+    assert!(fake.is_running(&sb), "destroyed an unsettled guest");
+    assert_eq!(stored_status(&client, &sb).await, "creating");
+    assert!(lease_field(&client, &sb, "expires_at").await.is_some());
+    let retry = create(&app, &token, "k").await;
+    assert_eq!(retry.0, StatusCode::OK);
+    assert_eq!(id(&retry.1), sb);
+
+    client
+        .batch_execute(
+            "drop trigger refuse_ready on sandbox;
+             drop trigger refuse_release on lease;
+             update lease set expires_at = 1 where released_at is null;",
+        )
+        .await
+        .unwrap();
+    let report = castellan_api::http::sweep_leases(&db, fake.clone()).await;
+    assert_eq!(report.unwrap().destroyed, 1);
+    assert!(!fake.exists(&sb));
+    assert_eq!(stored_status(&client, &sb).await, "destroyed");
+}
+
+#[tokio::test]
 async fn a7_park_refuses_crash_consistency() {
     let url = fresh_db().await;
     let fake = Arc::new(FakeAdapter::new().crashing_capture());

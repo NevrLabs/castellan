@@ -49,6 +49,7 @@ proofs = {
     "a7-live-create": ("a7_failed_publish_spares_a_live_guest", "destroyed live create"),
     "a7-live-branch": ("a7_failed_publish_spares_a_live_guest", "destroyed live branch"),
     "a7-closed-attempt": ("a7_expiry_during_create_leaves_no_guest", "guest outlived its closed row"),
+    "a7-unsettled-attempt": ("a7_unsettled_create_keeps_its_guest_until_expiry", "destroyed an unsettled guest"),
     "a7-delete-replay": ("inventory_sweep_destroys_orphan_guests_behind_destroyed_rows", "destroyed replay blocked"),
 }
 

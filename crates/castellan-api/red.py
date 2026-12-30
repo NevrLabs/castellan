@@ -1327,6 +1327,15 @@ CASES = {
             'return Ok(false && ended.is_some());',
         )
     ],
+    "a7-unsettled-attempt": [
+        (
+            "src/http.rs",
+            '            eprintln!("castellan-api: could not settle the failed attempt {id}: {e}");\n'
+            '            false\n',
+            '            eprintln!("castellan-api: could not settle the failed attempt {id}: {e}");\n'
+            '            true\n',
+        )
+    ],
     "a7-delete-replay": [
         (
             "src/http.rs",
