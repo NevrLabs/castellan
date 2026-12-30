@@ -1400,6 +1400,28 @@ CASES = {
             '        if false && lease.resumed {\n',
         )
     ],
+    # AE3: the connection really drops at COMMIT, so the worker cannot know the outcome.
+    "a7-cut-create": [
+        (
+            "src/http.rs",
+            '            eprintln!("castellan-api: could not settle the failed attempt {id}: {e}");\n            false\n',
+            '            eprintln!("castellan-api: could not settle the failed attempt {id}: {e}");\n            true\n',
+        )
+    ],
+    "a7-cut-park": [
+        (
+            "src/http.rs",
+            '        return Err(e);\n    }\n    // Drop local copy ONLY AFTER catalog commit',
+            '        let _ = destroy_guest(&state, &tenant, &id).await;\n        return Err(e);\n    }\n    // Drop local copy ONLY AFTER catalog commit',
+        )
+    ],
+    "a7-cut-resume": [
+        (
+            "src/http.rs",
+            'state.db.rollback_resume(&tenant, &id, &lease_id).await?;',
+            'state.db.rollback_resume(&tenant, &id, &lease_id).await.ok();',
+        )
+    ],
 }
 
 

@@ -3761,14 +3761,17 @@ async fn serve_sweeps_expiries_and_failed_rows_before_it_answers() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server = tokio::spawn(castellan_api::http::serve(listener, db, fake.clone()));
     tokio::time::timeout(Duration::from_secs(10), async {
-        while fake.exists("sb-failed-guest") || fake.exists("sb-expired") {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+        // The row closes after its guest is destroyed, so wait for the last step.
+        for id in ["sb-failed-guest", "sb-expired"] {
+            while stored_status(&client, id).await != "destroyed" {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
         }
     })
     .await
     .expect("serve did not sweep before answering");
-    assert_eq!(stored_status(&client, "sb-failed-guest").await, "destroyed");
-    assert_eq!(stored_status(&client, "sb-expired").await, "destroyed");
+    assert!(!fake.exists("sb-failed-guest"));
+    assert!(!fake.exists("sb-expired"));
     server.abort();
 }
 
@@ -4666,16 +4669,17 @@ async fn a_lease_that_expires_while_serving_is_revoked_and_destroyed() {
 
     // 61 s later the 60 s lease is past its expiry: the next tick revokes and destroys.
     clock.store(start + 61_000, Ordering::SeqCst);
+    let client = raw(&url).await;
     tokio::time::timeout(Duration::from_secs(10), async {
-        while fake.exists(&sandbox) {
+        // The row closes after its guest is destroyed, so wait for the last step.
+        while stored_status(&client, &sandbox).await != "destroyed" {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
     .expect("the periodic pass never destroyed the expired guest");
+    assert!(!fake.exists(&sandbox));
 
-    let client = raw(&url).await;
-    assert_eq!(stored_status(&client, &sandbox).await, "destroyed");
     let row = client
         .query_one(
             "select released_at, revoked_at from lease where sandbox_id = $1",
@@ -9029,6 +9033,201 @@ async fn a7_expiry_settles_a_persistent_row_left_creating() {
     let woken = resume(&app, &fx.human, &sb, "wake").await;
     assert_eq!(woken.0, StatusCode::OK, "{}", woken.1);
     assert_eq!(fake.get("t1", &sb, "/w/a", 16).unwrap(), b"kept");
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Cut {
+    /// The server never sees the COMMIT, so nothing landed.
+    Before,
+    /// The server confirmed the COMMIT, but the reply never arrives.
+    After,
+}
+
+type Switch = Arc<std::sync::Mutex<Option<Cut>>>;
+
+/// One catalog connection through a relay that drops it around the next COMMIT once armed.
+async fn relay(url: &str) -> (String, Switch) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (server, name) = url.rsplit_once('/').unwrap();
+    let (user, addr) = server.rsplit_once('@').unwrap();
+    let mut up = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let through = format!("{user}@127.0.0.1:{port}/{name}");
+    let switch = Switch::default();
+    let armed = switch.clone();
+    let has_commit = |bytes: &[u8]| bytes.windows(7).any(|w| w == b"COMMIT\0");
+    tokio::spawn(async move {
+        let (mut down, _) = listener.accept().await.unwrap();
+        let (mut ask, mut reply) = (vec![0; 65536], vec![0; 65536]);
+        loop {
+            tokio::select! {
+                n = down.read(&mut ask) => {
+                    let ask = &ask[..n.unwrap_or(0)];
+                    if ask.is_empty() {
+                        return;
+                    }
+                    let mut cut = None;
+                    if has_commit(ask) {
+                        cut = armed.lock().unwrap().take();
+                    }
+                    if cut == Some(Cut::Before) {
+                        return;
+                    }
+                    up.write_all(ask).await.unwrap();
+                    if cut == Some(Cut::After) {
+                        // The command tag proves the commit landed. Swallow it and hang up.
+                        let mut seen: Vec<u8> = Vec::new();
+                        while !has_commit(&seen) {
+                            let n = up.read(&mut reply).await.unwrap();
+                            assert_ne!(n, 0, "no COMMIT tag");
+                            seen.extend_from_slice(&reply[..n]);
+                        }
+                        return;
+                    }
+                }
+                n = up.read(&mut reply) => {
+                    let reply = &reply[..n.unwrap_or(0)];
+                    if reply.is_empty() || down.write_all(reply).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    });
+    (through, switch)
+}
+
+/// Send one request and cut the connection around its publishing COMMIT, the first one after
+/// the named adapter call.
+async fn cut_after(
+    op: &'static str,
+    when: Cut,
+    fake: &FakeAdapter,
+    switch: &Switch,
+    app: &Router,
+    request: Request<Body>,
+) {
+    let (ready, release) = fake.pause_next(op);
+    let (failed, ()) = tokio::join!(send(app, request), async {
+        entered(ready).await;
+        *switch.lock().unwrap() = Some(when);
+        release.send(()).unwrap();
+    });
+    assert!(switch.lock().unwrap().is_none(), "never cut");
+    assert_eq!(failed.0, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+/// The reconcile, stop and sweep steps of `serve_with`, with persistence on and a backend that
+/// outlived the old process.
+async fn restart(url: &str, fake: &Arc<FakeAdapter>) -> Router {
+    let (app, state) = app_and_state(url, fake).await;
+    for (tenant, id) in state.db.reconcile_startup().await.unwrap() {
+        // `serve` only logs a failed stop, so a missing guest must reach the caller's assertion.
+        let _ = fake.stop(&tenant, &id);
+    }
+    let pass = castellan_api::http::sweep_once_with_gate(&state, PASS);
+    pass.await.unwrap();
+    app
+}
+
+#[tokio::test]
+async fn a7_cut_connection_at_create_commit() {
+    for when in [Cut::Before, Cut::After] {
+        let url = fresh_db().await;
+        let fake = Arc::new(FakeAdapter::new());
+        let (through, switch) = relay(&url).await;
+        let (app, _) = app_and_state(&through, &fake).await;
+        let token = seed(&url).await.human;
+        let body = json!({
+            "image": "ubuntu-24.04-agent",
+            "approval": "apr-1",
+            "kind": "persistent",
+        });
+        let made = || {
+            let body = Some(body.clone());
+            request("POST", "/v1/sandboxes", Some(&token), body, Some("new"))
+        };
+        cut_after("create", when, &fake, &switch, &app, made()).await;
+        let client = raw(&url).await;
+        let sql = "select id from sandbox";
+        let sb: String = client.query_one(sql, &[]).await.unwrap().get(0);
+
+        let app = restart(&url, &fake).await;
+        let retry = send(&app, made()).await;
+        if when == Cut::After {
+            assert!(fake.is_running(&sb), "destroyed a committed create");
+            assert_eq!(stored_status(&client, &sb).await, "ready");
+            assert_eq!(retry.0, StatusCode::OK);
+            assert_eq!(id(&retry.1), sb);
+        } else {
+            assert!(!fake.exists(&sb));
+            assert_eq!(stored_status(&client, &sb).await, "destroyed");
+            assert_eq!(retry.0, StatusCode::CREATED);
+            assert_ne!(id(&retry.1), sb);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a7_cut_connection_at_park_commit() {
+    for when in [Cut::Before, Cut::After] {
+        let url = fresh_db().await;
+        let fake = Arc::new(FakeAdapter::new());
+        let (through, switch) = relay(&url).await;
+        let (app, _) = app_and_state(&through, &fake).await;
+        let token = seed(&url).await.human;
+        let sb = persistent(&app, &token).await;
+        fake.put("t1", &sb, "/w/a", b"kept").unwrap();
+        let path = format!("/v1/sandboxes/{sb}/park");
+        let park = || request("POST", &path, Some(&token), None, Some("park"));
+        cut_after("snapshot", when, &fake, &switch, &app, park()).await;
+
+        let app = restart(&url, &fake).await;
+        let local = fake.exists(&sb);
+        if when == Cut::Before {
+            assert!(local, "lost the only copy");
+        } else {
+            assert!(!local);
+        }
+        // The same key finishes the park, or replays it, and the bytes come back.
+        let retry = send(&app, park()).await;
+        assert_eq!(retry.0, StatusCode::OK, "{}", retry.1);
+        let woken = resume(&app, &token, &sb, "wake").await;
+        assert_eq!(woken.0, StatusCode::OK, "{}", woken.1);
+        assert_eq!(fake.get("t1", &sb, "/w/a", 16).unwrap(), b"kept");
+    }
+}
+
+#[tokio::test]
+async fn a7_cut_connection_at_resume_commit() {
+    for when in [Cut::Before, Cut::After] {
+        let url = fresh_db().await;
+        let fake = Arc::new(FakeAdapter::new());
+        let (through, switch) = relay(&url).await;
+        let (app, _) = app_and_state(&through, &fake).await;
+        let token = seed(&url).await.human;
+        let sb = persistent(&app, &token).await;
+        fake.put("t1", &sb, "/w/a", b"kept").unwrap();
+        let path = format!("/v1/sandboxes/{sb}/park");
+        let park = request("POST", &path, Some(&token), None, Some("park"));
+        assert_eq!(send(&app, park).await.0, StatusCode::OK);
+        let path = format!("/v1/sandboxes/{sb}/resume");
+        let wake = request("POST", &path, Some(&token), None, Some("wake"));
+        cut_after("branch", when, &fake, &switch, &app, wake).await;
+
+        let app = restart(&url, &fake).await;
+        let running = fake.is_running(&sb);
+        if when == Cut::After {
+            assert!(running, "destroyed a committed resume");
+        } else {
+            assert!(!running);
+        }
+        let retry = resume(&app, &token, &sb, "wake").await;
+        assert_eq!(retry.0, StatusCode::OK, "{}", retry.1);
+        assert_eq!(fake.get("t1", &sb, "/w/a", 16).unwrap(), b"kept");
+    }
 }
 
 #[tokio::test]
