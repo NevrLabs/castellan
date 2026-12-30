@@ -90,8 +90,8 @@ CASES = {
     "destroy-order":     [
         (
             'src/http.rs',
-            '    let (tenant, owned) = (principal.tenant_id.clone(), id.clone());\n    match run_adapter(state.adapter.clone(), move |a| a.destroy(&tenant, &owned)).await {\n        Ok(()) | Err(Error::NotFound) => {}\n        Err(e) => return Err(e),\n    }\n    state.db.close_destroyed(&principal.tenant_id, &id).await?;\n',
-            '    state.db.close_destroyed(&principal.tenant_id, &id).await?;\n    let (tenant, owned) = (principal.tenant_id.clone(), id.clone());\n    match run_adapter(state.adapter.clone(), move |a| a.destroy(&tenant, &owned)).await {\n        Ok(()) | Err(Error::NotFound) => {}\n        Err(e) => return Err(e),\n    }\n',
+            '        let (tenant, owned) = (principal.tenant_id.clone(), id.clone());\n        match run_adapter(state.adapter.clone(), move |a| a.destroy(&tenant, &owned)).await {\n            Ok(()) | Err(Error::NotFound) => {}\n            Err(e) => return Err(e),\n        }\n        state.db.close_destroyed(&principal.tenant_id, &id).await?;\n',
+            '        state.db.close_destroyed(&principal.tenant_id, &id).await?;\n        let (tenant, owned) = (principal.tenant_id.clone(), id.clone());\n        match run_adapter(state.adapter.clone(), move |a| a.destroy(&tenant, &owned)).await {\n            Ok(()) | Err(Error::NotFound) => {}\n            Err(e) => return Err(e),\n        }\n',
         ),
     ],
     # M4: the cap is applied to a String, which panics inside a character.
@@ -129,8 +129,8 @@ CASES = {
     "tenant-paths-snapshot": [
         (
             "src/catalog.rs",
-            '                 where tenant_id = $1 and id = $2 and state = \'committed\'",',
-            '                 where ($1::text is not null) and id = $2 and state = \'committed\'",',
+            '                 where tenant_id = $1 and id = $2 and state = \'committed\'",\n                &[&tenant, &id],',
+            '                 where ($1::text is not null) and id = $2 and state = \'committed\'",\n                &[&tenant, &id],',
         ),
     ],
     "tenant-paths-lease":     [
@@ -255,7 +255,7 @@ CASES = {
     "exec-claim": [
         (
             "src/http.rs",
-            "    if sandbox.status == Status::Ready\n"
+            "    if status == Status::Ready\n"
             "        && !state\n"
             "            .db\n"
             "            .set_status_from(&principal.tenant_id, &id, Status::Ready, Status::Running)\n"
@@ -270,7 +270,7 @@ CASES = {
             "            return Err(Error::Conflict(\"sandbox_not_ready\"));\n"
             "        }\n"
             "    }\n",
-            "    if sandbox.status == Status::Ready {\n"
+            "    if status == Status::Ready {\n"
             "        let _ = state\n"
             "            .db\n"
             "            .set_status_from(&principal.tenant_id, &id, Status::Ready, Status::Running)\n"
@@ -292,7 +292,6 @@ CASES = {
     "reconcile-create-key": [
         (
             "src/catalog.rs",
-            "        // Before the update: these are the keys that named the `creating` rows.\n"
             "        tx.execute(\n"
             "            \"delete from idempotency\n"
             "             where resource_id in (select id from sandbox where status = 'creating')\",\n"
@@ -307,9 +306,9 @@ CASES = {
     "adapter-status-code": [
         (
             "src/lib.rs",
-            "            | Error::Deadline(c)\n"
+            "            | Error::Saturated(c)\n"
             "            | Error::AdapterStatus(c) => c,\n",
-            "            | Error::Deadline(c) => c,\n"
+            "            | Error::Saturated(c) => c,\n"
             "            Error::AdapterStatus(_) => \"adapter_failure\",\n",
         )
     ],
@@ -400,27 +399,16 @@ CASES = {
     "snapshot-spawn": [
         (
             "src/http.rs",
-            "            let task = tokio::spawn(snapshot_now(\n"
-            "                state.clone(),\n"
-            "                principal.clone(),\n"
-            "                key,\n"
-            "                spec,\n"
-            "                sandbox.status,\n"
-            "            ));\n"
-            "            task.await.map_err(join)??;\n",
-            "            snapshot_now(state.clone(), principal.clone(), key, spec, sandbox.status)\n"
-            "                .await?;\n",
+            "    let work = snapshot_owned(state, principal, key, id, body);\n    tokio::spawn(work).await.map_err(join)?",
+            "    let work = snapshot_owned(state, principal, key, id, body);\n    work.await",
         )
     ],
     # Q4(f): the branch task is awaited inline, so a dropped request drops the work.
     "branch-spawn": [
         (
             "src/http.rs",
-            "            let task = tokio::spawn(branch_now(state.clone(), principal.clone(), key, spec));\n"
-            "            // The key is freed inside the task: a dropped request future must not spend it.\n"
-            "            task.await.map_err(join)??;\n",
-            "            // red: awaited inline, so a dropped request drops the work\n"
-            "            branch_now(state.clone(), principal.clone(), key, spec).await?;\n",
+            "    let work = branch_owned(state, principal, key, id, body);\n    tokio::spawn(work).await.map_err(join)?",
+            "    let work = branch_owned(state, principal, key, id, body);\n    work.await",
         )
     ],
     # Q4: the caller's byte cap is not clamped to EXEC_CAP.
@@ -454,7 +442,7 @@ CASES = {
     ],
     # A4b: an expired approval passes.
     "approval-expired": [
-        ("src/catalog.rs", "    if expires_at <= now {\n", "    if false {\n")
+        ("src/catalog.rs", "\n    if expires_at <= now {\n", "\n    if false {\n")
     ],
     # A4b: an approval for another image passes.
     "approval-image": [
@@ -466,7 +454,7 @@ CASES = {
     ],
     # A4b: a TTL above the approval's ceiling passes.
     "approval-ttl": [
-        ("src/catalog.rs", "    if ttl > max_ttl {\n", "    if false {\n")
+        ("src/catalog.rs", "\n    if ttl > max_ttl {\n", "\n    if false {\n")
     ],
     # A4b: both create count guards are ignored, so a 1/1 grant is never exhausted and a race
     # creates two sandboxes.
@@ -478,8 +466,8 @@ CASES = {
         ),
         (
             "src/catalog.rs",
-            "    if concurrent >= max_concurrent as i64 {\n",
-            "    if false {\n",
+            "\n    if concurrent >= max_concurrent as i64 {\n",
+            "\n    if false {\n",
         ),
     ],
     # A4b: expiry destroys before revoking (the revoke is skipped).
@@ -622,16 +610,16 @@ CASES = {
         (
             "src/http.rs",
             "    state.db.lease_usable(&principal.tenant_id, &id).await?;\n"
-            "    // Ready -> Running is a transition two first-execs can race for. Losing the compare-and-\n",
+            "    let permit = state.adapter_gate.capacity()?;\n",
             "    // red: exec does not read the lease\n"
-            "    // Ready -> Running is a transition two first-execs can race for. Losing the compare-and-\n",
+            "    let permit = state.adapter_gate.capacity()?;\n",
         )
     ],
     "lease-guard-start": [
         (
             "src/http.rs",
-            "    state.db.lease_usable(&principal.tenant_id, &id).await?;\n    match sandbox.status {\n",
-            "    // red: start does not read the lease\n    match sandbox.status {\n",
+            "    state.db.lease_usable(&principal.tenant_id, &id).await?;\n    match status {\n",
+            "    // red: start does not read the lease\n    match status {\n",
         )
     ],
     "lease-guard-put": [
@@ -658,14 +646,14 @@ CASES = {
             "    if !valid_path(&query.path) {\n"
             "        return Err(Error::BadRequest(\"invalid_path\"));\n"
             "    }\n"
-            "    let (tenant, path) = (principal.tenant_id.clone(), query.path.clone());\n"
-            "    let data = run_adapter(state.adapter.clone(), move |a| {\n",
+            "    let tenant = principal.tenant_id;\n"
+            "    let data = run_adapter_locked(&state, move |a| {\n",
             "    // red: get does not read the lease\n"
             "    if !valid_path(&query.path) {\n"
             "        return Err(Error::BadRequest(\"invalid_path\"));\n"
             "    }\n"
-            "    let (tenant, path) = (principal.tenant_id.clone(), query.path.clone());\n"
-            "    let data = run_adapter(state.adapter.clone(), move |a| {\n",
+            "    let tenant = principal.tenant_id;\n"
+            "    let data = run_adapter_locked(&state, move |a| {\n",
         )
     ],
     "lease-guard-snapshot": [
@@ -680,14 +668,8 @@ CASES = {
     "start-spawn": [
         (
             "src/http.rs",
-            "            let task = tokio::spawn(start_now(\n"
-            "                state.clone(),\n"
-            "                principal.tenant_id.clone(),\n"
-            "                id.clone(),\n"
-            "            ));\n"
-            "            task.await.map_err(join)??;\n",
-            "            // red: awaited inline, so a dropped request drops the claim and its undo\n"
-            "            start_now(state.clone(), principal.tenant_id.clone(), id.clone()).await?;\n",
+            "            let task = tokio::spawn(start);\n            task.await.map_err(join)??;",
+            "            start.await?;",
         )
     ],
     # R4(a): the two counts are two guards. Removing one leaves the other green on the old
@@ -698,8 +680,8 @@ CASES = {
     "approval-concurrent": [
         (
             "src/catalog.rs",
-            "    if concurrent >= max_concurrent as i64 {\n",
-            "    if false {\n",
+            "\n    if concurrent >= max_concurrent as i64 {\n",
+            "\n    if false {\n",
         )
     ],
     # R4(b): the gate's tenant predicate.
@@ -729,13 +711,13 @@ CASES = {
     "gate-lock": [
         (
             "src/catalog.rs",
-            "             for update of a\",\n",
-            "             -- red: the counts are read without the row lock\n\",\n",
+            "\n             for update of a\",\n",
+            "\n             -- red: the counts are read without the row lock\n\",\n",
         )
     ],
     # R4(e): the two codes nothing named.
     "invalid-ttl": [
-        ("src/catalog.rs", "    if ttl < 1 {\n", "    if false {\n")
+        ("src/catalog.rs", "\n    if ttl < 1 {\n", "\n    if false {\n")
     ],
     "mint-limits": [
         (
@@ -788,18 +770,18 @@ CASES = {
     "lease-release-destroy": [
         (
             "src/http.rs",
-            "    state\n"
-            "        .db\n"
-            "        .release_active_lease(&principal.tenant_id, &id, crate::now_ms())\n"
-            "        .await?;\n",
-            "    // red: a destroyed sandbox keeps its lease\n",
+            "        state\n"
+            "            .db\n"
+            "            .release_active_lease(&principal.tenant_id, &id, crate::now_ms())\n"
+            "            .await?;\n",
+            "        // red: a destroyed sandbox keeps its lease\n",
         )
     ],
     # Note: this probe mutates the write, not the predicate — `and false` keeps the statement
     # valid and references `$3`, so the red is the 403 the check expects, not a 500.
     # R7: a revoked approval is refused at use, and the revoke really writes the column.
     "approval-revoked": [
-        ("src/catalog.rs", "    if revoked_at.is_some() {\n", "    if false {\n")
+        ("src/catalog.rs", "\n    if revoked_at.is_some() {\n", "\n    if false {\n")
     ],
     "approval-revoke-write": [
         (
@@ -948,16 +930,16 @@ CASES = {
     "serve-sweep-beside": [
         (
             "src/http.rs",
-            '    if let Err(e) = sweep_once(&db, &adapter).await {\n        eprintln!("castellan-api: startup sweep: {e}");\n        return Err(std::io::Error::other("startup sweep failed"));\n    }\n',
-            '    let (sweep_db, sweep_adapter) = (db.clone(), adapter.clone());\n    tokio::spawn(async move {\n        let _ = sweep_once(&sweep_db, &sweep_adapter).await; // red: sweep beside accept\n    });\n',
+            '    if let Err(e) = sweep_once_with_gate(&db, &adapter, &gate, REQUEST_TIMEOUT).await {\n        eprintln!("castellan-api: startup sweep: {e}");\n        return Err(std::io::Error::other("startup sweep failed"));\n    }\n',
+            '    let (sweep_db, sweep_adapter, sweep_gate) = (db.clone(), adapter.clone(), gate.clone());\n    tokio::spawn(async move {\n        let _ = sweep_once_with_gate(&sweep_db, &sweep_adapter, &sweep_gate, REQUEST_TIMEOUT).await; // red: sweep beside accept\n    });\n',
         ),
     ],
     # N1(d): serve carries on after a startup sweep failure instead of refusing to start.
     "serve-startup-sweep": [
         (
             "src/http.rs",
-            '    if let Err(e) = sweep_once(&db, &adapter).await {\n        eprintln!("castellan-api: startup sweep: {e}");\n        return Err(std::io::Error::other("startup sweep failed"));\n    }\n',
-            '    if let Err(e) = sweep_once(&db, &adapter).await {\n        eprintln!("castellan-api: startup sweep: {e}"); // red: serve carries on\n    }\n',
+            '    if let Err(e) = sweep_once_with_gate(&db, &adapter, &gate, REQUEST_TIMEOUT).await {\n        eprintln!("castellan-api: startup sweep: {e}");\n        return Err(std::io::Error::other("startup sweep failed"));\n    }\n',
+            '    if let Err(e) = sweep_once_with_gate(&db, &adapter, &gate, REQUEST_TIMEOUT).await {\n        eprintln!("castellan-api: startup sweep: {e}"); // red: serve carries on\n    }\n',
         ),
     ],
     # N1(b): no periodic pass at all. The check that drives a lease through expiry can only
@@ -965,7 +947,7 @@ CASES = {
     "sweep-loop": [
         (
             "src/http.rs",
-            "    spawn_sweep_supervisor(db.clone(), adapter.clone(), period);\n",
+            "    spawn_sweep_supervisor(db.clone(), adapter.clone(), gate.clone(), period);\n",
             "    let _ = (&db, &adapter, period); // red: no periodic pass\n",
         )
     ],
@@ -1001,8 +983,10 @@ CASES = {
     "clock-fail-branch": [
         (
             "src/catalog.rs",
-            "        }\n        let now = self.now()?;\n        if !claim(",
-            "        }\n        let now = now_ms(); // red: a dead clock is time 0 on the branch path\n        if !claim(",
+            "        let now = self.now()?;\n"
+            "        if !claim(&tx, tenant, principal, key, operation, fingerprint, id, now).await? {\n            return match replay(&tx, tenant, principal, key, operation, fingerprint).await? {\n                Some(prior) => Ok(Reserve::Replay(prior)),\n                None => Err(Error::Conflict(\"idempotency_race\")),\n            };\n        }\n        // A branch inherits",
+            "        let now = now_ms();\n"
+            "        if !claim(&tx, tenant, principal, key, operation, fingerprint, id, now).await? {\n            return match replay(&tx, tenant, principal, key, operation, fingerprint).await? {\n                Some(prior) => Ok(Reserve::Replay(prior)),\n                None => Err(Error::Conflict(\"idempotency_race\")),\n            };\n        }\n        // A branch inherits",
         )
     ],
     # N1(e): the approval revoke's tenant predicate.
@@ -1011,6 +995,185 @@ CASES = {
             "src/catalog.rs",
             '                "update approval set revoked_at = $3\n                 where tenant_id = $1 and id = $2 and revoked_at is null",\n',
             '                "update approval set revoked_at = $3\n                 where ($1::text is not null) and id = $2 and revoked_at is null",\n',
+        )
+    ],
+    # A7 B1: drop the persistent-resume recovery pass in reconcile_startup so an interrupted
+    # resume falls through into the generic creating -> failed pass.
+    "a7-b1-reconcile-resume": [
+        (
+            "src/catalog.rs",
+            "            \"update sandbox set status = 'parked', updated_at = $1\n"
+            "             where kind = 'persistent'\n"
+            "               and status = 'creating'\n"
+            "               and exists (\n"
+            "                 select 1 from snapshot sn\n"
+            "                 where sn.tenant_id = sandbox.tenant_id and sn.sandbox_id = sandbox.id and sn.state = 'committed'\n"
+            "               )\",",
+            "            \"update sandbox set status = 'parked', updated_at = $1 where false\",",
+        )
+    ],
+    # A7 M2: hardcode Status::Stopped on stop-failure rollback in park_now, misreporting a
+    # still-running sandbox as stopped.
+    "a7-m2-rollback-status": [
+        (
+            "src/http.rs",
+            "                &snapshot_id,\n                prior_status,",
+            "                &snapshot_id,\n                Status::Stopped,",
+        )
+    ],
+    # A7 M3: drop the per-isolate lock check in sweep_orphan_guests_with_gate so an orphan sweep
+    # can race an in-flight resume and destroy its guest.
+    "a7-m3-sweep-lock": [
+        (
+            "src/http.rs",
+            "        let Some(lock) = gate.try_lock_isolate(&entry.sandbox_id) else {\n"
+            "            continue;\n"
+            "        };",
+            "        let lock = gate.try_lock_isolate(&entry.sandbox_id);",
+        )
+    ],
+    "a7-late-rollback": [
+        (
+            "src/http.rs",
+            "            .rollback_resume(&tenant, &principal.id, &key, &id, &lease_id)\n            .await?;",
+            "            .rollback_resume(&tenant, &principal.id, &key, &id, &lease_id)\n            .await.ok();",
+        )
+    ],
+    "a7-lost-park": [
+        (
+            "src/catalog.rs",
+            "if removed != 1 {",
+            "if false && removed != 1 {",
+        )
+    ],
+    "a7-stale-park": [
+        (
+            "src/catalog.rs",
+            "and sn.id = $3 and sn.state = 'committed'",
+            "and $3::text is not null and sn.state = 'committed'",
+        )
+    ],
+    "a7-stale-resume": [
+        (
+            "src/http.rs",
+            "let snapshot = self.db.resumed_snapshot(tenant, id, lease).await?;",
+            "let snapshot = self.db.resumed_snapshot(tenant, id, lease).await.unwrap_or_default();",
+        )
+    ],
+    "a7-generation": [
+        (
+            "src/catalog.rs",
+            "and consistency = 'stopped' and id = $3",
+            "and consistency = 'stopped' and $3::text is not null order by created_at desc limit 1",
+        )
+    ],
+    "a7-persistent-branch": [
+        (
+            "src/catalog.rs",
+            "if kind == \"persistent\" && !allow_persistent {",
+            "if false && kind == \"persistent\" && !allow_persistent {",
+        )
+    ],
+    "a7-saturated-grant": [
+        (
+            "src/http.rs",
+            "let (_iso_lock, _, _permit) = match state.admit_lifecycle(tenant, &id).await {",
+            "let (_iso_lock, _) = match state.locked_sandbox(tenant, &id).await {",
+        )
+    ],
+    "a7-saturated-snapshot": [
+        (
+            "src/http.rs",
+            "let (_lock, status, _permit) = match state.admit_lifecycle(tenant, &id).await {",
+            "let (_lock, status) = match state.locked_sandbox(tenant, &id).await {",
+        )
+    ],
+    "a7-delete-lock": [
+        ("src/http.rs", "    let lock = lock?;", "    let lock = ();"),
+    ],
+    "a7-replay-snapshot": [
+        (
+            "src/http.rs",
+            "return state.snapshot_replay(tenant, &prior).await;",
+            "return Err(Error::Conflict(\"isolate_busy\"));",
+        )
+    ],
+    "a7-replay-resume": [
+        (
+            "src/http.rs",
+            "return state.resume_replay(tenant, &id, &prior).await;",
+            "return Err(Error::Conflict(\"isolate_busy\"));",
+        )
+    ],
+    "a7-replay-park": [
+        (
+            "src/http.rs",
+            "return state.park_replay(tenant, &id, &prior).await;",
+            "return Err(Error::Conflict(\"isolate_busy\"));",
+        )
+    ],
+    "a7-grant": [
+        (
+            "src/catalog.rs",
+            "set status = 'creating', resume_approval_id = $3",
+            "set status = 'creating', resume_approval_id = $3, approval_id = $3",
+        )
+    ],
+    "a7-expired": [
+        (
+            "src/catalog.rs",
+            "if row.get::<_, i64>(0) <= now {",
+            "if false && row.get::<_, i64>(0) <= now {",
+        )
+    ],
+    "a7-consistency": [
+        (
+            "src/catalog.rs",
+            "if consistency != Consistency::Stopped {",
+            "if false && consistency != Consistency::Stopped {",
+        )
+    ],
+    "a7-foreign": [
+        (
+            "src/http.rs",
+            "let lock = self.adapter_gate.lock_isolate(id);",
+            "let lock: Result<IsolateLock> = Ok(self.adapter_gate.lock_isolate(id)?);",
+        )
+    ],
+    "a7-n1-park-cleanup": [
+        (
+            "src/http.rs",
+            "    if !destroy_guest(&state, &tenant, &id).await {",
+            "    drop(_park_lock);\n    if !destroy_guest(&state, &tenant, &id).await {",
+        )
+    ],
+    "a7-n2-tenant-mismatch": [
+        (
+            "src/http.rs",
+            "Some((owner, _)) if owner != entry.tenant =>",
+            "Some((owner, _)) if false && owner != entry.tenant =>",
+        )
+    ],
+    "a7-n2-late-destroy": [
+        ("src/http.rs", "            let _sweep_lock = lock;", "            // lock stays with the caller"),
+    ],
+    "a7-n2-not-found": [
+        (
+            "src/http.rs",
+            "        match result {\n            Ok(()) => report.destroyed += 1,",
+            "        match result {\n            Ok(()) | Err(Error::NotFound) => report.destroyed += 1,",
+        )
+    ],
+    # A7 M8: allow switching away from a still-active grant.
+    "a7-m8-approval-still-active": [
+        (
+            "src/catalog.rs",
+            "                if orig_rev.is_none() && orig_exp > now {\n"
+            "                    return Err(Error::Conflict(\"approval_still_active\"));\n"
+            "                }",
+            "                if false && orig_rev.is_none() && orig_exp > now {\n"
+            "                    return Err(Error::Conflict(\"approval_still_active\"));\n"
+            "                }",
         )
     ],
 }

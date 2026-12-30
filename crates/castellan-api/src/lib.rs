@@ -154,6 +154,9 @@ pub enum Error {
     Clock(String),
     /// The backend reported its own deadline. A 504, never a 501: the feature exists.
     Deadline(&'static str),
+    /// The API-side adapter concurrency cap is full (BUILD-MAP P7a). Returns 503 immediately
+    /// without queuing behind the blocking pool.
+    Saturated(&'static str),
     Adapter(String),
     /// A backend failure whose code the client must see. A guest whose fence failed and
     /// whose destroy then failed is still running; `adapter_failure` would hide the one fact
@@ -173,6 +176,7 @@ impl Error {
             | Error::TooLarge(c)
             | Error::Unavailable(c)
             | Error::Deadline(c)
+            | Error::Saturated(c)
             | Error::AdapterStatus(c) => c,
             Error::Clock(_) => "clock_unavailable",
             Error::NotFound => "not_found",
@@ -195,6 +199,7 @@ impl fmt::Display for Error {
             Error::Unavailable(c) => write!(f, "unavailable: {c}"),
             Error::Clock(m) => write!(f, "clock unavailable: {m}"),
             Error::Deadline(c) => write!(f, "deadline exceeded: {c}"),
+            Error::Saturated(c) => write!(f, "saturated: {c}"),
             Error::Adapter(m) => write!(f, "adapter failure: {m}"),
             Error::AdapterStatus(c) => write!(f, "adapter failure: {c}"),
         }
@@ -210,7 +215,7 @@ impl From<adapter::AdapterError> for Error {
             adapter::AdapterError::Failed(c) => Error::Adapter(c.to_string()),
             // 504, not 501: a backend that ran out of time is a timeout, not a missing
             // feature. A1's first exec timeout must not tell a client "not implemented".
-            adapter::AdapterError::DeadlineExceeded => Error::Deadline("exec_deadline"),
+            adapter::AdapterError::DeadlineExceeded(code) => Error::Deadline(code),
         }
     }
 }

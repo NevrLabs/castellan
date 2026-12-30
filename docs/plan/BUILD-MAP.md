@@ -1,6 +1,6 @@
 # Castellan build map: agent-sandbox slices A0–A8
 
-Created 2026-12-09 against [concept r0.6.6](../concept.md) §8, which stays the contract: the slice outcomes, proofs and dependencies live there, not here. This file only assigns work, names owners and records status. Every builder works in its own worktree and branch, opens a PR into `castellan/concept-r06` (stacked on PR #1), runs heavy gates on the MacBook under `~/.cache/hermes-verification.lock`, and is reviewed by a different model family before it counts as done. Nobody pushes `main`.
+Created 2026-12-09 against [concept r0.6.6](../concept.md) §8, which stays the contract: the slice outcomes, proofs and dependencies live there, not here. This file only assigns work, names owners and records status. Each builder works on a branch and needs independent review before completion. The original PR stack targeted `castellan/concept-r06`. [PR #12](https://github.com/NevrLabs/castellan/pull/12) targets `main`; by owner request its [API and microVM gates](../../.github/workflows/offline.yml) run on GitHub-hosted Ubuntu instead of the MacBook. The host stop remains in effect. Nobody pushes `main`.
 
 ## Waves
 
@@ -14,7 +14,7 @@ Created 2026-12-09 against [concept r0.6.6](../concept.md) §8, which stays the 
 | 3 | **A3** | snapshot and branch, stopped | `devin-swe` | `sonnet` | `castellan/a3-snapshot-branch` | live | waits for A2 |
 | 3 | **A5** | egress fence: rule generator and host-side harness | `devin-swe` | `neon` (fence strength) | `castellan/a5-egress-fence` | live | waits for A1, A3, A4b |
 | 3 | **A6** | MCP / toolgw adapter over the HTTP API | `deepseek` | `sonnet` | `castellan/a6-tool-surface` | live | offline half built on `deepseek` (PR #6 at head ecc93fc, stacked on PR #5: 10 MCP tools over the HTTP API, m7 header timeout + connection cap in the API crate + ADR decision 18, gate-13/gate-14 green, 11 red receipts; no castellan-api dependency — tests spawn the shipped binary); `sonnet` review 1 HOLD at ecc93fc (N1 non-UTF-8 line ends the session with exit 0, N2 unbounded line length, N3 unescaped path segments let sandbox_destroy reach tokens/approvals, N4 idempotency key is a pure function of the JSON-RPC id and collides, N5 reqwest proxy/redirect defaults can leak the bearer token, N6 accept-loop error kills the control plane, N7 shipped serve values unwitnessed; Q1-Q11 minors); fix round dispatched on `deepseek` |
-| 4 | **A7**, **A8** | park/resume; concurrency, admission, isolation checklist | `devin-swe` | `opus` for A8 | per slice | live | waits for A3, A5 |
+| 4 | **A7**, **A8** | park/resume; concurrency, admission, isolation checklist | `devin-swe` | `opus` for A8 | per slice | live | PR #12: v5 review HOLD at `aba45f5`; saturation, generation replay and late rollback regressions at `fe793c8`. Require corrected hosted gates and independent recheck. A7 owns durable restore and automatic expiry before service enablement. Live still held. |
 
 Rules for the table: one `devin-swe` lane at a time; `gpt` and `glm` are overflow only (both were rate-limited at the 2026-12-09 probe); reviewers are only dispatched for the three high-value boundaries (A0 guest channel, A4a/A4b authorisation, A5/A8 fence and isolation), other slices rely on their gate receipts. A wave starts when its dependencies' PRs are reviewed, not merely opened.
 

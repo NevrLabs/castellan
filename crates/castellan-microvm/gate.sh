@@ -1,5 +1,6 @@
 #!/bin/bash
-# Gate for castellan-microvm. Runs on the MacBook, from this host:
+# Gate for castellan-microvm. GitHub-hosted Ubuntu builds musl from the exact PR head.
+# For a MacBook cross-build under the shared lock:
 #
 #   rsync -a --delete --exclude target --exclude receipts \
 #       crates/castellan-guest/ macbook:castellan-work/castellan-guest/
@@ -16,6 +17,7 @@
 #        dev  = resolve Cargo.lock if missing, format, tests only (to watch checks fail, then pass).
 #        fmt  = resolve Cargo.lock if missing, format.
 #        red  = remove one guard at a time and prove the named test fails (red-guards.py).
+#        red-a8 = only A8 after the locked gate on the disposable PR runner.
 # After dev or fmt, copy Cargo.lock, src/, tests/ and fixtures/ back before running the gate.
 # Everything runs under the shared verification lock. Output ends with exit=<rc>.
 exec 2>&1
@@ -56,6 +58,8 @@ def sh(cmd, limit=1800):
 
 def cross():
     """One musl build. Missing toolchain is a failure, never a pass."""
+    if sys.platform == "linux":
+        return sh("cargo build --locked --release --target x86_64-unknown-linux-musl")
     if subprocess.call("command -v cargo-zigbuild >/dev/null 2>&1", shell=True) != 0:
         print("cross=SKIPPED: cargo-zigbuild not installed (this gate fails, it does not pass)", flush=True)
         return 1
@@ -75,6 +79,7 @@ STEPS = {
     "fmt": [LOCK, "cargo fmt"],
     "dev": [LOCK, "cargo fmt", "cargo test --no-fail-fast -- --nocapture"],
     "red": [LOCK, "python3 red-guards.py"],
+    "red-a8": ["python3 -B red-guards.py --a8"],
     "gate": [
         "cargo fmt --check",
         "cargo clippy --locked --all-targets -- -D warnings",
@@ -88,9 +93,8 @@ with open(os.path.expanduser("~/.cache/hermes-verification.lock")) as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
     print("mode=%s" % MODE, flush=True)
     try:
-        rc = sh("date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && "
-                "cargo-zigbuild --version 2>/dev/null; zig version 2>/dev/null; true")
-        if not rc and MODE in ("gate", "red"):
+        rc = sh("date -u && uname -sm && rustc -vV && cargo -V")
+        if not rc and MODE in ("gate", "red", "red-a8"):
             rc = sh("shasum -a 256 " + INPUTS)
         # rsync preserves the sender's mtime, which can be older than this host's build outputs
         # when the two clocks disagree; without this, a gate can pass on a stale binary. Touch every

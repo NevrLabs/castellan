@@ -47,15 +47,19 @@
 //! The adapter has its own error type: the backend's failures are not the API's vocabulary.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+use std::sync::{Mutex, mpsc};
 use std::time::Duration;
+
+use tokio::sync::oneshot;
 
 /// The backend's own failures. Mapped to [`crate::Error`] at the API edge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdapterError {
     NotFound,
     Failed(&'static str),
-    DeadlineExceeded,
+    /// Per-operation deadline code (BUILD-MAP P7a, e.g. `"create_deadline"`, `"exec_deadline"`,
+    /// `"snapshot_deadline"`).
+    DeadlineExceeded(&'static str),
 }
 
 pub type AResult<T> = std::result::Result<T, AdapterError>;
@@ -130,6 +134,15 @@ pub struct ExecOutput {
     pub truncated: bool,
 }
 
+/// One live guest entry reported by [`Adapter::inventory`], carrying both its owning tenant
+/// and sandbox ID so orphan sweeps can issue a tenant-scoped `destroy` even when the sandbox
+/// row is absent from Postgres (closes M4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InventoryEntry {
+    pub tenant: String,
+    pub sandbox_id: String,
+}
+
 pub trait Adapter: Send + Sync {
     /// Boots a fresh isolate and returns with it **running**: `ready` (before the first exec)
     /// and `running` both name a booted guest. `Ok(Created { fence_ok: false })` leaves the
@@ -147,9 +160,17 @@ pub trait Adapter: Send + Sync {
     /// Creates an isolate from a stored snapshot, with a fresh identity (A1 resets it).
     fn branch(&self, spec: &BranchSpec) -> AResult<Created>;
     fn destroy(&self, tenant: &str, sandbox_id: &str) -> AResult<()>;
+    /// Lists every guest currently present in the backend with its tenant ID (BUILD-MAP
+    /// `Inventory for a destroyed row`), used by startup and periodic orphan sweeps.
+    fn inventory(&self) -> AResult<Vec<InventoryEntry>>;
+    /// Trait-known default per-call deadline bound (BUILD-MAP P7a).
+    fn default_deadline(&self) -> Duration {
+        crate::REQUEST_TIMEOUT
+    }
 }
 
 struct Guest {
+    tenant: String,
     files: BTreeMap<String, Vec<u8>>,
     running: bool,
 }
@@ -187,6 +208,13 @@ pub struct FakeAdapter {
     /// (P7b: proves a non-quiesced capture is labelled as such and never upgraded).
     crash_capture: bool,
     delay: Duration,
+    pause: Mutex<Option<Pause>>,
+}
+
+struct Pause {
+    op: &'static str,
+    entered: oneshot::Sender<()>,
+    release: mpsc::Receiver<()>,
 }
 
 impl FakeAdapter {
@@ -221,6 +249,20 @@ impl FakeAdapter {
     pub fn panicking(mut self, ops: &[&'static str]) -> Self {
         self.panic.extend(ops.iter().copied());
         self
+    }
+
+    /// Hold the next matching call after entry, without holding the fake's state mutex.
+    pub fn pause_next(&self, op: &'static str) -> (oneshot::Receiver<()>, mpsc::Sender<()>) {
+        let (entered, ready) = oneshot::channel();
+        let (resume, release) = mpsc::channel();
+        let mut pause = self.pause.lock().unwrap();
+        assert!(pause.is_none());
+        *pause = Some(Pause {
+            op,
+            entered,
+            release,
+        });
+        (ready, resume)
     }
 
     /// Slow every call: proves the deadline can interrupt a blocking adapter call, and
@@ -283,6 +325,35 @@ impl FakeAdapter {
             .is_some_and(|g| g.running)
     }
 
+    /// Seed a running guest directly in the backend with its owning tenant (for testing
+    /// orphan-guest inventory sweeps behind a `destroyed`, `parked`, or missing catalog row).
+    pub fn seed_running_guest(&self, tenant: &str, sandbox_id: &str) {
+        self.lock().guests.insert(
+            sandbox_id.to_string(),
+            Guest {
+                tenant: tenant.to_string(),
+                files: BTreeMap::new(),
+                running: true,
+            },
+        );
+    }
+
+    fn deadline_code(op: &'static str) -> &'static str {
+        match op {
+            "create" => "create_deadline",
+            "exec" => "exec_deadline",
+            "put" => "put_deadline",
+            "get" => "get_deadline",
+            "stop" => "stop_deadline",
+            "start" => "start_deadline",
+            "snapshot" => "snapshot_deadline",
+            "branch" => "branch_deadline",
+            "destroy" => "destroy_deadline",
+            "inventory" => "inventory_deadline",
+            _ => "adapter_deadline",
+        }
+    }
+
     fn gate(&self, op: &'static str) -> AResult<()> {
         if !self.delay.is_zero() {
             std::thread::sleep(self.delay);
@@ -291,7 +362,7 @@ impl FakeAdapter {
             panic!("injected adapter panic in {op}");
         }
         if self.timeout.contains(op) {
-            return Err(AdapterError::DeadlineExceeded);
+            return Err(AdapterError::DeadlineExceeded(Self::deadline_code(op)));
         }
         if self.fail.contains(op) {
             return Err(AdapterError::Failed("injected"));
@@ -305,6 +376,14 @@ impl FakeAdapter {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(format!("{op}:{id}"));
+        let pause = self.pause.lock().unwrap().take_if(|p| p.op == op);
+        if let Some(pause) = pause {
+            let _ = pause.entered.send(());
+            pause
+                .release
+                .recv_timeout(Duration::from_secs(10))
+                .map_err(|_| AdapterError::Failed("pause not released"))?;
+        }
         self.gate(op)
     }
 
@@ -329,6 +408,7 @@ impl Adapter for FakeAdapter {
         self.lock().guests.insert(
             spec.sandbox_id.clone(),
             Guest {
+                tenant: spec.tenant.clone(),
                 files: BTreeMap::new(),
                 running: true,
             },
@@ -436,6 +516,7 @@ impl Adapter for FakeAdapter {
         state.guests.insert(
             spec.sandbox_id.clone(),
             Guest {
+                tenant: spec.tenant.clone(),
                 files,
                 // A branch boots too: `branch` returns a `Created` (§3), and its row is
                 // `ready` only in the catalog.
@@ -447,13 +528,29 @@ impl Adapter for FakeAdapter {
         })
     }
 
-    fn destroy(&self, _tenant: &str, sandbox_id: &str) -> AResult<()> {
+    fn destroy(&self, tenant: &str, sandbox_id: &str) -> AResult<()> {
         self.call("destroy", sandbox_id)?;
-        self.lock()
+        let mut st = self.lock();
+        match st.guests.get(sandbox_id) {
+            Some(g) if g.tenant == tenant => {
+                st.guests.remove(sandbox_id);
+                Ok(())
+            }
+            _ => Err(AdapterError::NotFound),
+        }
+    }
+
+    fn inventory(&self) -> AResult<Vec<InventoryEntry>> {
+        self.call("inventory", "*")?;
+        Ok(self
+            .lock()
             .guests
-            .remove(sandbox_id)
-            .map(|_| ())
-            .ok_or(AdapterError::NotFound)
+            .iter()
+            .map(|(id, g)| InventoryEntry {
+                tenant: g.tenant.clone(),
+                sandbox_id: id.clone(),
+            })
+            .collect())
     }
 }
 
