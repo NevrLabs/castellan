@@ -181,7 +181,7 @@ fn a_background_child_dies_with_the_group_after_the_leader_exits() {
     let mut c = Client::new(peer);
     let out = c
         .exec(&ExecReq {
-            argv: sh("sleep 300 & echo $!"),
+            argv: sh("sleep 30 & echo $!"),
             ..Default::default()
         })
         .unwrap();

@@ -72,8 +72,9 @@ fn assert_no_leaks(fds_before: usize, threads_before: usize) {
 struct Escapee(i32);
 
 impl Escapee {
-    fn read(path: &Path) -> Self {
-        let pid = std::fs::read_to_string(path).expect("no pid file");
+    fn read(path: &Path, exec: &impl std::fmt::Debug) -> Self {
+        let pid = std::fs::read_to_string(path)
+            .unwrap_or_else(|e| panic!("no pid file: {e}; the exec gave {exec:?}"));
         Escapee(pid.trim().parse().expect("no pid recorded"))
     }
 }
@@ -102,10 +103,10 @@ fn a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed() {
     });
 
     // Python runs one level below the leader's own child, so killing that child first would orphan
-    // it. It calls setsid, records its pid, writes one byte and then holds the stdout write end for
-    // far longer than the exec deadline.
+    // it. It calls setsid, takes a name that is not UTF-8 (Linux), records its pid, writes one byte
+    // and then holds the stdout write end for far longer than the exec deadline.
     let script = format!(
-        "(python3 -c 'import os,sys,time; os.setsid(); open(sys.argv[1],\"w\").write(str(os.getpid())); sys.stdout.write(\"x\"); sys.stdout.flush(); time.sleep(300)' {} & wait) & wait",
+        "(python3 -c 'import os,sys,time; os.setsid(); os.path.exists(\"/proc/self/comm\") and open(\"/proc/self/comm\",\"wb\").write(b\"\\xff\"); open(sys.argv[1],\"w\").write(str(os.getpid())); sys.stdout.write(\"x\"); sys.stdout.flush(); time.sleep(300)' {} & wait) & wait",
         pidfile.display()
     );
 
@@ -117,7 +118,7 @@ fn a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed() {
         ..Default::default()
     });
     let elapsed = started.elapsed();
-    let escapee = Escapee::read(&pidfile);
+    let escapee = Escapee::read(&pidfile, &out);
     let out = out.unwrap();
 
     assert!(out.timed_out, "the deadline must be reported");
@@ -187,7 +188,7 @@ fn an_escapee_whose_leader_exits_first_cannot_pin_the_exec() {
         ..Default::default()
     });
     let elapsed = started.elapsed();
-    let _escapee = Escapee::read(&pidfile);
+    let _escapee = Escapee::read(&pidfile, &out);
     let out = out.expect("a held pipe pinned the exec");
 
     assert_eq!(out.code, Some(0));

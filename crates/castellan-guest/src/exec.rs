@@ -125,7 +125,7 @@ where
 
     // Data already in the pipes survives the writers: drain it, bounded, before reporting.
     // A descendant that left the group can hold a write end open indefinitely; when the budget
-    // runs out the pipes are closed anyway, so nothing outlives `run`.
+    // runs out the pipes are closed anyway, so no descriptor outlives `run`.
     let mut drain_uncertain = false;
     let drain_deadline = Instant::now() + DRAIN_GRACE;
     while !(out.eof && err.eof) {
@@ -292,8 +292,8 @@ fn wait_ready(fds: [RawFd; 2], timeout: Duration) -> io::Result<(bool, bool)> {
 /// taken from one reading of `/proc` and killed **before** the leader dies. Killing while still
 /// walking would lose the lower levels: once a parent dies its children reparent and can no longer
 /// be attributed. The repeats catch what the leader started meanwhile. A descendant whose parent
-/// has already exited still escapes the kill; the bounded drain and the dropped pipe descriptors
-/// keep that escape from leaking anything in the agent.
+/// has already exited, or that is forked while the sweep runs, still escapes the kill; the bounded
+/// drain and the dropped pipe descriptors keep that escape from leaking anything in the agent.
 #[cfg(target_os = "linux")]
 fn sweep_descendants(root: i32) {
     use std::collections::{HashMap, HashSet};
@@ -342,9 +342,11 @@ fn proc_ppids() -> Vec<(i32, i32)> {
         else {
             continue;
         };
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        let Ok(stat) = std::fs::read(format!("/proc/{pid}/stat")) else {
             continue;
         };
+        // The process chose its own name: one that is not UTF-8 must not hide it from the sweep.
+        let stat = String::from_utf8_lossy(&stat);
         // `pid (comm) state ppid ...`: comm can contain spaces and parentheses.
         if let Some((_, rest)) = stat.rsplit_once(')') {
             let mut fields = rest.split_whitespace();

@@ -312,10 +312,18 @@ MUTATIONS = [
         60,
     ),
     (
-        "[linux] M3 the /proc sweep takes the whole tree before it kills anything",
+        "[linux] M3 the /proc sweep walks below the first level",
         "src/exec.rs",
         "        while next < tree.len() {",
         "        while next < 1 {",
+        [("escapes", "a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed")],
+        60,
+    ),
+    (
+        "[linux] M3 a process name that is not UTF-8 does not hide it from the sweep",
+        "src/exec.rs",
+        'std::fs::read(format!("/proc/{pid}/stat"))',
+        'std::fs::read_to_string(format!("/proc/{pid}/stat")).map(String::into_bytes)',
         [("escapes", "a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed")],
         60,
     ),
@@ -549,8 +557,8 @@ def main():
     if "--check" in sys.argv:
         sys.exit(check())
 
-    # A Linux-only mutation names a `cfg(target_os = "linux")` test that does not exist on the
-    # macOS gate host; the hosted Linux gate runs it. Never report a false STILL GREEN.
+    # A Linux-only mutation names a test that does not exist or cannot fail on the macOS gate host;
+    # the hosted Linux gate runs it. Never report a false STILL GREEN.
     global MUTATIONS
     if not sys.platform.startswith("linux"):
         skipped = [m for m in MUTATIONS if m[0].startswith("[linux]")]
@@ -600,9 +608,9 @@ def main():
                     print("STILL GREEN %s::%s" % (binary, test), flush=True)
                     failures.append((name, test, "still green"))
                 elif not panicked(out):
-                    # A hang or a crash is not the named assertion failing.
-                    print("NO ASSERTION %s::%s rc=%d\n%s" % (binary, test, rc, tail), flush=True)
-                    failures.append((name, test, "no failed assertion"))
+                    # A hang or a crash is not the named test failing.
+                    print("NO PANIC %s::%s rc=%d\n%s" % (binary, test, rc, tail), flush=True)
+                    failures.append((name, test, "no panic"))
                 else:
                     print(
                         "RED %s::%s rc=%d (as required)\n%s"

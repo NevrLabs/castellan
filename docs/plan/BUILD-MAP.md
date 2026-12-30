@@ -185,7 +185,7 @@ A0's offline half first runs on Linux in the hosted guest gate (O4). Concept §8
 | O7 (m5) | A put reports OK before the parent directory is fsynced after the rename; decide the durability rule for guest files (README and a code comment only today) | A3 |
 | O8 (N11, N12) | The client closes its socket when it fails (an agent serving one connection stays blocked on a half-put otherwise), and sends and receives with `MSG_DONTWAIT` instead of relying on a non-blocking flag on the caller's socket. Done as the first commit of A1's branch, not on the approved A0 head | A1 |
 | O9 (N14, N16) | The macOS 1.6 s measurement behind the non-blocking design has no committed artifact; PR #3's body still describes round 1 (52 tests, 29 mutations, the deleted EINVAL workaround) | A1 builder (artifact), supervisor (PR body) |
-| O6 (M3 residual, N6) | cgroup v2 per exec with `cgroup.kill` (until then a set-sid process whose parent has already exited survives its exec), and the decision on whether the agent runs as PID 1 (orphan reaping) | A1 |
+| O6 (M3 residual, N6) | cgroup v2 per exec with `cgroup.kill` (until then a set-sid process survives its exec if its parent has already exited or it is forked while the sweep runs), and the decision on whether the agent runs as PID 1 (orphan reaping) | A1 |
 
 ## Open items carried by A1 live half (A1 review 1)
 
