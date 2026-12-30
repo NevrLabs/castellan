@@ -409,12 +409,16 @@ impl Write for FlagClearing {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         self.0.write(buf)
     }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
 }
 
 #[cfg(target_os = "linux")]
 impl castellan_guest::client::Transport for FlagClearing {
     fn as_raw_fd(&self) -> std::os::fd::RawFd {
-        let fd = self.0.as_raw_fd();
+        let fd = AsRawFd::as_raw_fd(&self.0);
         let f = open_flags(fd);
         unsafe { libc::fcntl(fd, libc::F_SETFL, f & !libc::O_NONBLOCK) };
         fd
