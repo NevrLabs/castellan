@@ -363,9 +363,11 @@ fn stale_exec_cgroups_are_killed_and_removed_at_startup() {
 
     let base = exec::CgroupBase::open(&dir).unwrap();
     let left = base.sweep_stale();
-    reaper.join().unwrap();
+    // Before the join: with no kill the sleeper lives for 300 s and the join would hang instead
+    // of failing. A panic here drops the pid guard, which kills it.
     assert!(left.is_empty(), "stale cgroups still populated: {left:?}");
     assert!(!stale.exists(), "the stale cgroup was not removed");
+    reaper.join().unwrap();
     let _ = std::fs::remove_dir(&dir);
 }
 
