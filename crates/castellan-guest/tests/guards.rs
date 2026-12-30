@@ -429,6 +429,19 @@ impl castellan_guest::client::Transport for FlagClearing {
 #[test]
 fn a_send_after_the_flag_is_cleared_still_holds_the_deadline() {
     let (a, b) = UnixStream::pair().unwrap();
+    // A writable socket has room for a whole frame in Linux's default buffer, so no send would
+    // ever block. In this one a frame does not fit.
+    let size: libc::c_int = 16 * 1024;
+    let rc = unsafe {
+        libc::setsockopt(
+            a.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            (&size as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    assert_eq!(rc, 0, "cannot shrink the send buffer");
     let mut c = Client::with_limits(FlagClearing(a), fast());
     let (tx, rx) = std::sync::mpsc::channel();
     let h = thread::spawn(move || {
