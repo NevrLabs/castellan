@@ -285,7 +285,10 @@ fn a_command_runs_in_its_own_cgroup_and_an_orphan_dies_with_it() {
         })
         .expect("the witness exec");
     let inside = String::from_utf8_lossy(&out.stdout);
-    assert!(inside.contains("/exec-"), "the command did not run in its own cgroup: {inside}");
+    assert!(
+        inside.contains("/exec-"),
+        "the command did not run in its own cgroup: {inside}"
+    );
 
     let out = c.exec(&castellan_guest::ExecReq {
         argv: vec!["/bin/sh".into(), "-c".into(), orphan_script(&pidfile)],
@@ -294,12 +297,18 @@ fn a_command_runs_in_its_own_cgroup_and_an_orphan_dies_with_it() {
     let escapee = Escapee::read(&pidfile, &out);
     let out = out.expect("a held pipe pinned the exec");
     assert_eq!(out.code, Some(0));
-    assert!(!out.drain_uncertain, "the orphan outlived the exec: it still held the pipe");
+    assert!(
+        !out.drain_uncertain,
+        "the orphan outlived the exec: it still held the pipe"
+    );
 
     let pid = escapee.0;
     let deadline = Instant::now() + Duration::from_secs(5);
     while !gone(pid) {
-        assert!(Instant::now() < deadline, "orphan {pid} survived cgroup.kill");
+        assert!(
+            Instant::now() < deadline,
+            "orphan {pid} survived cgroup.kill"
+        );
         thread::sleep(Duration::from_millis(20));
     }
 
@@ -329,7 +338,10 @@ fn stale_exec_cgroups_are_killed_and_removed_at_startup() {
         return;
     };
     // The survivor, moved into a stale exec cgroup by its pid, as a dead agent would have left it.
-    let mut sleeper = std::process::Command::new("/bin/sleep").arg("300").spawn().unwrap();
+    let mut sleeper = std::process::Command::new("/bin/sleep")
+        .arg("300")
+        .spawn()
+        .unwrap();
     let pid = i32::try_from(sleeper.id()).unwrap();
     let _escapee = Escapee(pid);
     let stale = dir.join("exec-stale");
@@ -369,7 +381,11 @@ fn require_cgroup_refuses_exec_without_a_base() {
     let mut c = Client::new(near);
     let err = c
         .exec(&castellan_guest::ExecReq {
-            argv: vec!["/bin/sh".into(), "-c".into(), format!("echo ran > {}", marker.display())],
+            argv: vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                format!("echo ran > {}", marker.display()),
+            ],
             ..Default::default()
         })
         .unwrap_err();
