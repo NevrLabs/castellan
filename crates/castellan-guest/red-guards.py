@@ -500,10 +500,10 @@ MUTATIONS = [
         60,
     ),
     (
-        "[cgroup] O6 a stale exec cgroup is killed before it is removed",
+        "[cgroup] O6 a populated cgroup is killed until it is empty",
         "src/exec.rs",
-        "            let _ = ExecCgroup { dir: path.clone() }.kill();",
-        "            let _ = path.clone();",
+        "            let _ = self.kill();\n            std::thread::sleep(Duration::from_millis(20));",
+        "            std::thread::sleep(Duration::from_millis(20));",
         [("escapes", "stale_exec_cgroups_are_killed_and_removed_at_startup")],
         60,
     ),

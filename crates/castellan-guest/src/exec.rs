@@ -123,7 +123,7 @@ impl CgroupBase {
             if !is_exec {
                 continue;
             }
-            let _ = ExecCgroup { dir: path.clone() }.kill();
+            // `drain_and_remove` kills what is still inside, then waits for it to be reaped.
             let kept = ExecCgroup { dir: path.clone() }.drain_and_remove(CGROUP_GRACE);
             if kept == Containment::Uncertain {
                 left.push(path);
