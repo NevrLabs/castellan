@@ -46,6 +46,10 @@ proofs = {
     "a7-pending-park": ("a7_pending_park_and_resume_are_not_replays", "pending park replayed"),
     "a7-pending-resume": ("a7_pending_park_and_resume_are_not_replays", "pending resume replayed"),
     "a7-lost-snapshot": ("a7_committed_snapshot_keeps_its_key_after_a_lost_reply", "lost snapshot key"),
+    "a7-live-create": ("a7_failed_publish_spares_a_live_guest", "destroyed live create"),
+    "a7-live-branch": ("a7_failed_publish_spares_a_live_guest", "destroyed live branch"),
+    "a7-closed-attempt": ("a7_expiry_during_create_leaves_no_guest", "guest outlived its closed row"),
+    "a7-delete-replay": ("inventory_sweep_destroys_orphan_guests_behind_destroyed_rows", "destroyed replay blocked"),
 }
 
 here = Path(__file__).resolve().parent

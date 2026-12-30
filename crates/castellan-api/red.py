@@ -175,17 +175,21 @@ CASES = {
             "            Err(_) => Status::Running, // red: the row claims a running guest\n",
         )
     ],
-    # N5: the key is released by the handler, so a dropped future keeps it spent.
+    # N5: a failed attempt keeps its key spent.
     "key-release": [
         (
-            "src/http.rs",
-            "    let _ = state\n"
-            "        .db\n"
-            "        .release_key(&principal.tenant_id, &principal.id, key)\n"
-            "        .await;\n"
-            "}\n",
-            "    let _ = (key, &principal.id); // red: the failed attempt keeps its key\n"
-            "}\n",
+            "src/catalog.rs",
+            '        tx.execute(\n'
+            '            "delete from idempotency where tenant_id = $1 and resource_id = $2",\n'
+            '            &[&tenant, &id],\n'
+            '        )\n'
+            '        .await\n'
+            '        .map_err(db)?;\n'
+            '        tx.commit().await.map_err(db)?;\n'
+            '        Ok(true)\n',
+            '        // red: the failed attempt keeps its key\n'
+            '        tx.commit().await.map_err(db)?;\n'
+            '        Ok(true)\n',
         )
     ],
     # N11: startup does not reconcile a row left `snapshotting`.
@@ -359,30 +363,30 @@ CASES = {
     "compensating-destroy-create": [
         (
             "src/http.rs",
-            "        if !destroy_guest(&state, &principal.tenant_id, &id).await {\n"
-            "            eprintln!(\n"
-            "                \"castellan-api: compensating destroy failed for create {} ({e})\",\n"
-            "                id\n"
-            "            );\n"
-            "        }\n",
-            "        if false && !destroy_guest(&state, &principal.tenant_id, &id).await {\n"
-            "            eprintln!(\"red\");\n"
-            "        }\n",
+            '        if fail_attempt(&state, &principal.tenant_id, &id).await\n'
+            '            && !destroy_guest(&state, &principal.tenant_id, &id).await\n'
+            '        {\n'
+            '            eprintln!(\n'
+            '                "castellan-api: compensating destroy failed for create {} ({e})",\n'
+            '                id\n'
+            '            );\n'
+            '        }\n',
+            '        fail_attempt(&state, &principal.tenant_id, &id).await; // red\n',
         )
     ],
     # Q4(h): the compensating destroy of a branch guest is skipped.
     "compensating-destroy-branch": [
         (
             "src/http.rs",
-            "        if !destroy_guest(&state, &principal.tenant_id, &id).await {\n"
-            "            eprintln!(\n"
-            "                \"castellan-api: compensating destroy failed for branch {} ({e})\",\n"
-            "                id\n"
-            "            );\n"
-            "        }\n",
-            "        if false && !destroy_guest(&state, &principal.tenant_id, &id).await {\n"
-            "            eprintln!(\"red\");\n"
-            "        }\n",
+            '        if fail_attempt(&state, &principal.tenant_id, &id).await\n'
+            '            && !destroy_guest(&state, &principal.tenant_id, &id).await\n'
+            '        {\n'
+            '            eprintln!(\n'
+            '                "castellan-api: compensating destroy failed for branch {} ({e})",\n'
+            '                id\n'
+            '            );\n'
+            '        }\n',
+            '        fail_attempt(&state, &principal.tenant_id, &id).await; // red\n',
         )
     ],
     # Q4(d): the branch's unfenced-guest code falls back to a plain adapter failure.
@@ -759,12 +763,15 @@ CASES = {
     # R4(h): both lease-release paths.
     "lease-release-create": [
         (
-            "src/http.rs",
-            "    let _ = state\n"
-            "        .db\n"
-            "        .release_active_lease(&principal.tenant_id, id, crate::now_ms())\n"
-            "        .await;\n",
-            "    // red: a failed attempt keeps its lease\n",
+            "src/catalog.rs",
+            '        tx.execute(\n'
+            '            "update lease set released_at = $3\n'
+            '             where tenant_id = $1 and sandbox_id = $2 and released_at is null",\n'
+            '            &[&tenant, &id, &now],\n'
+            '        )\n'
+            '        .await\n'
+            '        .map_err(db)?;\n',
+            '        // red: a failed attempt keeps its lease\n',
         )
     ],
     "lease-release-destroy": [
@@ -1094,8 +1101,10 @@ CASES = {
     "a7-delete-lock": [
         (
             "src/http.rs",
-            "let (lock, status) = state.locked_sandbox(tenant, &id).await?;",
-            "let (lock, status) = ((), seen);",
+            '    let lock = match state.locked_sandbox(tenant, &id).await {\n'
+            '        Ok((_, Status::Destroyed))',
+            '    let lock = match Ok::<_, Error>(((), Status::Ready)) {\n'
+            '        Ok((_, Status::Destroyed))',
         )
     ],
     "a7-replay-snapshot": [
@@ -1267,6 +1276,62 @@ CASES = {
             '\n'
             '                   and resource_id in (select id from gone)",',
             '",',
+        )
+    ],
+    "a7-live-create": [
+        (
+            "src/http.rs",
+            '        if fail_attempt(&state, &principal.tenant_id, &id).await\n'
+            '            && !destroy_guest(&state, &principal.tenant_id, &id).await\n'
+            '        {\n'
+            '            eprintln!(\n'
+            '                "castellan-api: compensating destroy failed for create {} ({e})",\n'
+            '                id\n'
+            '            );\n'
+            '        }\n',
+            '        fail_attempt(&state, &principal.tenant_id, &id).await;\n'
+            '        if !destroy_guest(&state, &principal.tenant_id, &id).await\n'
+            '        {\n'
+            '            eprintln!(\n'
+            '                "castellan-api: compensating destroy failed for create {} ({e})",\n'
+            '                id\n'
+            '            );\n'
+            '        }\n',
+        )
+    ],
+    "a7-live-branch": [
+        (
+            "src/http.rs",
+            '        if fail_attempt(&state, &principal.tenant_id, &id).await\n'
+            '            && !destroy_guest(&state, &principal.tenant_id, &id).await\n'
+            '        {\n'
+            '            eprintln!(\n'
+            '                "castellan-api: compensating destroy failed for branch {} ({e})",\n'
+            '                id\n'
+            '            );\n'
+            '        }\n',
+            '        fail_attempt(&state, &principal.tenant_id, &id).await;\n'
+            '        if !destroy_guest(&state, &principal.tenant_id, &id).await\n'
+            '        {\n'
+            '            eprintln!(\n'
+            '                "castellan-api: compensating destroy failed for branch {} ({e})",\n'
+            '                id\n'
+            '            );\n'
+            '        }\n',
+        )
+    ],
+    "a7-closed-attempt": [
+        (
+            "src/catalog.rs",
+            'return Ok(ended.is_some());',
+            'return Ok(false && ended.is_some());',
+        )
+    ],
+    "a7-delete-replay": [
+        (
+            "src/http.rs",
+            '                Some(row) if row.status == Status::Destroyed => Ok(destroyed(&id)),\n',
+            '                Some(row) if false && row.status == Status::Destroyed => Ok(destroyed(&id)),\n',
         )
     ],
 }

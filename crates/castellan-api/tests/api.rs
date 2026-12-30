@@ -8693,6 +8693,83 @@ async fn a7_foreign_request_never_holds_the_isolate() {
     assert_eq!(foreign.0, StatusCode::NOT_FOUND);
 }
 
+/// Publish the attempt in flight and move it on, so the worker's own ready write is refused
+/// although the row is live. This models a lost reply, not a dropped connection.
+async fn publish_behind(db: &Db, client: &tokio_postgres::Client) -> String {
+    let sql = "select id from sandbox where status = 'creating'";
+    let id: String = client.query_one(sql, &[]).await.unwrap().get(0);
+    for status in [Status::Ready, Status::Running] {
+        db.set_status("t1", &id, status).await.unwrap();
+    }
+    id
+}
+
+#[tokio::test]
+async fn a7_failed_publish_spares_a_live_guest() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, db) = app_with(&url, fake.clone()).await;
+    let token = seed(&url).await.human;
+    let client = raw(&url).await;
+    let parent = id(&create(&app, &token, "parent").await.1);
+    let snap = id(&snapshot_of(&app, &token, &parent, "s", "s").await.1);
+
+    let made = || create(&app, &token, "made");
+    let (ready, release) = fake.pause_next("create");
+    let (failed, live) = tokio::join!(made(), async {
+        entered(ready).await;
+        let live = publish_behind(&db, &client).await;
+        release.send(()).unwrap();
+        live
+    });
+    assert!(fake.is_running(&live), "destroyed live create");
+    assert_eq!(failed.1["error"], "invalid_transition");
+    assert!(lease_field(&client, &live, "expires_at").await.is_some());
+    let retry = made().await;
+    assert_eq!(retry.0, StatusCode::OK);
+    assert_eq!(id(&retry.1), live);
+
+    let grant = json!({ "approval": "apr-1" });
+    let made = || branch_of(&app, &token, &snap, grant.clone(), "branched");
+    let (ready, release) = fake.pause_next("branch");
+    let (failed, live) = tokio::join!(made(), async {
+        entered(ready).await;
+        let live = publish_behind(&db, &client).await;
+        release.send(()).unwrap();
+        live
+    });
+    assert!(fake.is_running(&live), "destroyed live branch");
+    assert_eq!(failed.1["error"], "invalid_transition");
+    assert!(lease_field(&client, &live, "expires_at").await.is_some());
+    let retry = made().await;
+    assert_eq!(retry.0, StatusCode::OK);
+    assert_eq!(id(&retry.1), live);
+}
+
+#[tokio::test]
+async fn a7_expiry_during_create_leaves_no_guest() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, db) = app_with(&url, fake.clone()).await;
+    let token = seed(&url).await.human;
+    let client = raw(&url).await;
+    // The sweep finds nothing to destroy and closes the row; the guest boots after that.
+    let (ready, release) = fake.pause_next("create");
+    let (failed, closed) = tokio::join!(create(&app, &token, "k"), async {
+        entered(ready).await;
+        let expire = "update lease set expires_at = 1 where released_at is null";
+        client.batch_execute(expire).await.unwrap();
+        let report = castellan_api::http::sweep_leases(&db, fake.clone()).await;
+        release.send(()).unwrap();
+        report.unwrap().destroyed
+    });
+    assert_eq!(closed, 1);
+    let sql = "select id from sandbox where status = 'destroyed'";
+    let sb: String = client.query_one(sql, &[]).await.unwrap().get(0);
+    assert!(!fake.exists(&sb), "guest outlived its closed row");
+    assert_eq!(failed.1["error"], "invalid_transition");
+}
+
 #[tokio::test]
 async fn a7_park_refuses_crash_consistency() {
     let url = fresh_db().await;
@@ -9078,7 +9155,8 @@ async fn inventory_sweep_destroys_orphan_guests_behind_destroyed_rows() {
     let before = fake.calls();
     let path = format!("/v1/sandboxes/{sb_id}");
     let retry = request("DELETE", &path, Some(&fx.human), None, None);
-    assert_eq!(send(&app, retry).await.0, StatusCode::OK);
+    let replay = send(&app, retry).await;
+    assert_eq!(replay.0, StatusCode::OK, "destroyed replay blocked");
     assert_eq!(fake.calls(), before);
     drop(held);
     fake.seed_running_guest("t2", &sb_id);

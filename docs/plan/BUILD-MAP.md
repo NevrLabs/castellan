@@ -163,7 +163,7 @@ Sources: [A4a review 1](../reviews/2026-12-09-a4a-review-1.md), [A4a review 2](.
 
 ## Open items carried by A7 ([PR #12](https://github.com/NevrLabs/castellan/pull/12) reviews)
 
-Persistence stays off in `serve` until all three close ([ADR 0013](../adr/0013-a7-a8-park-resume-inventory-and-node-admission.md)).
+Persistence stays off in `serve` until all three close. [ADR 0013](../adr/0013-a7-a8-park-resume-inventory-and-node-admission.md) requires AE1 and AE2; this map adds AE3.
 
 | Item | What is open | Owner | Closing criterion |
 |---|---|---|---|

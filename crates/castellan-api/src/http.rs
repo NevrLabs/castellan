@@ -563,7 +563,7 @@ pub async fn sweep_leases_with(
         .await
         {
             Ok(()) | Err(Error::NotFound) => {
-                db.finish_expiry(&lease.tenant_id, &lease.id, &lease.sandbox_id, now)
+                db.finish_expiry(&lease.tenant_id, &lease.sandbox_id, now)
                     .await?;
                 report.destroyed += 1;
             }
@@ -1075,7 +1075,7 @@ async fn create_owned(
                 kind: body.kind.clone(),
                 resource_class: body.resource_class.clone(),
             };
-            create_now(state.clone(), principal.clone(), key, spec, permit).await?;
+            create_now(state.clone(), principal.clone(), spec, permit).await?;
             // The key is freed inside the task, not here: a future dropped at the deadline
             // must not spend it on a row the backend has already failed.
             let sandbox = state
@@ -1089,20 +1089,16 @@ async fn create_owned(
 }
 
 /// A failed attempt is a `failed` row, a free key and no active lease: the retry is a new
-/// attempt, not a replay of a row that already failed.
-async fn fail_attempt(state: &AppState, principal: &Principal, key: &str, id: &str) {
-    let _ = state
-        .db
-        .set_status(&principal.tenant_id, id, Status::Failed)
-        .await;
-    let _ = state
-        .db
-        .release_active_lease(&principal.tenant_id, id, crate::now_ms())
-        .await;
-    let _ = state
-        .db
-        .release_key(&principal.tenant_id, &principal.id, key)
-        .await;
+/// attempt, not a replay of a row that already failed. `true` means the attempt has ended, so
+/// its guest may be destroyed. A catalog that cannot say leaves the row to the sweeps.
+async fn fail_attempt(state: &AppState, tenant: &str, id: &str) -> bool {
+    match state.db.fail_creating(tenant, id).await {
+        Ok(ended) => ended,
+        Err(e) => {
+            eprintln!("castellan-api: could not settle the failed attempt {id}: {e}");
+            false
+        }
+    }
 }
 
 /// Kill a guest the catalog will not own. `NotFound` is success: there is nothing to kill.
@@ -1118,7 +1114,6 @@ async fn destroy_guest(state: &AppState, tenant: &str, id: &str) -> bool {
 async fn create_now(
     state: AppState,
     principal: Principal,
-    key: String,
     spec: CreateSpec,
     _permit: OwnedSemaphorePermit,
 ) -> Result<()> {
@@ -1127,7 +1122,7 @@ async fn create_now(
         // `create` returning `Err` leaves nothing running: nothing to clean up.
         Ok(created) => created.fence_ok,
         Err(e) => {
-            fail_attempt(&state, &principal, &key, &id).await;
+            fail_attempt(&state, &principal.tenant_id, &id).await;
             return Err(e);
         }
     };
@@ -1142,7 +1137,7 @@ async fn create_now(
                 id
             );
         }
-        fail_attempt(&state, &principal, &key, &id).await;
+        fail_attempt(&state, &principal.tenant_id, &id).await;
         let code = if destroyed {
             "fence_attestation_failed"
         } else {
@@ -1159,15 +1154,16 @@ async fn create_now(
         .set_status(&principal.tenant_id, &id, Status::Ready)
         .await
     {
-        // The guest exists but the catalog no longer accepts it (a destroy raced the
-        // create, or the connection died): kill the guest rather than leave it unowned.
-        if !destroy_guest(&state, &principal.tenant_id, &id).await {
+        // The catalog refused the guest or its reply was lost. Settle the row first: only an
+        // attempt that ended (failed here, or closed by expiry meanwhile) loses its guest.
+        if fail_attempt(&state, &principal.tenant_id, &id).await
+            && !destroy_guest(&state, &principal.tenant_id, &id).await
+        {
             eprintln!(
                 "castellan-api: compensating destroy failed for create {} ({e})",
                 id
             );
         }
-        fail_attempt(&state, &principal, &key, &id).await;
         return Err(e);
     }
     Ok(())
@@ -1568,7 +1564,8 @@ async fn snapshot_now(
         .commit_snapshot(&tenant, &snapshot_id, capture.consistency)
         .await
     {
-        // Nothing is published, so this is §3's failure edge: the local copy is kept and
+        // Publication is not confirmed: a retry with the same key replays a commit whose reply
+        // was lost. Either way this is §3's failure edge: the local copy is kept and
         // the sandbox stays stopped. The capture-failure exit above follows the same rule
         // (ADR 0008 decision 6): a failed snapshot never restarts the guest.
         eprintln!("castellan-api: snapshot commit failed: {e}");
@@ -1687,7 +1684,7 @@ async fn branch_owned(
                 snapshot_id: snap.id.clone(),
                 resource_class: body.resource_class.clone(),
             };
-            branch_now(state.clone(), principal.clone(), key, spec, permit).await?;
+            branch_now(state.clone(), principal.clone(), spec, permit).await?;
             // The key is freed inside the task: a dropped request future must not spend it.
             let sandbox = state
                 .db
@@ -1703,7 +1700,6 @@ async fn branch_owned(
 async fn branch_now(
     state: AppState,
     principal: Principal,
-    key: String,
     spec: BranchSpec,
     _permit: OwnedSemaphorePermit,
 ) -> Result<()> {
@@ -1711,7 +1707,7 @@ async fn branch_now(
     let fence_ok = match run_adapter(state.adapter.clone(), move |a| a.branch(&spec)).await {
         Ok(created) => created.fence_ok,
         Err(e) => {
-            fail_attempt(&state, &principal, &key, &id).await;
+            fail_attempt(&state, &principal.tenant_id, &id).await;
             return Err(e);
         }
     };
@@ -1725,7 +1721,7 @@ async fn branch_now(
                 id
             );
         }
-        fail_attempt(&state, &principal, &key, &id).await;
+        fail_attempt(&state, &principal.tenant_id, &id).await;
         let code = if destroyed {
             "fence_attestation_failed"
         } else {
@@ -1740,13 +1736,14 @@ async fn branch_now(
         .set_status(&principal.tenant_id, &id, Status::Ready)
         .await
     {
-        if !destroy_guest(&state, &principal.tenant_id, &id).await {
+        if fail_attempt(&state, &principal.tenant_id, &id).await
+            && !destroy_guest(&state, &principal.tenant_id, &id).await
+        {
             eprintln!(
                 "castellan-api: compensating destroy failed for branch {} ({e})",
                 id
             );
         }
-        fail_attempt(&state, &principal, &key, &id).await;
         return Err(e);
     }
     Ok(())
@@ -1759,16 +1756,18 @@ async fn destroy_sandbox(
 ) -> Result<Json<Value>> {
     let destroyed = |id: &str| Json(json!({ "id": id, "status": "destroyed" }));
     let tenant = &principal.tenant_id;
-    // `destroyed` is terminal, so a retry needs no lock.
-    let seen = state.db.sandbox(tenant, &id).await?;
-    let seen = seen.ok_or(Error::NotFound)?.status;
-    if seen == Status::Destroyed {
-        return Ok(destroyed(&id));
-    }
-    let (lock, status) = state.locked_sandbox(tenant, &id).await?;
-    if status == Status::Destroyed {
-        return Ok(destroyed(&id));
-    }
+    let lock = match state.locked_sandbox(tenant, &id).await {
+        Ok((_, Status::Destroyed)) => return Ok(destroyed(&id)),
+        Ok((lock, _)) => lock,
+        // `destroyed` is terminal, so it answers even while another operation holds the ID.
+        Err(busy @ Error::Conflict("isolate_busy")) => {
+            return match state.db.sandbox(tenant, &id).await? {
+                Some(row) if row.status == Status::Destroyed => Ok(destroyed(&id)),
+                _ => Err(busy),
+            };
+        }
+        Err(e) => return Err(e),
+    };
     // Bypass global saturation, not same-ID exclusion. Finish even if HTTP times out.
     tokio::spawn(async move {
         let _held = lock;
