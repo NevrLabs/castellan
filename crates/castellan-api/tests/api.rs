@@ -8917,14 +8917,14 @@ async fn a7_expiry_respects_the_isolate_lock_and_the_switch() {
     let held = state.adapter_gate.try_lock_isolate(&sb).unwrap();
     let busy = sweep_parks(&state, PASS).await.unwrap();
     assert_eq!(fake.calls(), before, "expiry ignored the isolate lock");
-    assert_eq!(busy.failed, [sb.clone()]);
+    assert_eq!(busy.failed, [sb.as_str()]);
     drop(held);
 
     let cfg = RouterConfig::default();
     let disabled = AppState::new(state.db.clone(), fake.clone(), cfg);
     let refused = sweep_parks(&disabled, PASS).await.unwrap();
     assert_eq!(fake.calls(), before, "disabled service parked");
-    assert_eq!(refused.failed, [sb.clone()]);
+    assert_eq!(refused.failed, [sb.as_str()]);
     assert_eq!(stored_status(&client, &sb).await, "ready");
 
     assert!(sweep_parks(&state, PASS).await.unwrap().failed.is_empty());
@@ -8945,7 +8945,7 @@ async fn a7_expiry_timeout_keeps_the_lock_until_the_park_ends() {
     let limit = Duration::from_millis(500);
     let sweep = castellan_api::http::sweep_parks(&state, limit);
     let (report, ()) = tokio::join!(sweep, entered(ready));
-    assert_eq!(report.unwrap().failed, [sb.clone()]);
+    assert_eq!(report.unwrap().failed, [sb.as_str()]);
     let gate = &state.adapter_gate;
     let blocked = gate.try_lock_isolate(&sb).is_none();
     release.send(()).unwrap();
