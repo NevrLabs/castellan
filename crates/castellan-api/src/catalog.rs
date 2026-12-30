@@ -955,30 +955,71 @@ impl Db {
         Ok(())
     }
 
-    /// The capture failed: nothing is published and the key is free again.
-    pub async fn discard_snapshot(&self, tenant: &str, id: &str) -> Result<()> {
+    /// The capture failed: nothing is published and its key is free again. One statement, bound
+    /// to the pending row: a commit whose reply was lost keeps both the snapshot and its key.
+    pub async fn discard_snapshot(
+        &self,
+        tenant: &str,
+        principal: &str,
+        key: &str,
+        id: &str,
+    ) -> Result<()> {
         let client = self.client.lock().await;
         client
             .execute(
-                "delete from snapshot where tenant_id = $1 and id = $2 and state = 'pending'",
-                &[&tenant, &id],
+                "with gone as (
+                   delete from snapshot
+                   where tenant_id = $1 and id = $4 and state = 'pending' returning id)
+                 delete from idempotency where tenant_id = $1 and principal_id = $2 and key = $3
+                   and resource_id in (select id from gone)",
+                &[&tenant, &principal, &key, &id],
             )
             .await
             .map_err(db)?;
         Ok(())
     }
 
-    /// A failed attempt releases its key, so a corrected retry is not a replay.
-    pub async fn release_key(&self, tenant: &str, principal: &str, key: &str) -> Result<()> {
-        let client = self.client.lock().await;
-        client
+    /// A create or branch attempt ends: `failed`, its lease released and its key freed, all or
+    /// nothing. `false` means the row is live, so a ready write whose reply was lost did land:
+    /// nothing is written, and the caller must leave the guest alone.
+    pub async fn fail_creating(&self, tenant: &str, id: &str) -> Result<bool> {
+        let now = now_ms();
+        let mut client = self.client.lock().await;
+        let tx = client.transaction().await.map_err(db)?;
+        let changed = tx
             .execute(
-                "delete from idempotency where tenant_id = $1 and principal_id = $2 and key = $3",
-                &[&tenant, &principal, &key],
+                "update sandbox set status = 'failed', updated_at = $3
+                 where tenant_id = $1 and id = $2 and status = 'creating'",
+                &[&tenant, &id, &now],
             )
             .await
             .map_err(db)?;
-        Ok(())
+        if changed != 1 {
+            let ended = tx
+                .query_opt(
+                    "select 1 from sandbox where tenant_id = $1 and id = $2
+                       and status in ('failed', 'destroyed')",
+                    &[&tenant, &id],
+                )
+                .await
+                .map_err(db)?;
+            return Ok(ended.is_some());
+        }
+        tx.execute(
+            "update lease set released_at = $3
+             where tenant_id = $1 and sandbox_id = $2 and released_at is null",
+            &[&tenant, &id, &now],
+        )
+        .await
+        .map_err(db)?;
+        tx.execute(
+            "delete from idempotency where tenant_id = $1 and resource_id = $2",
+            &[&tenant, &id],
+        )
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(true)
     }
 
     /// A branch is a create: concept §7.1 gates it, so it consumes an approval and takes a
@@ -1532,37 +1573,18 @@ impl Db {
     }
 
     /// Step two of expiry: the guest is gone, so the lease ends and the sandbox is destroyed.
-    pub async fn finish_expiry(
-        &self,
-        tenant: &str,
-        lease_id: &str,
-        sandbox_id: &str,
-        now: i64,
-    ) -> Result<()> {
+    /// On expiry, step one already revoked the lease.
+    pub async fn finish_expiry(&self, tenant: &str, sandbox_id: &str, now: i64) -> Result<()> {
         let mut client = self.client.lock().await;
         let tx = client.transaction().await.map_err(db)?;
-        tx.execute(
-            "update lease set released_at = $3, revoked_at = coalesce(revoked_at, $3)
-             where tenant_id = $1 and id = $2 and released_at is null",
-            &[&tenant, &lease_id, &now],
-        )
-        .await
-        .map_err(db)?;
         close_row(&tx, tenant, sandbox_id, now).await?;
         tx.commit().await.map_err(db)?;
         Ok(())
     }
 
-    /// Close a row whose guest is already gone (the failed-row sweep, a destroy): `destroyed`
-    /// plus the idempotency keys that still name it, so a key never points at a closed row.
-    /// `destroyed` is terminal, so nothing else would ever free them.
+    /// Close a row whose guest is already gone (the failed-row sweep, a destroy), as expiry does.
     pub async fn close_destroyed(&self, tenant: &str, id: &str) -> Result<()> {
-        let now = now_ms();
-        let mut client = self.client.lock().await;
-        let tx = client.transaction().await.map_err(db)?;
-        close_row(&tx, tenant, id, now).await?;
-        tx.commit().await.map_err(db)?;
-        Ok(())
+        self.finish_expiry(tenant, id, now_ms()).await
     }
 
     /// Every `failed` row, for the P2 sweep: a guest whose fence failed and whose destroy
@@ -1577,25 +1599,6 @@ impl Db {
             .await
             .map_err(db)?;
         Ok(rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
-    }
-
-    /// A destroy (manual or expiry) ends the sandbox's active lease, if any.
-    pub async fn release_active_lease(
-        &self,
-        tenant: &str,
-        sandbox_id: &str,
-        now: i64,
-    ) -> Result<()> {
-        let client = self.client.lock().await;
-        client
-            .execute(
-                "update lease set released_at = $3
-                 where tenant_id = $1 and sandbox_id = $2 and released_at is null",
-                &[&tenant, &sandbox_id, &now],
-            )
-            .await
-            .map_err(db)?;
-        Ok(())
     }
 
     /// One publication approval row in this tenant.
@@ -2849,12 +2852,21 @@ async fn lease_live<C: tokio_postgres::GenericClient>(
     }
 }
 
-/// Close a sandbox row whose guest is already gone: `destroyed`, plus every idempotency key
-/// that names it. A terminal row is never revisited, so its keys are freed here or never.
+/// Close a sandbox row whose guest is already gone: `destroyed`, its lease released, plus every
+/// idempotency key that names it. A terminal row is never revisited, so all three happen in one
+/// transaction or a retry would answer `destroyed` over a live lease. Sandbox before lease, the
+/// order park and resume lock them in.
 async fn close_row(tx: &Transaction<'_>, tenant: &str, id: &str, now: i64) -> Result<()> {
     tx.execute(
         "update sandbox set status = 'destroyed', updated_at = $3
          where tenant_id = $1 and id = $2 and status <> 'destroyed'",
+        &[&tenant, &id, &now],
+    )
+    .await
+    .map_err(db)?;
+    tx.execute(
+        "update lease set released_at = $3
+         where tenant_id = $1 and sandbox_id = $2 and released_at is null",
         &[&tenant, &id, &now],
     )
     .await

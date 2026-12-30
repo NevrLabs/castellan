@@ -175,17 +175,21 @@ CASES = {
             "            Err(_) => Status::Running, // red: the row claims a running guest\n",
         )
     ],
-    # N5: the key is released by the handler, so a dropped future keeps it spent.
+    # N5: a failed attempt keeps its key spent.
     "key-release": [
         (
-            "src/http.rs",
-            "    let _ = state\n"
-            "        .db\n"
-            "        .release_key(&principal.tenant_id, &principal.id, key)\n"
-            "        .await;\n"
-            "}\n",
-            "    let _ = (key, &principal.id); // red: the failed attempt keeps its key\n"
-            "}\n",
+            "src/catalog.rs",
+            '        tx.execute(\n'
+            '            "delete from idempotency where tenant_id = $1 and resource_id = $2",\n'
+            '            &[&tenant, &id],\n'
+            '        )\n'
+            '        .await\n'
+            '        .map_err(db)?;\n'
+            '        tx.commit().await.map_err(db)?;\n'
+            '        Ok(true)\n',
+            '        // red: the failed attempt keeps its key\n'
+            '        tx.commit().await.map_err(db)?;\n'
+            '        Ok(true)\n',
         )
     ],
     # N11: startup does not reconcile a row left `snapshotting`.
@@ -359,30 +363,30 @@ CASES = {
     "compensating-destroy-create": [
         (
             "src/http.rs",
-            "        if !destroy_guest(&state, &principal.tenant_id, &id).await {\n"
-            "            eprintln!(\n"
-            "                \"castellan-api: compensating destroy failed for create {} ({e})\",\n"
-            "                id\n"
-            "            );\n"
-            "        }\n",
-            "        if false && !destroy_guest(&state, &principal.tenant_id, &id).await {\n"
-            "            eprintln!(\"red\");\n"
-            "        }\n",
+            '        if fail_attempt(&state, &principal.tenant_id, &id).await\n'
+            '            && !destroy_guest(&state, &principal.tenant_id, &id).await\n'
+            '        {\n'
+            '            eprintln!(\n'
+            '                "castellan-api: compensating destroy failed for create {} ({e})",\n'
+            '                id\n'
+            '            );\n'
+            '        }\n',
+            '        fail_attempt(&state, &principal.tenant_id, &id).await; // red\n',
         )
     ],
     # Q4(h): the compensating destroy of a branch guest is skipped.
     "compensating-destroy-branch": [
         (
             "src/http.rs",
-            "        if !destroy_guest(&state, &principal.tenant_id, &id).await {\n"
-            "            eprintln!(\n"
-            "                \"castellan-api: compensating destroy failed for branch {} ({e})\",\n"
-            "                id\n"
-            "            );\n"
-            "        }\n",
-            "        if false && !destroy_guest(&state, &principal.tenant_id, &id).await {\n"
-            "            eprintln!(\"red\");\n"
-            "        }\n",
+            '        if fail_attempt(&state, &principal.tenant_id, &id).await\n'
+            '            && !destroy_guest(&state, &principal.tenant_id, &id).await\n'
+            '        {\n'
+            '            eprintln!(\n'
+            '                "castellan-api: compensating destroy failed for branch {} ({e})",\n'
+            '                id\n'
+            '            );\n'
+            '        }\n',
+            '        fail_attempt(&state, &principal.tenant_id, &id).await; // red\n',
         )
     ],
     # Q4(d): the branch's unfenced-guest code falls back to a plain adapter failure.
@@ -759,22 +763,28 @@ CASES = {
     # R4(h): both lease-release paths.
     "lease-release-create": [
         (
-            "src/http.rs",
-            "    let _ = state\n"
-            "        .db\n"
-            "        .release_active_lease(&principal.tenant_id, id, crate::now_ms())\n"
-            "        .await;\n",
-            "    // red: a failed attempt keeps its lease\n",
+            "src/catalog.rs",
+            '        tx.execute(\n'
+            '            "update lease set released_at = $3\n'
+            '             where tenant_id = $1 and sandbox_id = $2 and released_at is null",\n'
+            '            &[&tenant, &id, &now],\n'
+            '        )\n'
+            '        .await\n'
+            '        .map_err(db)?;\n',
+            '        // red: a failed attempt keeps its lease\n',
         )
     ],
     "lease-release-destroy": [
         (
-            "src/http.rs",
-            "        state\n"
-            "            .db\n"
-            "            .release_active_lease(&principal.tenant_id, &id, crate::now_ms())\n"
-            "            .await?;\n",
-            "        // red: a destroyed sandbox keeps its lease\n",
+            "src/catalog.rs",
+            '    tx.execute(\n'
+            '        "update lease set released_at = $3\n'
+            '         where tenant_id = $1 and sandbox_id = $2 and released_at is null",\n'
+            '        &[&tenant, &id, &now],\n'
+            '    )\n'
+            '    .await\n'
+            '    .map_err(db)?;\n',
+            "    // red: a destroyed sandbox keeps its lease\n",
         )
     ],
     # Note: this probe mutates the write, not the predicate — `and false` keeps the statement
@@ -1089,7 +1099,13 @@ CASES = {
         )
     ],
     "a7-delete-lock": [
-        ("src/http.rs", "    let lock = lock?;", "    let lock = ();"),
+        (
+            "src/http.rs",
+            '    let lock = match state.locked_sandbox(tenant, &id).await {\n'
+            '        Ok((_, Status::Destroyed))',
+            '    let lock = match Ok::<_, Error>(((), Status::Ready)) {\n'
+            '        Ok((_, Status::Destroyed))',
+        )
     ],
     "a7-replay-snapshot": [
         (
@@ -1136,8 +1152,9 @@ CASES = {
     "a7-foreign": [
         (
             "src/http.rs",
-            "let lock = self.adapter_gate.lock_isolate(id);",
-            "let lock: Result<IsolateLock> = Ok(self.adapter_gate.lock_isolate(id)?);",
+            '        self.db.sandbox(tenant, id).await?.ok_or(Error::NotFound)?;\n'
+            '        let lock = self.adapter_gate.lock_isolate(id)?;\n',
+            "        let lock = self.adapter_gate.lock_isolate(id)?;\n",
         )
     ],
     "a7-n1-park-cleanup": [
@@ -1174,6 +1191,156 @@ CASES = {
             "                if false && orig_rev.is_none() && orig_exp > now {\n"
             "                    return Err(Error::Conflict(\"approval_still_active\"));\n"
             "                }",
+        )
+    ],
+    # Lifecycle follow-ups to PR #12.
+    "a7-foreign-hold": [
+        (
+            "src/http.rs",
+            '        self.db.sandbox(tenant, id).await?.ok_or(Error::NotFound)?;\n'
+            '        let lock = self.adapter_gate.lock_isolate(id)?;\n',
+            '        let lock = self.adapter_gate.lock_isolate(id);\n'
+            '        self.db.sandbox(tenant, id).await?.ok_or(Error::NotFound)?;\n'
+            '        let lock = lock?;\n',
+        )
+    ],
+    "a7-start-claim": [
+        (
+            "src/http.rs",
+            '    let _permit = state.adapter_gate.capacity()?;\n'
+            '    // Claim inside the task: a snapshot that claimed the row is a 409, not a guest\n'
+            '    // started inside its capture window.\n'
+            '    if !state\n'
+            '        .db\n'
+            '        .set_status_from(&tenant, &id, Status::Stopped, Status::Running)\n'
+            '        .await?\n'
+            '    {\n'
+            '        return Err(Error::Conflict("sandbox_busy"));\n'
+            '    }\n',
+            '    // Claim inside the task: a snapshot that claimed the row is a 409, not a guest\n'
+            '    // started inside its capture window.\n'
+            '    if !state\n'
+            '        .db\n'
+            '        .set_status_from(&tenant, &id, Status::Stopped, Status::Running)\n'
+            '        .await?\n'
+            '    {\n'
+            '        return Err(Error::Conflict("sandbox_busy"));\n'
+            '    }\n'
+            '    let _permit = state.adapter_gate.capacity()?;\n',
+        )
+    ],
+    "a7-saturated-park": [
+        (
+            "src/http.rs",
+            'let (park_lock, _, _permit) = match state.admit_lifecycle(tenant, &id).await {',
+            'let (park_lock, _) = match state.locked_sandbox(tenant, &id).await {',
+        )
+    ],
+    "a7-disabled-park": [
+        (
+            "src/http.rs",
+            '    let snapshot_id = format!("sn-park-{}", crate::random_hex(8));\n'
+            '    if !state.allow_persistent {',
+            '    let snapshot_id = format!("sn-park-{}", crate::random_hex(8));\n'
+            '    if false {',
+        )
+    ],
+    "a7-disabled-resume": [
+        (
+            "src/http.rs",
+            '    // The worker owns exclusion before reservation and through publication or rollback.\n'
+            '    if !state.allow_persistent {',
+            '    // The worker owns exclusion before reservation and through publication or rollback.\n'
+            '    if false {',
+        )
+    ],
+    "a7-pending-park": [
+        (
+            "src/http.rs",
+            'self.db.check_park(tenant, id, prior).await?;',
+            'let _ = self.db.check_park(tenant, id, prior).await;',
+        )
+    ],
+    "a7-pending-resume": [
+        (
+            "src/catalog.rs",
+            "s.status in ('ready','running','stopped')\n"
+            '                   and l.id = $3',
+            "s.status in ('creating','ready','running','stopped')\n"
+            '                   and l.id = $3',
+        )
+    ],
+    "a7-lost-snapshot": [
+        (
+            "src/catalog.rs",
+            '\n'
+            '                   and resource_id in (select id from gone)",',
+            '",',
+        )
+    ],
+    "a7-live-create": [
+        (
+            "src/http.rs",
+            '        if fail_attempt(&state, &principal.tenant_id, &id).await\n'
+            '            && !destroy_guest(&state, &principal.tenant_id, &id).await\n'
+            '        {\n'
+            '            eprintln!(\n'
+            '                "castellan-api: compensating destroy failed for create {} ({e})",\n'
+            '                id\n'
+            '            );\n'
+            '        }\n',
+            '        fail_attempt(&state, &principal.tenant_id, &id).await;\n'
+            '        if !destroy_guest(&state, &principal.tenant_id, &id).await\n'
+            '        {\n'
+            '            eprintln!(\n'
+            '                "castellan-api: compensating destroy failed for create {} ({e})",\n'
+            '                id\n'
+            '            );\n'
+            '        }\n',
+        )
+    ],
+    "a7-live-branch": [
+        (
+            "src/http.rs",
+            '        if fail_attempt(&state, &principal.tenant_id, &id).await\n'
+            '            && !destroy_guest(&state, &principal.tenant_id, &id).await\n'
+            '        {\n'
+            '            eprintln!(\n'
+            '                "castellan-api: compensating destroy failed for branch {} ({e})",\n'
+            '                id\n'
+            '            );\n'
+            '        }\n',
+            '        fail_attempt(&state, &principal.tenant_id, &id).await;\n'
+            '        if !destroy_guest(&state, &principal.tenant_id, &id).await\n'
+            '        {\n'
+            '            eprintln!(\n'
+            '                "castellan-api: compensating destroy failed for branch {} ({e})",\n'
+            '                id\n'
+            '            );\n'
+            '        }\n',
+        )
+    ],
+    "a7-closed-attempt": [
+        (
+            "src/catalog.rs",
+            'return Ok(ended.is_some());',
+            'return Ok(false && ended.is_some());',
+        )
+    ],
+    "a7-unsettled-attempt": [
+        (
+            "src/http.rs",
+            '            eprintln!("castellan-api: could not settle the failed attempt {id}: {e}");\n'
+            '            false\n',
+            '            eprintln!("castellan-api: could not settle the failed attempt {id}: {e}");\n'
+            '            true\n',
+        )
+    ],
+    "a7-delete-replay": [
+        (
+            "src/http.rs",
+            '                Some(row) if row.status == Status::Destroyed => Ok(destroyed(&id)),\n',
+            '                Some(row) if false && row.status == Status::Destroyed => Ok(destroyed(&id)),\n',
         )
     ],
 }

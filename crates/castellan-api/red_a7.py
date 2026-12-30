@@ -37,6 +37,20 @@ proofs = {
     "a7-m8-approval-still-active": (
         "a7_persistent_park_resume_byte_identical_rechecks_concurrent_without_consuming_lifetime",
         "active approval override must be refused"),
+    "lease-release-destroy": ("a7_delete_closes_the_row_and_its_lease_together", "row closed without its lease"),
+    "a7-foreign-hold": ("a7_foreign_request_never_holds_the_isolate", "foreign request held the isolate"),
+    "a7-start-claim": ("a7_saturation_refuses_park_and_start_before_any_write", "start claimed first"),
+    "a7-saturated-park": ("a7_saturation_refuses_park_and_start_before_any_write", "park ignored saturation"),
+    "a7-disabled-park": ("a7_disabled_service_refuses_park_and_resume", "disabled park"),
+    "a7-disabled-resume": ("a7_disabled_service_refuses_park_and_resume", "disabled resume"),
+    "a7-pending-park": ("a7_pending_park_and_resume_are_not_replays", "pending park replayed"),
+    "a7-pending-resume": ("a7_pending_park_and_resume_are_not_replays", "pending resume replayed"),
+    "a7-lost-snapshot": ("a7_committed_snapshot_keeps_its_key_after_a_lost_reply", "lost snapshot key"),
+    "a7-live-create": ("a7_failed_publish_spares_a_live_guest", "destroyed live create"),
+    "a7-live-branch": ("a7_failed_publish_spares_a_live_guest", "destroyed live branch"),
+    "a7-closed-attempt": ("a7_expiry_during_create_leaves_no_guest", "guest outlived its closed row"),
+    "a7-unsettled-attempt": ("a7_unsettled_create_keeps_its_guest_until_expiry", "destroyed an unsettled guest"),
+    "a7-delete-replay": ("inventory_sweep_destroys_orphan_guests_behind_destroyed_rows", "destroyed replay blocked"),
 }
 
 here = Path(__file__).resolve().parent

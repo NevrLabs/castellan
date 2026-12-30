@@ -8465,6 +8465,359 @@ async fn a7_completed_replays_while_exec_holds_the_isolate() {
 }
 
 #[tokio::test]
+async fn a7_saturation_refuses_park_and_start_before_any_write() {
+    let url = fresh_db().await;
+    let db = Db::open(&url).await.unwrap();
+    let token = seed(&url).await.human;
+    let fake = Arc::new(FakeAdapter::new());
+    let cfg = RouterConfig {
+        max_adapter_inflight: 1,
+        allow_persistent: true,
+        ..Default::default()
+    };
+    let app = router_with_config(db, fake.clone(), cfg);
+    let sb = persistent(&app, &token).await;
+    let other = id(&create(&app, &token, "other").await.1);
+    let cold = id(&create(&app, &token, "cold").await.1);
+    let saved = snapshot_of(&app, &token, &cold, "s", "s").await;
+    assert_eq!(saved.0, StatusCode::CREATED);
+    assert_eq!(status_of(&app, &token, &cold).await, "stopped");
+    // The catalog refuses the claim itself, so an undone claim cannot hide.
+    let client = raw(&url).await;
+    client
+        .batch_execute(
+            "create function refuse_claim() returns trigger language plpgsql as $$
+             begin
+               if old.status = 'stopped' and new.status = 'running' then
+                 raise exception 'claimed';
+               end if;
+               return new;
+             end $$;
+             create trigger refuse_claim before update on sandbox
+               for each row execute function refuse_claim();",
+        )
+        .await
+        .unwrap();
+    let path = format!("/v1/sandboxes/{sb}/park");
+    let park = || request("POST", &path, Some(&token), None, Some("park"));
+    let (ready, release) = fake.pause_next("exec");
+    let (exec, refused) = tokio::join!(exec_ok(&app, &token, &other), async {
+        entered(ready).await;
+        let before = fake.calls();
+        let parked = send(&app, park()).await;
+        let started = start_sandbox(&app, &token, &cold).await;
+        let quiet = fake.calls() == before;
+        release.send(()).unwrap();
+        (parked, started, quiet)
+    });
+    let (parked, started, quiet) = refused;
+    assert_eq!(exec.0, StatusCode::OK);
+    let after = status_of(&app, &token, &sb).await;
+    assert_eq!(after, "ready", "park ignored saturation");
+    assert_eq!(parked.0, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(parked.1["error"], "adapter_saturated");
+    let code = &started.1["error"];
+    assert_eq!(code, "adapter_saturated", "start claimed first");
+    assert_eq!(started.0, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(quiet, "a refused request reached the adapter");
+    let pending = "select count(*) from snapshot where state = 'pending'";
+    assert_eq!(count(&client, pending).await, 0);
+    let keys = "select count(*) from idempotency where key = 'park'";
+    assert_eq!(count(&client, keys).await, 0);
+    assert!(lease_field(&client, &sb, "expires_at").await.is_some());
+
+    let thaw = "drop trigger refuse_claim on sandbox";
+    client.batch_execute(thaw).await.unwrap();
+    assert_eq!(send(&app, park()).await.0, StatusCode::OK);
+    let started = start_sandbox(&app, &token, &cold).await;
+    assert_eq!(started.0, StatusCode::OK);
+    assert!(fake.is_running(&cold));
+}
+
+#[tokio::test]
+async fn a7_disabled_service_refuses_park_and_resume() {
+    use castellan_api::http::router_and_gate_with_config;
+
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, db) = app_with(&url, fake.clone()).await;
+    let token = seed(&url).await.human;
+    let sb = persistent(&app, &token).await;
+    let cfg = RouterConfig::default();
+    let (disabled, gate) = router_and_gate_with_config(db, fake.clone(), cfg);
+    let off = "persistent_requires_a7";
+    let path = format!("/v1/sandboxes/{sb}/park");
+    let park = || request("POST", &path, Some(&token), None, Some("park"));
+
+    // Held by this router's own gate, so `isolate_busy` would mean the refusal came too late.
+    let held = gate.try_lock_isolate(&sb).unwrap();
+    let before = fake.calls();
+    let refused = send(&disabled, park()).await;
+    assert_eq!(refused.1["error"], off, "disabled park");
+    assert_eq!(refused.0, StatusCode::CONFLICT);
+    drop(held);
+    assert_eq!(send(&disabled, park()).await, refused);
+    assert_eq!(fake.calls(), before);
+    assert_eq!(send(&app, park()).await.0, StatusCode::OK);
+
+    let held = gate.try_lock_isolate(&sb).unwrap();
+    let before = fake.calls();
+    let refused = resume(&disabled, &token, &sb, "wake").await;
+    assert_eq!(refused.1["error"], off, "disabled resume");
+    assert_eq!(refused.0, StatusCode::CONFLICT);
+    drop(held);
+    let again = resume(&disabled, &token, &sb, "wake").await;
+    assert_eq!(again, refused);
+    assert_eq!(fake.calls(), before);
+    assert_eq!(resume(&app, &token, &sb, "wake").await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a7_pending_park_and_resume_are_not_replays() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, _) = app_with(&url, fake.clone()).await;
+    let token = seed(&url).await.human;
+    let sb = persistent(&app, &token).await;
+    let path = format!("/v1/sandboxes/{sb}/park");
+    let park = || request("POST", &path, Some(&token), None, Some("park"));
+    let (ready, release) = fake.pause_next("snapshot");
+    let (parked, early) = tokio::join!(send(&app, park()), async {
+        entered(ready).await;
+        let early = send(&app, park()).await;
+        release.send(()).unwrap();
+        early
+    });
+    assert_eq!(early.0, StatusCode::CONFLICT, "pending park replayed");
+    assert_eq!(early.1["error"], "park_not_current");
+    assert_eq!(parked.0, StatusCode::OK);
+    assert_eq!(send(&app, park()).await, parked);
+
+    let wake = || resume(&app, &token, &sb, "wake");
+    let (ready, release) = fake.pause_next("branch");
+    let (resumed, early) = tokio::join!(wake(), async {
+        entered(ready).await;
+        let early = wake().await;
+        release.send(()).unwrap();
+        early
+    });
+    assert_eq!(early.0, StatusCode::CONFLICT, "pending resume replayed");
+    assert_eq!(early.1["error"], "resume_not_current");
+    assert_eq!(resumed.0, StatusCode::OK);
+    assert_eq!(wake().await, resumed);
+}
+
+#[tokio::test]
+async fn a7_committed_snapshot_keeps_its_key_after_a_lost_reply() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, db) = app_with(&url, fake.clone()).await;
+    let token = seed(&url).await.human;
+    let sb = id(&create(&app, &token, "k").await.1);
+    let client = raw(&url).await;
+    // Model a lost reply: commit the reserved capture independently, so the worker's own
+    // commit is refused although the row is published.
+    let capture = || snapshot_of(&app, &token, &sb, "s", "s");
+    let (ready, release) = fake.pause_next("snapshot");
+    let (failed, snap) = tokio::join!(capture(), async {
+        entered(ready).await;
+        let sql = "select id from snapshot where state = 'pending'";
+        let snap: String = client.query_one(sql, &[]).await.unwrap().get(0);
+        let level = castellan_api::Consistency::Stopped;
+        db.commit_snapshot("t1", &snap, level).await.unwrap();
+        release.send(()).unwrap();
+        snap
+    });
+    assert_eq!(failed.1["error"], "snapshot_not_published");
+    let retry = capture().await;
+    assert_eq!(retry.0, StatusCode::OK, "lost snapshot key");
+    assert_eq!(retry.1["id"], snap);
+    assert_eq!(count(&client, "select count(*) from snapshot").await, 1);
+}
+
+#[tokio::test]
+async fn a7_delete_closes_the_row_and_its_lease_together() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, _) = app_with(&url, fake.clone()).await;
+    let token = seed(&url).await.human;
+    let sb = persistent(&app, &token).await;
+    let client = raw(&url).await;
+    client
+        .batch_execute(
+            "create function refuse_release() returns trigger language plpgsql as $$
+             begin
+               raise exception 'release refused';
+             end $$;
+             create trigger refuse_release before update on lease
+               for each row execute function refuse_release();",
+        )
+        .await
+        .unwrap();
+    let path = format!("/v1/sandboxes/{sb}");
+    let delete = || request("DELETE", &path, Some(&token), None, None);
+    let refused = send(&app, delete()).await;
+    let after = status_of(&app, &token, &sb).await;
+    assert_eq!(after, "ready", "row closed without its lease");
+    assert_eq!(refused.0, StatusCode::INTERNAL_SERVER_ERROR);
+
+    let thaw = "drop trigger refuse_release on lease";
+    client.batch_execute(thaw).await.unwrap();
+    assert_eq!(send(&app, delete()).await.0, StatusCode::OK);
+    assert_eq!(status_of(&app, &token, &sb).await, "destroyed");
+    assert_eq!(lease_field(&client, &sb, "expires_at").await, None);
+}
+
+#[tokio::test]
+async fn a7_foreign_request_never_holds_the_isolate() {
+    use castellan_api::http::router_and_gate_with_config;
+
+    let url = fresh_db().await;
+    let db = Db::open(&url).await.unwrap();
+    let fx = seed(&url).await;
+    let fake = Arc::new(FakeAdapter::new());
+    let cfg = RouterConfig::default();
+    let (app, gate) = router_and_gate_with_config(db, fake, cfg);
+    let sb = id(&create(&app, &fx.human, "k").await.1);
+    // Freeze the foreign request inside its ownership lookup.
+    let client = raw(&url).await;
+    let freeze = "begin; lock table sandbox in access exclusive mode";
+    client.batch_execute(freeze).await.unwrap();
+    let (foreign, free) = tokio::join!(exec_ok(&app, &fx.other, &sb), async {
+        wait_for_claim_blocked(&client).await;
+        let free = gate.try_lock_isolate(&sb).is_some();
+        client.batch_execute("rollback").await.unwrap();
+        free
+    });
+    assert!(free, "foreign request held the isolate");
+    assert_eq!(foreign.0, StatusCode::NOT_FOUND);
+}
+
+/// Publish the attempt in flight and move it on, so the worker's own ready write is refused
+/// although the row is live. This models a lost reply, not a dropped connection.
+async fn publish_behind(db: &Db, client: &tokio_postgres::Client) -> String {
+    let sql = "select id from sandbox where status = 'creating'";
+    let id: String = client.query_one(sql, &[]).await.unwrap().get(0);
+    for status in [Status::Ready, Status::Running] {
+        db.set_status("t1", &id, status).await.unwrap();
+    }
+    id
+}
+
+#[tokio::test]
+async fn a7_failed_publish_spares_a_live_guest() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, db) = app_with(&url, fake.clone()).await;
+    let token = seed(&url).await.human;
+    let client = raw(&url).await;
+    let parent = id(&create(&app, &token, "parent").await.1);
+    let snap = id(&snapshot_of(&app, &token, &parent, "s", "s").await.1);
+
+    let made = || create(&app, &token, "made");
+    let (ready, release) = fake.pause_next("create");
+    let (failed, live) = tokio::join!(made(), async {
+        entered(ready).await;
+        let live = publish_behind(&db, &client).await;
+        release.send(()).unwrap();
+        live
+    });
+    assert!(fake.is_running(&live), "destroyed live create");
+    assert_eq!(failed.1["error"], "invalid_transition");
+    assert!(lease_field(&client, &live, "expires_at").await.is_some());
+    let retry = made().await;
+    assert_eq!(retry.0, StatusCode::OK);
+    assert_eq!(id(&retry.1), live);
+
+    let grant = json!({ "approval": "apr-1" });
+    let made = || branch_of(&app, &token, &snap, grant.clone(), "branched");
+    let (ready, release) = fake.pause_next("branch");
+    let (failed, live) = tokio::join!(made(), async {
+        entered(ready).await;
+        let live = publish_behind(&db, &client).await;
+        release.send(()).unwrap();
+        live
+    });
+    assert!(fake.is_running(&live), "destroyed live branch");
+    assert_eq!(failed.1["error"], "invalid_transition");
+    assert!(lease_field(&client, &live, "expires_at").await.is_some());
+    let retry = made().await;
+    assert_eq!(retry.0, StatusCode::OK);
+    assert_eq!(id(&retry.1), live);
+}
+
+#[tokio::test]
+async fn a7_expiry_during_create_leaves_no_guest() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, db) = app_with(&url, fake.clone()).await;
+    let token = seed(&url).await.human;
+    let client = raw(&url).await;
+    // The sweep finds nothing to destroy and closes the row; the guest boots after that.
+    let (ready, release) = fake.pause_next("create");
+    let (failed, closed) = tokio::join!(create(&app, &token, "k"), async {
+        entered(ready).await;
+        let expire = "update lease set expires_at = 1 where released_at is null";
+        client.batch_execute(expire).await.unwrap();
+        let report = castellan_api::http::sweep_leases(&db, fake.clone()).await;
+        release.send(()).unwrap();
+        report.unwrap().destroyed
+    });
+    assert_eq!(closed, 1);
+    let sql = "select id from sandbox where status = 'destroyed'";
+    let sb: String = client.query_one(sql, &[]).await.unwrap().get(0);
+    assert!(!fake.exists(&sb), "guest outlived its closed row");
+    assert_eq!(failed.1["error"], "invalid_transition");
+}
+
+#[tokio::test]
+async fn a7_unsettled_create_keeps_its_guest_until_expiry() {
+    let url = fresh_db().await;
+    let fake = Arc::new(FakeAdapter::new());
+    let (app, db) = app_with(&url, fake.clone()).await;
+    let token = seed(&url).await.human;
+    let client = raw(&url).await;
+    // Refuse the ready write, then the lease release: `failed` is already written by then, so
+    // the row still reads `creating` only if the whole settlement rolled back.
+    client
+        .batch_execute(
+            "create function refuse() returns trigger language plpgsql as $$
+             begin
+               raise exception 'refused';
+             end $$;
+             create trigger refuse_ready before update on sandbox
+               for each row when (new.status = 'ready') execute function refuse();
+             create trigger refuse_release before update on lease
+               for each row execute function refuse();",
+        )
+        .await
+        .unwrap();
+    let failed = create(&app, &token, "k").await;
+    assert_eq!(failed.0, StatusCode::INTERNAL_SERVER_ERROR);
+    let sql = "select id from sandbox";
+    let sb: String = client.query_one(sql, &[]).await.unwrap().get(0);
+    assert!(fake.is_running(&sb), "destroyed an unsettled guest");
+    assert_eq!(stored_status(&client, &sb).await, "creating");
+    assert!(lease_field(&client, &sb, "expires_at").await.is_some());
+    let retry = create(&app, &token, "k").await;
+    assert_eq!(retry.0, StatusCode::OK);
+    assert_eq!(id(&retry.1), sb);
+
+    client
+        .batch_execute(
+            "drop trigger refuse_ready on sandbox;
+             drop trigger refuse_release on lease;
+             update lease set expires_at = 1 where released_at is null;",
+        )
+        .await
+        .unwrap();
+    let report = castellan_api::http::sweep_leases(&db, fake.clone()).await;
+    assert_eq!(report.unwrap().destroyed, 1);
+    assert!(!fake.exists(&sb));
+    assert_eq!(stored_status(&client, &sb).await, "destroyed");
+}
+
+#[tokio::test]
 async fn a7_park_refuses_crash_consistency() {
     let url = fresh_db().await;
     let fake = Arc::new(FakeAdapter::new().crashing_capture());
@@ -8849,7 +9202,8 @@ async fn inventory_sweep_destroys_orphan_guests_behind_destroyed_rows() {
     let before = fake.calls();
     let path = format!("/v1/sandboxes/{sb_id}");
     let retry = request("DELETE", &path, Some(&fx.human), None, None);
-    assert_eq!(send(&app, retry).await.0, StatusCode::OK);
+    let replay = send(&app, retry).await;
+    assert_eq!(replay.0, StatusCode::OK, "destroyed replay blocked");
     assert_eq!(fake.calls(), before);
     drop(held);
     fake.seed_running_guest("t2", &sb_id);

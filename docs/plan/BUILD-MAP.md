@@ -14,7 +14,7 @@ Created 2026-12-09 against [concept r0.6.6](../concept.md) §8, which stays the 
 | 3 | **A3** | snapshot and branch, stopped | `devin-swe` | `sonnet` | `castellan/a3-snapshot-branch` | live | waits for A2 |
 | 3 | **A5** | egress fence: rule generator and host-side harness | `devin-swe` | `neon` (fence strength) | `castellan/a5-egress-fence` | live | waits for A1, A3, A4b |
 | 3 | **A6** | MCP / toolgw adapter over the HTTP API | `deepseek` | `sonnet` | `castellan/a6-tool-surface` | live | offline half built on `deepseek` (PR #6 at head ecc93fc, stacked on PR #5: 10 MCP tools over the HTTP API, m7 header timeout + connection cap in the API crate + ADR decision 18, gate-13/gate-14 green, 11 red receipts; no castellan-api dependency — tests spawn the shipped binary); `sonnet` review 1 HOLD at ecc93fc (N1 non-UTF-8 line ends the session with exit 0, N2 unbounded line length, N3 unescaped path segments let sandbox_destroy reach tokens/approvals, N4 idempotency key is a pure function of the JSON-RPC id and collides, N5 reqwest proxy/redirect defaults can leak the bearer token, N6 accept-loop error kills the control plane, N7 shipped serve values unwitnessed; Q1-Q11 minors); fix round dispatched on `deepseek` |
-| 4 | **A7**, **A8** | park/resume; concurrency, admission, isolation checklist | `devin-swe` | `opus` for A8 | per slice | live | PR #12: v5 review HOLD at `aba45f5`; saturation, generation replay and late rollback regressions at `fe793c8`. Require corrected hosted gates and independent recheck. A7 owns durable restore and automatic expiry before service enablement. Live still held. |
+| 4 | **A7**, **A8** | park/resume; concurrency, admission, isolation checklist | `devin-swe` | `opus` for A8 | per slice | live | offline half merged ([PR #12](https://github.com/NevrLabs/castellan/pull/12), `dc9b75f`): `opus` **APPROVE** at head `1830137` with both hosted gates green (24 A7 and two A8 mutation proofs). Review minors are in a follow-up PR from `main`; items AE1-AE3 below. Live still held. |
 
 Rules for the table: one `devin-swe` lane at a time; `gpt` and `glm` are overflow only (both were rate-limited at the 2026-12-09 probe); reviewers are only dispatched for the three high-value boundaries (A0 guest channel, A4a/A4b authorisation, A5/A8 fence and isolation), other slices rely on their gate receipts. A wave starts when its dependencies' PRs are reviewed, not merely opened.
 
@@ -160,6 +160,16 @@ Supervisor decision (21:35Z, relayed as an owner grant but not an owner statemen
 | m7 | Header-read timeout and connection cap. The catalog connection is `NoTls`. Safe only because the listener is loopback-only and the DSN is env-only. | A6 builder (first non-loopback exposure) | A6 sets a hyper-util header-read timeout and a connection cap, and moves the catalog connection to TLS, before any non-loopback bind. |
 
 Sources: [A4a review 1](../reviews/2026-12-09-a4a-review-1.md), [A4a review 2](../reviews/2026-12-09-a4a-review-2.md), [A4a review 3](../reviews/2026-12-09-a4a-review-3.md).
+
+## Open items carried by A7 ([PR #12](https://github.com/NevrLabs/castellan/pull/12) reviews)
+
+Persistence stays off in `serve` until all three close. [ADR 0013](../adr/0013-a7-a8-park-resume-inventory-and-node-admission.md) requires AE1 and AE2; this map adds AE3.
+
+| Item | What is open | Owner | Closing criterion |
+|---|---|---|---|
+| AE1 | A persistent lease that expires withdraws access but nothing parks the guest. A persistent row left `creating` by a catalog failure also waits for DELETE or startup | A7 builder | The expiry sweep parks the guest and settles a stuck `creating` row, and a check fails when the sweep skips either |
+| AE2 | `FakeAdapter` keeps park bytes in process only; restore after losing the adapter is unproven | A7 live half | A parked sandbox resumes byte-identical through a fresh adapter process |
+| AE3 | The lost-reply checks publish the row independently; no check drops a real PostgreSQL connection at commit | A7 builder | A check cuts the connection around the commit and startup settles the row without destroying a committed guest |
 
 ## Open items carried by A0 (reviews 1 and 2)
 
