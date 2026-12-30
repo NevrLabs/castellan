@@ -8,6 +8,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use castellan_guest::client::Client;
 use castellan_guest::proto::{self, ErrorMsg, ExecExit, ExecReq, ProtoError, QuiesceAction};
@@ -150,8 +151,13 @@ fn deadline_kills_the_child_and_its_grandchild() {
             .unwrap()
     };
     for pid in [read_pid(&child_pid), read_pid(&grandchild_pid)] {
-        // Reaped and gone, not a zombie: the numeric pid no longer exists at all.
-        assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "pid {pid} survived");
+        // Reaped and gone, not a zombie: the numeric pid no longer exists at all. The orphans are
+        // init's to reap, so that can come a moment after the exec returns.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(Instant::now() < deadline, "pid {pid} survived");
+            thread::sleep(Duration::from_millis(20));
+        }
         assert_eq!(
             std::io::Error::last_os_error().raw_os_error(),
             Some(libc::ESRCH),
