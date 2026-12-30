@@ -3761,14 +3761,17 @@ async fn serve_sweeps_expiries_and_failed_rows_before_it_answers() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server = tokio::spawn(castellan_api::http::serve(listener, db, fake.clone()));
     tokio::time::timeout(Duration::from_secs(10), async {
-        while fake.exists("sb-failed-guest") || fake.exists("sb-expired") {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+        // The row closes after its guest is destroyed, so wait for the last step.
+        for id in ["sb-failed-guest", "sb-expired"] {
+            while stored_status(&client, id).await != "destroyed" {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
         }
     })
     .await
     .expect("serve did not sweep before answering");
-    assert_eq!(stored_status(&client, "sb-failed-guest").await, "destroyed");
-    assert_eq!(stored_status(&client, "sb-expired").await, "destroyed");
+    assert!(!fake.exists("sb-failed-guest"));
+    assert!(!fake.exists("sb-expired"));
     server.abort();
 }
 
@@ -4666,16 +4669,17 @@ async fn a_lease_that_expires_while_serving_is_revoked_and_destroyed() {
 
     // 61 s later the 60 s lease is past its expiry: the next tick revokes and destroys.
     clock.store(start + 61_000, Ordering::SeqCst);
+    let client = raw(&url).await;
     tokio::time::timeout(Duration::from_secs(10), async {
-        while fake.exists(&sandbox) {
+        // The row closes after its guest is destroyed, so wait for the last step.
+        while stored_status(&client, &sandbox).await != "destroyed" {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
     .expect("the periodic pass never destroyed the expired guest");
+    assert!(!fake.exists(&sandbox));
 
-    let client = raw(&url).await;
-    assert_eq!(stored_status(&client, &sandbox).await, "destroyed");
     let row = client
         .query_one(
             "select released_at, revoked_at from lease where sandbox_id = $1",
