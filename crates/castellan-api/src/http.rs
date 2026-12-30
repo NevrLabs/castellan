@@ -592,14 +592,23 @@ pub async fn sweep_parks(state: &AppState, deadline: Duration) -> Result<SweepRe
 }
 
 /// One expired persistent lease, settled under its isolate lock. Like the other sweeps it needs
-/// no adapter permit, so busy users cannot keep an expired guest running.
+/// no adapter permit, so a full request queue cannot refuse it.
 async fn park_expired(state: AppState, lease: ExpiredLease, now: i64) -> Result<()> {
     // With persistence off the backend may not keep a capture, so the local copy stays.
     if !state.allow_persistent {
         return Err(Error::Conflict("persistent_requires_a7"));
     }
     let (tenant, id) = (lease.tenant_id, lease.sandbox_id);
-    let lock = state.adapter_gate.lock_isolate(&id)?;
+    // Even a request the lease check refuses holds the lock for a moment. Retry for about two
+    // seconds, so a client that keeps asking cannot put the park off to the next pass each time.
+    let mut tries = 40;
+    let lock = loop {
+        match state.adapter_gate.lock_isolate(&id) {
+            Err(_) if tries > 0 => tries -= 1,
+            result => break result?,
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
     // The list is older than the lock. If this lease has ended since, a park or DELETE settled
     // the row, and a resume may have given it a new lease.
     if !state.db.revoke_lease(&tenant, &lease.id, now).await? {
@@ -611,8 +620,8 @@ async fn park_expired(state: AppState, lease: ExpiredLease, now: i64) -> Result<
         // Create, branch and resume hold the lock until they end, so nobody is working on this.
         if lease.resumed {
             state.db.rollback_resume(&tenant, &id, &lease.id).await?;
-        } else {
-            state.db.fail_creating(&tenant, &id).await?;
+        } else if !state.db.fail_creating(&tenant, &id).await? {
+            return Ok(());
         }
         // If this fails, the `failed` or orphan pass finds the guest behind its settled row.
         let _ = destroy_guest(&state, &tenant, &id).await;

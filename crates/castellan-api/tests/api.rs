@@ -8927,7 +8927,14 @@ async fn a7_expiry_respects_the_isolate_lock_and_the_switch() {
     assert_eq!(refused.failed, [sb.as_str()]);
     assert_eq!(stored_status(&client, &sb).await, "ready");
 
-    assert!(sweep_parks(&state, PASS).await.unwrap().failed.is_empty());
+    // A brief hold, like a refused request's, delays the park but does not skip it.
+    let held = state.adapter_gate.try_lock_isolate(&sb).unwrap();
+    let (report, ()) = tokio::join!(sweep_parks(&state, PASS), async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        drop(held);
+    });
+    let missed = report.unwrap().failed;
+    assert!(missed.is_empty(), "expiry gave up on a brief hold");
     assert_eq!(stored_status(&client, &sb).await, "parked");
 }
 
