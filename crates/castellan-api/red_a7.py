@@ -51,6 +51,13 @@ proofs = {
     "a7-closed-attempt": ("a7_expiry_during_create_leaves_no_guest", "guest outlived its closed row"),
     "a7-unsettled-attempt": ("a7_unsettled_create_keeps_its_guest_until_expiry", "destroyed an unsettled guest"),
     "a7-delete-replay": ("inventory_sweep_destroys_orphan_guests_behind_destroyed_rows", "destroyed replay blocked"),
+    "a7-expiry-parks": ("a7_expiry_parks_a_persistent_guest", "expiry did not park"),
+    "a7-expiry-successor": ("a7_expiry_spares_a_resumed_successor", "parked a successor lease"),
+    "a7-expiry-lock": ("a7_expiry_respects_the_isolate_lock_and_the_switch", "expiry ignored the isolate lock"),
+    "a7-expiry-disabled": ("a7_expiry_respects_the_isolate_lock_and_the_switch", "disabled service parked"),
+    "a7-expiry-late": ("a7_expiry_timeout_keeps_the_lock_until_the_park_ends", "late park lost its lock"),
+    "a7-expiry-creating": ("a7_expiry_settles_a_persistent_row_left_creating", "stuck create not settled"),
+    "a7-expiry-resumed": ("a7_expiry_settles_a_persistent_row_left_creating", "expired resume lost its park"),
 }
 
 here = Path(__file__).resolve().parent

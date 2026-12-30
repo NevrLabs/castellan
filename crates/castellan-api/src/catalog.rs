@@ -311,12 +311,16 @@ pub struct ImageRow {
     pub created_at: i64,
 }
 
-/// An active lease whose TTL has run out: the sweep revokes it, then destroys the guest.
+/// An active lease whose TTL has run out: the sweep revokes it, then destroys an ephemeral guest
+/// or parks a persistent one.
 #[derive(Debug, Clone)]
 pub struct ExpiredLease {
     pub id: String,
     pub tenant_id: String,
     pub sandbox_id: String,
+    pub created_by: String,
+    /// The isolate has a park to return to, so a `creating` row is a resume, not a create.
+    pub resumed: bool,
 }
 
 /// What one sweep did, so the caller can log a failure instead of hiding it.
@@ -324,7 +328,7 @@ pub struct ExpiredLease {
 pub struct SweepReport {
     pub seen: usize,
     pub destroyed: usize,
-    /// Sandbox ids whose guest could not be destroyed. Empty is success.
+    /// Sandbox ids whose guest could not be destroyed, or parked. Empty is success.
     pub failed: Vec<String>,
 }
 
@@ -1532,18 +1536,19 @@ impl Db {
         })
     }
 
-    /// Active leases whose TTL has run out, oldest first. The sweep revokes then destroys.
-    /// Only `ephemeral` rows: lease end never destroys a persistent isolate (§3), and A7 is
-    /// where a persistent row gets its park-then-drop path.
-    pub async fn expired_leases(&self, now: i64) -> Result<Vec<ExpiredLease>> {
+    /// Active leases of one kind whose TTL has run out, oldest first. The caller names the kind
+    /// because lease end destroys an `ephemeral` isolate and parks a `persistent` one (§3).
+    pub async fn expired_leases(&self, now: i64, kind: &str) -> Result<Vec<ExpiredLease>> {
         let client = self.client.lock().await;
         let rows = client
             .query(
-                "select l.id, l.tenant_id, l.sandbox_id from lease l
+                "select l.id, l.tenant_id, l.sandbox_id, s.created_by,
+                        s.park_snapshot_id is not null
+                 from lease l
                  join sandbox s on s.id = l.sandbox_id and s.tenant_id = l.tenant_id
-                 where l.released_at is null and l.expires_at <= $1 and s.kind = 'ephemeral'
+                 where l.released_at is null and l.expires_at <= $1 and s.kind = $2
                  order by l.expires_at, l.id",
-                &[&now],
+                &[&now, &kind],
             )
             .await
             .map_err(db)?;
@@ -1553,15 +1558,18 @@ impl Db {
                 id: r.get(0),
                 tenant_id: r.get(1),
                 sandbox_id: r.get(2),
+                created_by: r.get(3),
+                resumed: r.get(4),
             })
             .collect())
     }
 
     /// Step one of expiry: withdraw access. `released_at` stays null until the guest is
-    /// gone, so a failed destroy is retried and never looks released.
-    pub async fn revoke_lease(&self, tenant: &str, id: &str, now: i64) -> Result<()> {
+    /// gone, so a failed destroy is retried and never looks released. `false` means this exact
+    /// lease has already ended.
+    pub async fn revoke_lease(&self, tenant: &str, id: &str, now: i64) -> Result<bool> {
         let client = self.client.lock().await;
-        client
+        let changed = client
             .execute(
                 "update lease set revoked_at = coalesce(revoked_at, $3)
                  where tenant_id = $1 and id = $2 and released_at is null",
@@ -1569,7 +1577,7 @@ impl Db {
             )
             .await
             .map_err(db)?;
-        Ok(())
+        Ok(changed == 1)
     }
 
     /// Step two of expiry: the guest is gone, so the lease ends and the sandbox is destroyed.
@@ -2082,8 +2090,6 @@ impl Db {
     pub async fn rollback_park(
         &self,
         tenant: &str,
-        principal: &str,
-        key: &str,
         sandbox_id: &str,
         snapshot_id: &str,
         restore_to: Status,
@@ -2110,9 +2116,8 @@ impl Db {
         .await
         .map_err(db)?;
         tx.execute(
-            "delete from idempotency where tenant_id = $1 and principal_id = $2
-               and key = $3 and resource_id = $4",
-            &[&tenant, &principal, &key, &snapshot_id],
+            "delete from idempotency where tenant_id = $1 and resource_id = $2",
+            &[&tenant, &snapshot_id],
         )
         .await
         .map_err(db)?;
@@ -2430,8 +2435,6 @@ impl Db {
     pub async fn rollback_resume(
         &self,
         tenant: &str,
-        principal: &str,
-        key: &str,
         sandbox_id: &str,
         lease_id: &str,
     ) -> Result<()> {
@@ -2459,9 +2462,8 @@ impl Db {
         .await
         .map_err(db)?;
         tx.execute(
-            "delete from idempotency where tenant_id = $1 and principal_id = $2
-               and key = $3 and resource_id = $4",
-            &[&tenant, &principal, &key, &lease_id],
+            "delete from idempotency where tenant_id = $1 and resource_id = $2",
+            &[&tenant, &lease_id],
         )
         .await
         .map_err(db)?;

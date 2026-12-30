@@ -37,7 +37,7 @@ use tokio::sync::OwnedSemaphorePermit;
 
 use crate::adapter::{Adapter, AdapterError, BranchSpec, CreateSpec, ExecSpec, SnapshotSpec};
 use crate::auth::{self, Kind, Principal};
-use crate::catalog::{After, Db, Reserve, Revoked, SweepReport};
+use crate::catalog::{After, Db, ExpiredLease, Reserve, Revoked, SweepReport};
 use crate::{
     AGENT_TOKEN_MAX_MS, BODY_CAP, EXEC_CAP, EXEC_DEADLINE, Error, LIST_CAP, LIST_DEFAULT,
     REQUEST_TIMEOUT, Result, Status,
@@ -158,24 +158,13 @@ pub fn router_and_gate_with_config(
     adapter: Arc<dyn Adapter>,
     cfg: RouterConfig,
 ) -> (Router, Arc<AdapterGate>) {
-    let gate = Arc::new(AdapterGate::new(cfg.max_adapter_inflight));
-    let app = router_with_gate(db, adapter, gate.clone(), cfg);
-    (app, gate)
+    let state = AppState::new(db, adapter, cfg);
+    let gate = state.adapter_gate.clone();
+    (router_with_state(state, cfg.deadline), gate)
 }
 
-fn router_with_gate(
-    db: Db,
-    adapter: Arc<dyn Adapter>,
-    adapter_gate: Arc<AdapterGate>,
-    cfg: RouterConfig,
-) -> Router {
-    let state = AppState {
-        db,
-        adapter,
-        adapter_gate,
-        allow_persistent: cfg.allow_persistent,
-    };
-    let deadline = cfg.deadline;
+/// The router over an existing state, so the sweeps share its gate and its persistence switch.
+pub fn router_with_state(state: AppState, deadline: Duration) -> Router {
     let api = Router::new()
         .route("/v1/tokens", post(mint_token).get(list_tokens))
         .route("/v1/tokens/{id}", delete(revoke_token))
@@ -309,15 +298,16 @@ pub async fn serve_with(
     // Expiries are replayed before any new lease (§5.6), and a guest a dead process left
     // behind a `failed` row is destroyed by exact id before anything can ask for it. A
     // catalog that cannot be swept is not a catalog to serve from.
-    let gate = Arc::new(AdapterGate::new(DEFAULT_MAX_ADAPTER_INFLIGHT));
-    if let Err(e) = sweep_once_with_gate(&db, &adapter, &gate, REQUEST_TIMEOUT).await {
+    let cfg = RouterConfig::default();
+    let state = AppState::new(db, adapter, cfg);
+    if let Err(e) = sweep_once_with_gate(&state, REQUEST_TIMEOUT).await {
         eprintln!("castellan-api: startup sweep: {e}");
         return Err(std::io::Error::other("startup sweep failed"));
     }
-    spawn_sweep_supervisor(db.clone(), adapter.clone(), gate.clone(), period);
+    spawn_sweep_supervisor(state.clone(), period);
     serve_http(
         listener,
-        router_with_gate(db, adapter, gate, RouterConfig::default()),
+        router_with_state(state, cfg.deadline),
         header_timeout,
         max_connections,
     )
@@ -438,23 +428,24 @@ pub async fn sweep_once_with(
     adapter: &Arc<dyn Adapter>,
     deadline: Duration,
 ) -> Result<()> {
-    let gate = AdapterGate::new(DEFAULT_MAX_ADAPTER_INFLIGHT);
-    sweep_once_with_gate(db, adapter, &gate, deadline).await
+    let state = AppState::new(db.clone(), adapter.clone(), RouterConfig::default());
+    sweep_once_with_gate(&state, deadline).await
 }
 
-async fn sweep_once_with_gate(
-    db: &Db,
-    adapter: &Arc<dyn Adapter>,
-    gate: &AdapterGate,
-    deadline: Duration,
-) -> Result<()> {
+/// The whole pass over a live server's state. Parks run before the `failed` and orphan passes,
+/// which remove any guest that settling an expired row leaves behind.
+pub async fn sweep_once_with_gate(state: &AppState, deadline: Duration) -> Result<()> {
+    let (db, adapter, gate) = (&state.db, &state.adapter, &state.adapter_gate);
     let leases = sweep_leases_with(db, adapter.clone(), deadline).await;
     report(&leases, "expired lease(s) could not destroy their guest");
+    let parks = sweep_parks(state, deadline).await;
+    report(&parks, "expired persistent lease(s) not parked");
     let failed = sweep_failed_with(db, adapter.clone(), deadline).await;
     report(&failed, "failed row(s) could not destroy their guest");
     let orphans = sweep_orphan_guests_with_gate(db, adapter.clone(), gate, deadline).await;
     report(&orphans, "orphan backend guest(s) could not be destroyed");
     leases?;
+    parks?;
     failed?;
     orphans?;
     Ok(())
@@ -480,16 +471,9 @@ fn report(outcome: &Result<SweepReport>, what: &str) {
 ///
 /// The pass runs as its own task and the supervisor restarts it if it ends: a panic in one
 /// pass must not end expiry for the life of the process with no signal (N4).
-fn spawn_sweep_supervisor(
-    db: Db,
-    adapter: Arc<dyn Adapter>,
-    gate: Arc<AdapterGate>,
-    period: Duration,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(supervise(
-        move || sweep_loop(db.clone(), adapter.clone(), gate.clone(), period),
-        period,
-    ))
+fn spawn_sweep_supervisor(state: AppState, period: Duration) -> tokio::task::JoinHandle<()> {
+    let pass = move || sweep_loop(state.clone(), period);
+    tokio::spawn(supervise(pass, period))
 }
 
 /// Run `pass` for ever, restarting it whenever it ends. The pause keeps a pass that panics on
@@ -510,10 +494,10 @@ where
     }
 }
 
-async fn sweep_loop(db: Db, adapter: Arc<dyn Adapter>, gate: Arc<AdapterGate>, period: Duration) {
+async fn sweep_loop(state: AppState, period: Duration) {
     loop {
         tokio::time::sleep(period).await;
-        if let Err(e) = sweep_once_with_gate(&db, &adapter, &gate, REQUEST_TIMEOUT).await {
+        if let Err(e) = sweep_once_with_gate(&state, REQUEST_TIMEOUT).await {
             eprintln!("castellan-api: periodic sweep: {e}");
         }
     }
@@ -549,7 +533,7 @@ pub async fn sweep_leases_with(
     deadline: Duration,
 ) -> Result<SweepReport> {
     let now = db.now()?;
-    let leases = db.expired_leases(now).await?;
+    let leases = db.expired_leases(now, "ephemeral").await?;
     let mut report = SweepReport {
         seen: leases.len(),
         ..Default::default()
@@ -579,6 +563,79 @@ pub async fn sweep_leases_with(
         }
     }
     Ok(report)
+}
+
+/// Lease end for persistent isolates (§3): stop, snapshot, drop the local copy; never destroy.
+/// A failed park keeps the local copy and the open lease, so the next pass retries it. Each park
+/// is its own task and owns the isolate lock: `deadline` ends the wait, not the park.
+pub async fn sweep_parks(state: &AppState, deadline: Duration) -> Result<SweepReport> {
+    let now = state.db.now()?;
+    let leases = state.db.expired_leases(now, "persistent").await?;
+    let mut report = SweepReport {
+        seen: leases.len(),
+        ..Default::default()
+    };
+    for lease in leases {
+        let id = lease.sandbox_id.clone();
+        let park = tokio::spawn(park_expired(state.clone(), lease, now));
+        let result = match tokio::time::timeout(deadline, park).await {
+            Ok(Ok(parked)) => parked,
+            Ok(Err(e)) => Err(join(e)),
+            Err(_) => Err(Error::Deadline("park_deadline")),
+        };
+        if let Err(e) = result {
+            eprintln!("castellan-api: expired persistent {id} not parked: {e:?}");
+            report.failed.push(id);
+        }
+    }
+    Ok(report)
+}
+
+/// One expired persistent lease, settled under its isolate lock. Like the other sweeps it needs
+/// no adapter permit, so busy users cannot keep an expired guest running.
+async fn park_expired(state: AppState, lease: ExpiredLease, now: i64) -> Result<()> {
+    // With persistence off the backend may not keep a capture, so the local copy stays.
+    if !state.allow_persistent {
+        return Err(Error::Conflict("persistent_requires_a7"));
+    }
+    let (tenant, id) = (lease.tenant_id, lease.sandbox_id);
+    let lock = state.adapter_gate.lock_isolate(&id)?;
+    // The list is older than the lock. If this lease has ended since, a park or DELETE settled
+    // the row, and a resume may have given it a new lease.
+    if !state.db.revoke_lease(&tenant, &lease.id, now).await? {
+        return Ok(());
+    }
+    let row = state.db.sandbox(&tenant, &id).await?;
+    let status = row.ok_or(Error::NotFound)?.status;
+    if status == Status::Creating {
+        // Create, branch and resume hold the lock until they end, so nobody is working on this.
+        if lease.resumed {
+            state.db.rollback_resume(&tenant, &id, &lease.id).await?;
+        } else {
+            state.db.fail_creating(&tenant, &id).await?;
+        }
+        // If this fails, the `failed` or orphan pass finds the guest behind its settled row.
+        let _ = destroy_guest(&state, &tenant, &id).await;
+        return Ok(());
+    }
+    let snapshot_id = format!("sn-park-{}", crate::random_hex(8));
+    // No request owns this park, so its key is the new snapshot id, which no caller can know.
+    let reserved = state
+        .db
+        .reserve_park(
+            &tenant,
+            &lease.created_by,
+            &snapshot_id,
+            "expiry",
+            &lease.id,
+            &id,
+            &snapshot_id,
+        )
+        .await?;
+    let (Reserve::New, prior_status) = reserved else {
+        return Err(Error::Conflict("idempotency_race"));
+    };
+    park_now(state, tenant, id, snapshot_id, prior_status, lock).await
 }
 
 /// P2 sweep: every `failed` row's guest is destroyed by exact id. `NotFound` is success —
@@ -775,6 +832,15 @@ async fn unknown() -> (StatusCode, Json<Value>) {
 }
 
 impl AppState {
+    pub fn new(db: Db, adapter: Arc<dyn Adapter>, cfg: RouterConfig) -> Self {
+        Self {
+            db,
+            adapter,
+            adapter_gate: Arc::new(AdapterGate::new(cfg.max_adapter_inflight)),
+            allow_persistent: cfg.allow_persistent,
+        }
+    }
+
     // Prove ownership before touching the lock: a foreign caller must neither see contention
     // nor cause it. Then read the status again, because only a read under the lock is current.
     async fn locked_sandbox(&self, tenant: &str, id: &str) -> Result<(IsolateLock, Status)> {
@@ -1090,8 +1156,7 @@ async fn create_owned(
 
 /// A failed attempt is a `failed` row, a free key and no active lease: the retry is a new
 /// attempt, not a replay of a row that already failed. `true` means the attempt has ended, so
-/// its guest may be destroyed. If the catalog cannot say, the guest stays: an ephemeral row waits
-/// for lease expiry, a persistent one for DELETE or startup.
+/// its guest may be destroyed. If the catalog cannot say, the guest stays until lease expiry.
 async fn fail_attempt(state: &AppState, tenant: &str, id: &str) -> bool {
     match state.db.fail_creating(tenant, id).await {
         Ok(ended) => ended,
@@ -1847,8 +1912,7 @@ async fn park_owned(
         Reserve::New => {
             park_now(
                 state,
-                principal,
-                key,
+                principal.tenant_id,
                 id.clone(),
                 snapshot_id.clone(),
                 prior_status,
@@ -1866,26 +1930,17 @@ async fn park_owned(
 
 async fn park_now(
     state: AppState,
-    principal: Principal,
-    key: String,
+    tenant: String,
     id: String,
     snapshot_id: String,
     prior_status: Status,
     _park_lock: IsolateLock,
 ) -> Result<()> {
-    let tenant = principal.tenant_id.clone();
     let (t, i) = (tenant.clone(), id.clone());
     if let Err(e) = run_adapter(state.adapter.clone(), move |a| a.stop(&t, &i)).await {
         let _ = state
             .db
-            .rollback_park(
-                &tenant,
-                &principal.id,
-                &key,
-                &id,
-                &snapshot_id,
-                prior_status,
-            )
+            .rollback_park(&tenant, &id, &snapshot_id, prior_status)
             .await;
         return Err(e);
     }
@@ -1900,14 +1955,7 @@ async fn park_now(
         Err(e) => {
             let _ = state
                 .db
-                .rollback_park(
-                    &tenant,
-                    &principal.id,
-                    &key,
-                    &id,
-                    &snapshot_id,
-                    Status::Stopped,
-                )
+                .rollback_park(&tenant, &id, &snapshot_id, Status::Stopped)
                 .await;
             return Err(e);
         }
@@ -1919,14 +1967,7 @@ async fn park_now(
     {
         let _ = state
             .db
-            .rollback_park(
-                &tenant,
-                &principal.id,
-                &key,
-                &id,
-                &snapshot_id,
-                Status::Stopped,
-            )
+            .rollback_park(&tenant, &id, &snapshot_id, Status::Stopped)
             .await;
         return Err(e);
     }
@@ -2009,7 +2050,8 @@ async fn resume_owned(
                 snapshot_id: snapshot_id.clone(),
                 resource_class,
             };
-            let boot = resume_now(state, principal, key, id.clone(), lease_id.clone(), spec);
+            let tenant = principal.tenant_id;
+            let boot = resume_now(state, tenant, id.clone(), lease_id.clone(), spec);
             boot.await?;
             Ok((
                 StatusCode::OK,
@@ -2027,29 +2069,21 @@ async fn resume_owned(
 
 async fn resume_now(
     state: AppState,
-    principal: Principal,
-    key: String,
+    tenant: String,
     id: String,
     lease_id: String,
     spec: BranchSpec,
 ) -> Result<()> {
-    let tenant = principal.tenant_id.clone();
     let fence_ok = match run_adapter(state.adapter.clone(), move |a| a.branch(&spec)).await {
         Ok(created) => created.fence_ok,
         Err(e) => {
-            let _ = state
-                .db
-                .rollback_resume(&tenant, &principal.id, &key, &id, &lease_id)
-                .await;
+            let _ = state.db.rollback_resume(&tenant, &id, &lease_id).await;
             return Err(e);
         }
     };
     if !fence_ok {
         let destroyed = destroy_guest(&state, &tenant, &id).await;
-        let _ = state
-            .db
-            .rollback_resume(&tenant, &principal.id, &key, &id, &lease_id)
-            .await;
+        let _ = state.db.rollback_resume(&tenant, &id, &lease_id).await;
         let code = if destroyed {
             "fence_attestation_failed"
         } else {
@@ -2060,10 +2094,7 @@ async fn resume_now(
     if let Err(e) = state.db.commit_resume(&tenant, &id, &lease_id).await {
         // A lost COMMIT reply is not proof that the ready write failed. Claim
         // rollback for this exact lease before touching the guest, or leave it alone.
-        state
-            .db
-            .rollback_resume(&tenant, &principal.id, &key, &id, &lease_id)
-            .await?;
+        state.db.rollback_resume(&tenant, &id, &lease_id).await?;
         let _ = destroy_guest(&state, &tenant, &id).await;
         return Err(e);
     }
