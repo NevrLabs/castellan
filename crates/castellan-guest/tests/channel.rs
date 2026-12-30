@@ -73,6 +73,21 @@ fn read_error(s: &mut UnixStream) -> ErrorMsg {
     ErrorMsg::decode(&f.payload).unwrap()
 }
 
+/// Reaped and gone, not a zombie: the numeric pid no longer exists at all. An orphan is init's to
+/// reap, so that can come a moment after the exec returns.
+fn assert_gone(pid: i32) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        assert!(Instant::now() < deadline, "pid {pid} survived");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::ESRCH),
+        "pid {pid} is not gone"
+    );
+}
+
 #[test]
 fn exec_streams_stdout_with_env_and_cwd() {
     let (peer, srv) = pair(Arc::new(Fake::default()));
@@ -151,22 +166,31 @@ fn deadline_kills_the_child_and_its_grandchild() {
             .unwrap()
     };
     for pid in [read_pid(&child_pid), read_pid(&grandchild_pid)] {
-        // Reaped and gone, not a zombie: the numeric pid no longer exists at all. The orphans are
-        // init's to reap, so that can come a moment after the exec returns.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while unsafe { libc::kill(pid, 0) } == 0 {
-            assert!(Instant::now() < deadline, "pid {pid} survived");
-            thread::sleep(Duration::from_millis(20));
-        }
-        assert_eq!(
-            std::io::Error::last_os_error().raw_os_error(),
-            Some(libc::ESRCH),
-            "pid {pid} is not gone"
-        );
+        assert_gone(pid);
     }
     drop(c);
     srv.join().unwrap();
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The leader has already exited, so the `/proc` sweep cannot trace its child: only the group kill
+/// can reach it.
+#[test]
+fn a_background_child_dies_with_the_group_after_the_leader_exits() {
+    let (peer, srv) = pair(Arc::new(Fake::default()));
+    let mut c = Client::new(peer);
+    let out = c
+        .exec(&ExecReq {
+            argv: sh("sleep 30 & echo $!"),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(out.code, Some(0));
+    assert!(!out.drain_uncertain, "a group member kept the pipe");
+    let pid = String::from_utf8(out.stdout).unwrap();
+    assert_gone(pid.trim().parse().unwrap());
+    drop(c);
+    srv.join().unwrap();
 }
 
 #[test]
