@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """M4 red receipt: remove one guard at a time, prove the named test fails, restore.
 
-Run by `gate.sh red` on the MacBook, inside the shared verification lock. Every mutation is a
+Run by `gate.sh red` on the disposable PR runner, after the green gate. Every mutation is a
 single exact string replacement; `--check` verifies each string occurs exactly once without
 building anything (safe to run on the editing host).
 """
@@ -300,8 +300,16 @@ MUTATIONS = [
         "src/exec.rs",
         "        if now >= drain_deadline {\n            drain_uncertain = true;\n            break;\n        }",
         "        if false && now >= drain_deadline {\n            drain_uncertain = true;\n            break;\n        }",
-        [("escapes", "a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed")],
+        [("escapes", "an_escapee_whose_leader_exits_first_cannot_pin_the_exec")],
         90,
+    ),
+    (
+        "[linux] M3 the /proc sweep kills a descendant that left the group",
+        "src/exec.rs",
+        "    group.sweep_descendants();\n    group.kill();",
+        "    group.kill();",
+        [("escapes", "a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed")],
+        60,
     ),
     (
         "N1 a pipe at EOF is removed from the poll set",
@@ -412,18 +420,16 @@ MUTATIONS = [
         90,
     ),
     (
-        "O8 (N12) the client re-asserts O_NONBLOCK, so a cleared flag cannot lose the bound",
+        "O8 (N12) the client sets O_NONBLOCK itself while it works",
         "src/client.rs",
         "            Ok(f) => set_flags(fd, f | libc::O_NONBLOCK).map_err(|e| self.fault(ProtoError::Io(e))),",
         "            Ok(f) => {\n"
         "                let _ = f;\n"
         "                Ok(())\n"
         "            }",
-        [(
-            "guards",
-            "a_flag_cleared_behind_the_client_does_not_lose_the_write_bound",
-        )],
-        90,
+        # On Linux `MSG_DONTWAIT` alone keeps the write bound, so the flag is checked directly.
+        [("guards", "the_client_restores_the_flags_the_socket_arrived_with")],
+        60,
     ),
     (
         "O8 (N12) into_inner hands the socket back with the flags it arrived with",
@@ -474,6 +480,18 @@ def listed(binary):
     return names
 
 
+def build():
+    """Compile first, so a test's timeout measures a hang and never a slow build."""
+    p = subprocess.run(
+        ["cargo", "test", "--locked", "--tests", "--no-run"],
+        cwd=ROOT,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    return p.returncode, p.stdout
+
+
 def run(binary, test, timeout):
     cmd = ["cargo", "test", "--locked", "--test", binary, "--", "--exact", test]
     p = subprocess.Popen(
@@ -517,9 +535,8 @@ def main():
                   % (len(skipped), sys.platform), flush=True)
 
     print("building the test binaries", flush=True)
-    rc, out = run("guards", "no_such_test_just_build", 600)
-    # `cargo test` builds before it filters; a "0 filtered out" run is fine.
-    if "error" in out and ("error[E" in out or "could not compile" in out):
+    rc, out = build()
+    if rc:
         print(out)
         print("red-guards: the tree does not build")
         return 1
@@ -546,15 +563,17 @@ def main():
         print("\n== %s" % name, flush=True)
         try:
             open(full, "w", encoding="utf-8").write(original.replace(old, new, 1))
+            rc, out = build()
+            if rc:
+                print("INVALID (does not compile)\n%s" % out[-2000:], flush=True)
+                failures.append((name, "build", "compile error"))
+                continue
             for binary, test in tests:
                 rc, out = run(binary, test, timeout)
                 tail = "\n".join(out.strip().splitlines()[-3:])
                 if rc == 0:
                     print("STILL GREEN %s::%s" % (binary, test), flush=True)
                     failures.append((name, test, "still green"))
-                elif "error[E" in out or "could not compile" in out:
-                    print("INVALID (does not compile) %s::%s\n%s" % (binary, test, tail), flush=True)
-                    failures.append((name, test, "compile error"))
                 else:
                     print(
                         "RED %s::%s rc=%d (as required)\n%s"
@@ -567,7 +586,7 @@ def main():
     # Rebuild from the restored sources: a restored file whose mtime ties a build output can
     # otherwise leave the next run executing a mutated object file.
     print("\nrebuilding from the restored sources", flush=True)
-    run("guards", "no_such_test_just_build", 600)
+    build()
 
     print("\nred-guards: %d mutations, %d failures" % (len(MUTATIONS), len(failures)))
     for name, test, why in failures:

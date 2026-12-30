@@ -5,8 +5,8 @@ to it over one byte stream (AF_VSOCK on Linux; any `Read + Write` in tests). Con
 [`docs/concept.md`](../../docs/concept.md) §3 (object model), §4.2 (backend), §6 (adapters), §7.1
 (bounded exec), §8 row A0, §9 (hostile guest). Port inventory row S4 — bounded child I/O only.
 
-**This is the offline half.** No microVM is booted, no rootfs is assembled, and nothing here has
-run on Linux yet. What runs today is the whole protocol, in one process, over a socketpair.
+**This is the offline half.** No microVM is booted and no rootfs is assembled. What runs, on
+GitHub-hosted Linux, is the whole protocol, in one process, over a socketpair.
 
 ## Layout
 
@@ -100,9 +100,10 @@ otherwise stay blocked mid-put with its temp file open.
   `ppid = 1` and is never attributed, however slowly it daemonised. A `daemon(3)` double fork and
   `setsid cmd &` followed by a normal leader exit are both outside the sweep. There is also a
   pid-reuse window between reading `/proc` and signalling. The real fix is one cgroup v2 per exec
-  killed with `cgroup.kill`, and a Linux test case where the leader exits first; both are A1 entry
-  criteria. The bounded drain and the dropped pipe descriptors still stop the escape from leaking
-  an agent descriptor or thread.
+  killed with `cgroup.kill`, an A1 entry criterion.
+  `an_escapee_whose_leader_exits_first_cannot_pin_the_exec` covers what holds today: the bounded
+  drain and the dropped pipe descriptors still stop the escape from leaking an agent descriptor or
+  thread.
 - **PID 1 question (open item for A1):** if `castellan-agent` is PID 1 in the A2 image, every
   orphan reparents to it and nothing in the agent reaps pids it did not spawn, so zombies
   accumulate. Either the image runs a minimal init or the agent grows an orphan reaper; A1 decides.
@@ -147,7 +148,9 @@ served over the wire, and unit-tested. A refusal carries a wire code, so "not wi
 
 ## Gate
 
-Builds and tests run on the MacBook under the shared verification lock, never on the editing host:
+Builds and tests never run on the editing host. [The PR workflow](../../.github/workflows/offline.yml)
+runs `gate`, then `red`, on GitHub-hosted Ubuntu from the exact PR head. To use the MacBook instead,
+under the shared verification lock:
 
 ```bash
 rsync -a --delete --exclude target --exclude receipts \
@@ -157,16 +160,17 @@ ssh macbook 'bash -s -- gate' < crates/castellan-guest/gate.sh \
 ```
 
 `gate` = `fmt --check`, `clippy --all-targets -D warnings`, the tests, then
-`cargo zigbuild --target x86_64-unknown-linux-musl` (aarch64 is the fallback). A skipped cross
+an `x86_64-unknown-linux-musl` release build. On macOS that goes through `cargo zigbuild`,
+and an aarch64 build is accepted if x86_64 fails, so only the hosted gate proves x86_64. A skipped cross
 build **fails** the gate. `dev` skips clippy and formats; `red` runs `red-guards.py`, which
 removes one guard at a time and shows the test that names it fail. Receipts: `receipts/gate.log`,
 `receipts/red.log` (the original stub-first run) and `receipts/red-guards.log` (one mutation per
-guard).
+guard) are from macOS; the workflow uploads the Linux logs as `guest-<sha>`.
 
-One mutation is marked `[linux]`: it removes `MSG_DONTWAIT` alone from the send, keeping the
-`O_NONBLOCK` re-assert, and only `a_send_after_the_flag_is_cleared_still_holds_the_deadline`
-(`cfg(target_os = "linux")`) can prove it. The gate host is macOS, where that test does not exist,
-so the receipt prints it as **skipped**, never as green; running it is A1 live item L1.
+Two mutations are marked `[linux]` and print as **skipped** on macOS, never as green. One removes
+`MSG_DONTWAIT` alone from the send, which only
+`a_send_after_the_flag_is_cleared_still_holds_the_deadline` can prove. The other removes the `/proc`
+sweep, which macOS does not have.
 
 ## Not in this slice
 

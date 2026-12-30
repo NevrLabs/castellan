@@ -393,7 +393,7 @@ fn a_flag_cleared_behind_the_client_does_not_lose_the_write_bound() {
 /// O8 (N12) on Linux: the flag is cleared in `as_raw_fd`, i.e. after `ready()` and immediately
 /// before the send, so only `MSG_DONTWAIT` can bound the write. macOS ignores `MSG_DONTWAIT` for an
 /// AF_UNIX send (`probe-msg-dontwait.py`, `receipts/msg-dontwait-macos.log`), so this runs on Linux
-/// only; A1's live run (BUILD-MAP L1) is where it is proven.
+/// only.
 #[cfg(target_os = "linux")]
 struct FlagClearing(UnixStream);
 
@@ -409,12 +409,16 @@ impl Write for FlagClearing {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         self.0.write(buf)
     }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
 }
 
 #[cfg(target_os = "linux")]
 impl castellan_guest::client::Transport for FlagClearing {
     fn as_raw_fd(&self) -> std::os::fd::RawFd {
-        let fd = self.0.as_raw_fd();
+        let fd = AsRawFd::as_raw_fd(&self.0);
         let f = open_flags(fd);
         unsafe { libc::fcntl(fd, libc::F_SETFL, f & !libc::O_NONBLOCK) };
         fd
@@ -425,6 +429,19 @@ impl castellan_guest::client::Transport for FlagClearing {
 #[test]
 fn a_send_after_the_flag_is_cleared_still_holds_the_deadline() {
     let (a, b) = UnixStream::pair().unwrap();
+    // A writable socket has room for a whole frame in Linux's default buffer, so no send would
+    // ever block. In this one a frame does not fit.
+    let size: libc::c_int = 16 * 1024;
+    let rc = unsafe {
+        libc::setsockopt(
+            a.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            (&size as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    assert_eq!(rc, 0, "cannot shrink the send buffer");
     let mut c = Client::with_limits(FlagClearing(a), fast());
     let (tx, rx) = std::sync::mpsc::channel();
     let h = thread::spawn(move || {

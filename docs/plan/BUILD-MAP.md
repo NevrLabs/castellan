@@ -1,6 +1,6 @@
 # Castellan build map: agent-sandbox slices A0–A8
 
-Created 2026-12-09 against [concept r0.6.6](../concept.md) §8, which stays the contract: the slice outcomes, proofs and dependencies live there, not here. This file only assigns work, names owners and records status. Each builder works on a branch and needs independent review before completion. The original PR stack targeted `castellan/concept-r06`. [PR #12](https://github.com/NevrLabs/castellan/pull/12) targets `main`; by owner request its [API and microVM gates](../../.github/workflows/offline.yml) run on GitHub-hosted Ubuntu instead of the MacBook. The host stop remains in effect. Nobody pushes `main`.
+Created 2026-12-09 against [concept r0.6.6](../concept.md) §8, which stays the contract: the slice outcomes, proofs and dependencies live there, not here. This file only assigns work, names owners and records status. Each builder works on a branch and needs independent review before completion. The original PR stack targeted `castellan/concept-r06`. [PR #12](https://github.com/NevrLabs/castellan/pull/12) targets `main`; by owner request its [API, guest and microVM gates](../../.github/workflows/offline.yml) run on GitHub-hosted Ubuntu instead of the MacBook. The host stop remains in effect. Nobody pushes `main`.
 
 ## Waves
 
@@ -14,7 +14,7 @@ Created 2026-12-09 against [concept r0.6.6](../concept.md) §8, which stays the 
 | 3 | **A3** | snapshot and branch, stopped | `devin-swe` | `sonnet` | `castellan/a3-snapshot-branch` | live | waits for A2 |
 | 3 | **A5** | egress fence: rule generator and host-side harness | `devin-swe` | `neon` (fence strength) | `castellan/a5-egress-fence` | live | waits for A1, A3, A4b |
 | 3 | **A6** | MCP / toolgw adapter over the HTTP API | `deepseek` | `sonnet` | `castellan/a6-tool-surface` | live | offline half built on `deepseek` (PR #6 at head ecc93fc, stacked on PR #5: 10 MCP tools over the HTTP API, m7 header timeout + connection cap in the API crate + ADR decision 18, gate-13/gate-14 green, 11 red receipts; no castellan-api dependency — tests spawn the shipped binary); `sonnet` review 1 HOLD at ecc93fc (N1 non-UTF-8 line ends the session with exit 0, N2 unbounded line length, N3 unescaped path segments let sandbox_destroy reach tokens/approvals, N4 idempotency key is a pure function of the JSON-RPC id and collides, N5 reqwest proxy/redirect defaults can leak the bearer token, N6 accept-loop error kills the control plane, N7 shipped serve values unwitnessed; Q1-Q11 minors); fix round dispatched on `deepseek` |
-| 4 | **A7**, **A8** | park/resume; concurrency, admission, isolation checklist | `devin-swe` | `opus` for A8 | per slice | live | offline half merged ([PR #12](https://github.com/NevrLabs/castellan/pull/12), `dc9b75f`): `opus` **APPROVE** at head `1830137` with both hosted gates green (24 A7 and two A8 mutation proofs). Review minors merged in [PR #13](https://github.com/NevrLabs/castellan/pull/13) (`245d9af`), 38 A7 proofs. AE1 and AE3 are in review; AE2 below stays open. Live still held. |
+| 4 | **A7**, **A8** | park/resume; concurrency, admission, isolation checklist | `devin-swe` | `opus` for A8 | per slice | live | offline half merged ([PR #12](https://github.com/NevrLabs/castellan/pull/12), `dc9b75f`): `opus` **APPROVE** at head `1830137` with both hosted gates green (24 A7 and two A8 mutation proofs). Review minors merged in [PR #13](https://github.com/NevrLabs/castellan/pull/13) (`245d9af`), then AE1 in [PR #14](https://github.com/NevrLabs/castellan/pull/14) (`d22d6e1`) and AE3 in [PR #15](https://github.com/NevrLabs/castellan/pull/15) (`56e69f8`), 49 A7 proofs. AE2 below stays open. Live still held. |
 
 Rules for the table: one `devin-swe` lane at a time; `gpt` and `glm` are overflow only (both were rate-limited at the 2026-12-09 probe); reviewers are only dispatched for the three high-value boundaries (A0 guest channel, A4a/A4b authorisation, A5/A8 fence and isolation), other slices rely on their gate receipts. A wave starts when its dependencies' PRs are reviewed, not merely opened.
 
@@ -163,24 +163,24 @@ Sources: [A4a review 1](../reviews/2026-12-09-a4a-review-1.md), [A4a review 2](.
 
 ## Open items carried by A7 ([PR #12](https://github.com/NevrLabs/castellan/pull/12) reviews)
 
-Persistence stays off in `serve` until all three close. [ADR 0013](../adr/0013-a7-a8-park-resume-inventory-and-node-admission.md) requires AE1 and AE2; this map adds AE3.
+Persistence stays off in `serve` until all three close; only AE2 is still open. [ADR 0013](../adr/0013-a7-a8-park-resume-inventory-and-node-admission.md) requires AE1 and AE2; this map adds AE3.
 
 | Item | What is open | Owner | Closing criterion |
 |---|---|---|---|
-| AE1 | **Built offline, in review.** Before this, an expired persistent lease withdrew access but nothing parked the guest, and a persistent row left `creating` by a catalog failure waited for DELETE or startup | A7 builder | The expiry sweep parks the guest and settles a stuck `creating` row, and a check fails when the sweep skips either |
+| AE1 | **Closed offline** ([PR #14](https://github.com/NevrLabs/castellan/pull/14)). Before this, an expired persistent lease withdrew access but nothing parked the guest, and a persistent row left `creating` by a catalog failure waited for DELETE or startup | A7 builder | The expiry sweep parks the guest and settles a stuck `creating` row, and a check fails when the sweep skips either |
 | AE2 | `FakeAdapter` keeps park bytes in process only; restore after losing the adapter is unproven | A7 live half | A parked sandbox resumes byte-identical through a fresh adapter process. A capture whose park never commits is removed from the backend, because the expiry sweep retries with a new capture on every pass. Overlapping parks are held to two uploads per node (concept §5.4) |
-| AE3 | **Built, in review.** Before this, the lost-reply checks published the row independently and no check dropped a real PostgreSQL connection at commit | A7 builder | A check cuts the connection around the commit and startup settles the row without destroying a committed guest |
+| AE3 | **Closed** ([PR #15](https://github.com/NevrLabs/castellan/pull/15)). Before this, the lost-reply checks published the row independently and no check dropped a real PostgreSQL connection at commit | A7 builder | A check cuts the connection around the commit and startup settles the row without destroying a committed guest |
 
 ## Open items carried by A0 (reviews 1 and 2)
 
-A0's offline half has never run on Linux. Concept §8 row A1 already requires one full Linux test run, so these are acceptable for an offline slice **only as named open items**. Sources: [A0 review 2](../reviews/2026-12-09-a0-review-2.md), [A0 review 3](../reviews/2026-12-09-a0-review-3.md).
+A0's offline half first runs on Linux in the hosted guest gate (O4). Concept §8 row A1 already requires one full Linux test run, so these are acceptable for an offline slice **only as named open items**. Sources: [A0 review 2](../reviews/2026-12-09-a0-review-2.md), [A0 review 3](../reviews/2026-12-09-a0-review-3.md).
 
 | Item | What must be shown | Gate |
 |---|---|---|
 | O1 (m7) | On Linux, a stalled node ends the guest's exec within about deadline + 5 s (`SO_SNDTIMEO`, no test today); and the 30 s client budget now covers a whole put or get of up to 1 GiB (about 36 MB/s sustained), so vsock throughput must be measured and the budget sized (review 3 N13) | A1 |
 | O2 (m8) | The background reaper path is tested, or accepted in writing as proven by reasoning only | A1 |
 | O3 (m10) | On A0 live, Firecracker host connections arrive from CID 2 and a guest-local connect (CID 1) is closed; the vsock peer check has only been compiled | A0 live, A1 |
-| O4 | The whole suite runs on Linux, including `escapes::a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed`, the "leader exits first" case, `tests/spin.rs` and the two N2 trickle tests in `guards` | A1 |
+| O4 | The whole suite runs on Linux, including `escapes::a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed`, the "leader exits first" case, `tests/spin.rs` and the two N2 trickle tests in `guards`. **In review:** the hosted guest gate runs all of it, plus the guard proofs | A1 |
 | O5 (m9) | Concept §8 row A0's "identity-reset hook runs" is not true while the hooks are `Unwired`; prove it in A3, or amend §8 under its own review | A3 |
 | O7 (m5) | A put reports OK before the parent directory is fsynced after the rename; decide the durability rule for guest files (README and a code comment only today) | A3 |
 | O8 (N11, N12) | The client closes its socket when it fails (an agent serving one connection stays blocked on a half-put otherwise), and sends and receives with `MSG_DONTWAIT` instead of relying on a non-blocking flag on the caller's socket. Done as the first commit of A1's branch, not on the approved A0 head | A1 |
@@ -189,11 +189,11 @@ A0's offline half has never run on Linux. Concept §8 row A1 already requires on
 
 ## Open items carried by A1 live half (A1 review 1)
 
-The A1 offline library has never run on Linux, with a real jailer or a real Firecracker. Concept §8 row A1 requires all of the following in the live half. Sources: [A1 review 1](../reviews/2026-12-09-a1-review-1.md), [A1 review 2](../reviews/2026-12-09-a1-review-2.md), [A1 review 3](../reviews/2026-12-09-a1-review-3.md).
+The A1 offline library has never run with a real jailer or a real Firecracker. Concept §8 row A1 requires all of the following in the live half. Sources: [A1 review 1](../reviews/2026-12-09-a1-review-1.md), [A1 review 2](../reviews/2026-12-09-a1-review-2.md), [A1 review 3](../reviews/2026-12-09-a1-review-3.md).
 
 | Item | What must be shown on the host | Gate |
 |---|---|---|
-| L1 | One full test run of `castellan-guest` and `castellan-microvm` on Linux, including the O4 cases and the `cfg(linux)` MSG_DONTWAIT deadline test (A1 review 3 N17) | A1 live |
+| L1 | One full test run of `castellan-guest` and `castellan-microvm` on Linux, including the O4 cases and the `cfg(linux)` MSG_DONTWAIT deadline test (A1 review 3 N17). **In review:** covered by the hosted gates on a stock Ubuntu kernel, not on the live host | A1 live |
 | L2 | The real jailer launches the real Firecracker from the generated config and jailer argv; the config path resolves inside the chroot; the chroot is pre-populated as the live order requires. Preconditions to name in the receipt: jailer and Firecracker binary digests pinned, canonical (non-symlink) exec_file/chroot_base paths, host cgroup v2 controller availability, and N2's two-part cgroup form. `MEMORY_OVERHEAD_MIB=32` measured or corrected | A1 live |
 | L3 | The real attestation evidence (`/proc/<pid>/fd`, `ip -d -j link`, per-thread seccomp, effective uid/gid and capabilities, cgroup, netns identity) captured from a running isolate, bound to its pid and start time, with the two required negative controls (an isolate given a tap, an isolate given a second Unix-socket peer) refused. Per-isolate vsock UDS naming (N11) and the node-identity peer check (N10) verified against live sockets; sock_diag peer pairs read on a real host (N14) | A1 live |
 | L4 | Per-thread seccomp: Firecracker v1.18 loads filters per thread; every thread is read, and whether the filter permits `socket(AF_INET)` is measured, because it bears on the netns decision | A1 live |
