@@ -58,6 +58,9 @@ proofs = {
     "a7-expiry-late": ("a7_expiry_timeout_keeps_the_lock_until_the_park_ends", "late park lost its lock"),
     "a7-expiry-creating": ("a7_expiry_settles_a_persistent_row_left_creating", "stuck create not settled"),
     "a7-expiry-resumed": ("a7_expiry_settles_a_persistent_row_left_creating", "expired resume lost its park"),
+    "a7-cut-create": ("a7_cut_connection_at_create_commit", "destroyed a committed create"),
+    "a7-cut-park": ("a7_cut_connection_at_park_commit", "lost the only copy"),
+    "a7-cut-resume": ("a7_cut_connection_at_resume_commit", "destroyed a committed resume"),
 }
 
 here = Path(__file__).resolve().parent
