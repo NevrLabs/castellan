@@ -317,10 +317,12 @@ fn a_command_runs_in_its_own_cgroup_and_an_orphan_dies_with_it() {
     drop(c);
     srv.join().unwrap();
     assert_no_leaks(fds_before, threads_before);
+    // The base also holds the kernel's own interface files; only an `exec-*` left behind counts.
     let left: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
         .flatten()
         .map(|e| e.file_name())
+        .filter(|n| n.to_string_lossy().starts_with("exec-"))
         .collect();
     assert!(left.is_empty(), "exec cgroups left behind: {left:?}");
     let _ = std::fs::remove_dir(&dir);
