@@ -9115,7 +9115,8 @@ async fn cut_after(
     assert_eq!(failed.0, StatusCode::INTERNAL_SERVER_ERROR);
 }
 
-/// What `serve` does before it answers, with a backend that outlived the old process.
+/// The reconcile, stop and sweep steps of `serve_with`, with persistence on and a backend that
+/// outlived the old process.
 async fn restart(url: &str, fake: &Arc<FakeAdapter>) -> Router {
     let (app, state) = app_and_state(url, fake).await;
     for (tenant, id) in state.db.reconcile_startup().await.unwrap() {

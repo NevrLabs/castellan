@@ -621,6 +621,7 @@ async fn park_expired(state: AppState, lease: ExpiredLease, now: i64) -> Result<
         if lease.resumed {
             state.db.rollback_resume(&tenant, &id, &lease.id).await?;
         } else if !state.db.fail_creating(&tenant, &id).await? {
+            // Live after all. Not reachable while the lock is held, so no check covers it.
             return Ok(());
         }
         // If this fails, the `failed` or orphan pass finds the guest behind its settled row.
