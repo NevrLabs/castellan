@@ -1,6 +1,6 @@
 # Castellan build map: agent-sandbox slices A0–A8
 
-Created 2026-12-09 against [concept r0.6.6](../concept.md) §8, which stays the contract: the slice outcomes, proofs and dependencies live there, not here. This file only assigns work, names owners and records status. Each builder works on a branch and needs independent review before completion. The original PR stack targeted `castellan/concept-r06`. [PR #12](https://github.com/NevrLabs/castellan/pull/12) targets `main`; by owner request its [API, guest and microVM gates](../../.github/workflows/offline.yml) run on GitHub-hosted Ubuntu instead of the MacBook. The host stop remains in effect. Nobody pushes `main`.
+Created 2026-12-09 against [concept r0.6.6](../concept.md) §8, which stays the contract: the slice outcomes, proofs and dependencies live there, not here. This file only assigns work, names owners and records status. Each builder works on a branch and needs independent review before completion. The original PR stack targeted `castellan/concept-r06`. [PR #12](https://github.com/NevrLabs/castellan/pull/12) targets `main`; by owner request its [API and microVM gates](../../.github/workflows/offline.yml) run on GitHub-hosted Ubuntu instead of the MacBook. [PR #17](https://github.com/NevrLabs/castellan/pull/17) adds the guest gate there. The host stop remains in effect. Nobody pushes `main`.
 
 ## Waves
 
@@ -180,12 +180,12 @@ A0's offline half first runs on Linux in the hosted guest gate (O4). Concept §8
 | O1 (m7) | On Linux, a stalled node ends the guest's exec within about deadline + 5 s (`SO_SNDTIMEO`, no test today); and the 30 s client budget now covers a whole put or get of up to 1 GiB (about 36 MB/s sustained), so vsock throughput must be measured and the budget sized (review 3 N13) | A1 |
 | O2 (m8) | The background reaper path is tested, or accepted in writing as proven by reasoning only | A1 |
 | O3 (m10) | On A0 live, Firecracker host connections arrive from CID 2 and a guest-local connect (CID 1) is closed; the vsock peer check has only been compiled | A0 live, A1 |
-| O4 | The whole suite runs on Linux, including `escapes::a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed`, the "leader exits first" case, `tests/spin.rs` and the two N2 trickle tests in `guards`. **In review:** the hosted guest gate runs all of it, plus the guard proofs | A1 |
+| O4 | The whole suite runs on Linux, including `escapes::a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed`, the "leader exits first" case, `tests/spin.rs` and the two N2 trickle tests in `guards`. **Closed offline** ([PR #17](https://github.com/NevrLabs/castellan/pull/17)): the hosted guest gate runs all of it, plus the guard proofs | A1 |
 | O5 (m9) | Concept §8 row A0's "identity-reset hook runs" is not true while the hooks are `Unwired`; prove it in A3, or amend §8 under its own review | A3 |
 | O7 (m5) | A put reports OK before the parent directory is fsynced after the rename; decide the durability rule for guest files (README and a code comment only today) | A3 |
 | O8 (N11, N12) | The client closes its socket when it fails (an agent serving one connection stays blocked on a half-put otherwise), and sends and receives with `MSG_DONTWAIT` instead of relying on a non-blocking flag on the caller's socket. Done as the first commit of A1's branch, not on the approved A0 head | A1 |
 | O9 (N14, N16) | The macOS 1.6 s measurement behind the non-blocking design has no committed artifact; PR #3's body still describes round 1 (52 tests, 29 mutations, the deleted EINVAL workaround) | A1 builder (artifact), supervisor (PR body) |
-| O6 (M3 residual, N6) | cgroup v2 per exec with `cgroup.kill`, and the decision on whether the agent runs as PID 1 (orphan reaping) | A1 |
+| O6 (M3 residual, N6) | cgroup v2 per exec with `cgroup.kill` (until then a set-sid process whose parent has already exited survives its exec), and the decision on whether the agent runs as PID 1 (orphan reaping) | A1 |
 
 ## Open items carried by A1 live half (A1 review 1)
 
@@ -193,7 +193,7 @@ The A1 offline library has never run with a real jailer or a real Firecracker. C
 
 | Item | What must be shown on the host | Gate |
 |---|---|---|
-| L1 | One full test run of `castellan-guest` and `castellan-microvm` on Linux, including the O4 cases and the `cfg(linux)` MSG_DONTWAIT deadline test (A1 review 3 N17). **In review:** covered by the hosted gates on a stock Ubuntu kernel, not on the live host | A1 live |
+| L1 | One full test run of `castellan-guest` and `castellan-microvm` on Linux, including the O4 cases and the `cfg(linux)` MSG_DONTWAIT deadline test (A1 review 3 N17). The hosted gates cover it on a stock Ubuntu kernel. **Still open:** the live host, and running the musl binaries that ship; the hosted guest and microVM tests are GNU builds | A1 live |
 | L2 | The real jailer launches the real Firecracker from the generated config and jailer argv; the config path resolves inside the chroot; the chroot is pre-populated as the live order requires. Preconditions to name in the receipt: jailer and Firecracker binary digests pinned, canonical (non-symlink) exec_file/chroot_base paths, host cgroup v2 controller availability, and N2's two-part cgroup form. `MEMORY_OVERHEAD_MIB=32` measured or corrected | A1 live |
 | L3 | The real attestation evidence (`/proc/<pid>/fd`, `ip -d -j link`, per-thread seccomp, effective uid/gid and capabilities, cgroup, netns identity) captured from a running isolate, bound to its pid and start time, with the two required negative controls (an isolate given a tap, an isolate given a second Unix-socket peer) refused. Per-isolate vsock UDS naming (N11) and the node-identity peer check (N10) verified against live sockets; sock_diag peer pairs read on a real host (N14) | A1 live |
 | L4 | Per-thread seccomp: Firecracker v1.18 loads filters per thread; every thread is read, and whether the filter permits `socket(AF_INET)` is measured, because it bears on the netns decision | A1 live |

@@ -312,6 +312,22 @@ MUTATIONS = [
         60,
     ),
     (
+        "[linux] M3 the /proc sweep takes the whole tree before it kills anything",
+        "src/exec.rs",
+        "        while next < tree.len() {",
+        "        while next < 1 {",
+        [("escapes", "a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed")],
+        60,
+    ),
+    (
+        "M3 the group kill reaches a child the sweep cannot trace",
+        "src/exec.rs",
+        "    group.kill();\n    let status = group.reap(KILL_GRACE);",
+        "    let status = group.reap(KILL_GRACE);",
+        [("channel", "a_background_child_dies_with_the_group_after_the_leader_exits")],
+        60,
+    ),
+    (
         "N1 a pipe at EOF is removed from the poll set",
         "src/exec.rs",
         "                    self.eof = true;\n"
@@ -450,6 +466,15 @@ MUTATIONS = [
         [("escapes", "a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed")],
         90,
     ),
+    (
+        "[linux] N5 the escape test's thread assertion is load-bearing (injected leak)",
+        "src/exec.rs",
+        "    Ok(Outcome {\n        code: status.code(),",
+        "    std::thread::spawn(|| std::thread::sleep(Duration::from_secs(60)));\n"
+        "    Ok(Outcome {\n        code: status.code(),",
+        [("escapes", "a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed")],
+        90,
+    ),
 ]
 
 
@@ -525,13 +550,13 @@ def main():
         sys.exit(check())
 
     # A Linux-only mutation names a `cfg(target_os = "linux")` test that does not exist on the
-    # macOS gate host; run it on A1 live item L1 instead of reporting a false STILL GREEN.
+    # macOS gate host; the hosted Linux gate runs it. Never report a false STILL GREEN.
     global MUTATIONS
     if not sys.platform.startswith("linux"):
         skipped = [m for m in MUTATIONS if m[0].startswith("[linux]")]
         MUTATIONS = [m for m in MUTATIONS if not m[0].startswith("[linux]")]
         if skipped:
-            print("skipping %d Linux-only mutations on %s (A1 live item L1)"
+            print("skipping %d Linux-only mutations on %s (the hosted Linux gate runs them)"
                   % (len(skipped), sys.platform), flush=True)
 
     print("building the test binaries", flush=True)
@@ -574,10 +599,14 @@ def main():
                 if rc == 0:
                     print("STILL GREEN %s::%s" % (binary, test), flush=True)
                     failures.append((name, test, "still green"))
+                elif not panicked(out):
+                    # A hang or a crash is not the named assertion failing.
+                    print("NO ASSERTION %s::%s rc=%d\n%s" % (binary, test, rc, tail), flush=True)
+                    failures.append((name, test, "no failed assertion"))
                 else:
                     print(
                         "RED %s::%s rc=%d (as required)\n%s"
-                        % (binary, test, rc, panicked(out) or tail),
+                        % (binary, test, rc, panicked(out)),
                         flush=True,
                     )
         finally:

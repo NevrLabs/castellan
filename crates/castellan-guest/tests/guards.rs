@@ -153,6 +153,9 @@ fn server_with<H: GuestHooks + Send + 'static>(
     policy: Policy,
 ) -> (UnixStream, JoinHandle<()>) {
     let (near, mut far) = UnixStream::pair().unwrap();
+    // A reply that never comes must fail the test's own assertion, not hang it.
+    let limit = Some(Duration::from_secs(10));
+    near.set_read_timeout(limit).unwrap();
     let h = thread::spawn(move || {
         let _ = serve(&mut far, &hooks, &policy);
     });
@@ -336,6 +339,22 @@ fn open_flags(fd: i32) -> i32 {
     unsafe { libc::fcntl(fd, libc::F_GETFL) }
 }
 
+/// A writable socket has room for a whole frame in Linux's default buffer, so no send would ever
+/// block. In this one a frame does not fit.
+fn shrink_send_buffer(s: &UnixStream) {
+    let size: libc::c_int = 16 * 1024;
+    let rc = unsafe {
+        libc::setsockopt(
+            s.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            (&size as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    assert_eq!(rc, 0, "cannot shrink the send buffer");
+}
+
 /// O8 (N12): the client owns the bound while it works and hands the socket back as it found it.
 #[test]
 fn the_client_restores_the_flags_the_socket_arrived_with() {
@@ -367,9 +386,12 @@ fn the_client_restores_the_flags_the_socket_arrived_with() {
 }
 
 /// O8 (N12): a clone that clears `O_NONBLOCK` between operations cannot lose the write bound.
+/// On Linux the re-asserted flag and `MSG_DONTWAIT` each hold it alone, so no single mutation turns
+/// this red there.
 #[test]
 fn a_flag_cleared_behind_the_client_does_not_lose_the_write_bound() {
     let (a, b) = UnixStream::pair().unwrap();
+    shrink_send_buffer(&a);
     let fd = a.as_raw_fd();
     let mut c = Client::with_limits(a, fast());
     // `O_NONBLOCK` is per open file description: another holder of this socket clears it.
@@ -429,19 +451,7 @@ impl castellan_guest::client::Transport for FlagClearing {
 #[test]
 fn a_send_after_the_flag_is_cleared_still_holds_the_deadline() {
     let (a, b) = UnixStream::pair().unwrap();
-    // A writable socket has room for a whole frame in Linux's default buffer, so no send would
-    // ever block. In this one a frame does not fit.
-    let size: libc::c_int = 16 * 1024;
-    let rc = unsafe {
-        libc::setsockopt(
-            a.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_SNDBUF,
-            (&size as *const libc::c_int).cast(),
-            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-        )
-    };
-    assert_eq!(rc, 0, "cannot shrink the send buffer");
+    shrink_send_buffer(&a);
     let mut c = Client::with_limits(FlagClearing(a), fast());
     let (tx, rx) = std::sync::mpsc::channel();
     let h = thread::spawn(move || {

@@ -91,10 +91,10 @@ otherwise stay blocked mid-put with its temp file open.
 - After the deadline the group is `SIGKILL`ed, then the drain runs for at most 1 s. When it
   expires the result says `drain_uncertain` and both pipe descriptors are closed, so nothing from
   the exec outlives `run`.
-- A descendant that calls `setsid`/`setpgid` leaves the process group. On Linux the guest walks
-  `/proc` once, after `drive` returns, and kills every descendant of the leader that it can still
-  attribute; the leader is not yet reaped, so its process-group id is still anchored. The walk is
-  depth-limited to 4 and runs before the group kill.
+- A descendant that calls `setsid`/`setpgid` leaves the process group. On Linux the guest reads
+  `/proc` after `drive` returns, takes the leader's whole tree from that one reading and kills it,
+  then repeats up to three times for anything the leader started meanwhile. The leader is not yet
+  reaped, so its process-group id is still anchored. This runs before the group kill.
 - **Limit of that sweep (open item for A1):** on Linux a child is reparented when its parent
   *exits*, not when it is reaped, so an escapee whose intermediate parent has already exited has
   `ppid = 1` and is never attributed, however slowly it daemonised. A `daemon(3)` double fork and
@@ -159,18 +159,19 @@ ssh macbook 'bash -s -- gate' < crates/castellan-guest/gate.sh \
     > crates/castellan-guest/receipts/gate.log 2>&1
 ```
 
-`gate` = `fmt --check`, `clippy --all-targets -D warnings`, the tests, then
+`gate` = `fmt --check`, `clippy --all-targets -D warnings`, the tests (a GNU build on Linux), then
 an `x86_64-unknown-linux-musl` release build. On macOS that goes through `cargo zigbuild`,
-and an aarch64 build is accepted if x86_64 fails, so only the hosted gate proves x86_64. A skipped cross
-build **fails** the gate. `dev` skips clippy and formats; `red` runs `red-guards.py`, which
+and an aarch64 build is accepted if x86_64 fails, so only the hosted gate proves x86_64. The musl
+binary that ships is built but never run here. A skipped cross build **fails** the gate. `dev` skips clippy and formats; `red` runs `red-guards.py`, which
 removes one guard at a time and shows the test that names it fail. Receipts: `receipts/gate.log`,
 `receipts/red.log` (the original stub-first run) and `receipts/red-guards.log` (one mutation per
 guard) are from macOS; the workflow uploads the Linux logs as `guest-<sha>`.
 
-Two mutations are marked `[linux]` and print as **skipped** on macOS, never as green. One removes
+Four mutations are marked `[linux]` and print as **skipped** on macOS, never as green. One removes
 `MSG_DONTWAIT` alone from the send, which only
-`a_send_after_the_flag_is_cleared_still_holds_the_deadline` can prove. The other removes the `/proc`
-sweep, which macOS does not have.
+`a_send_after_the_flag_is_cleared_still_holds_the_deadline` can prove. The others need `/proc`: two
+break the descendant sweep and one leaks a thread. A mutation counts as caught only when the named
+test fails an assertion; a hang or a crash fails the run.
 
 ## Not in this slice
 

@@ -288,35 +288,40 @@ fn wait_ready(fds: [RawFd; 2], timeout: Duration) -> io::Result<(bool, bool)> {
 
 /// Best effort against a descendant that left the group (`setsid`, `setpgid`, `daemon(3)`).
 ///
-/// A cgroup per exec is the real containment; A0 has none, so on Linux every descendant of the
-/// leader is walked through `/proc` and killed **before** the leader dies (once it dies the
-/// descendant reparents and can no longer be attributed). A descendant that daemonises faster
-/// than this walk still escapes the kill; the bounded drain and the dropped pipe descriptors
+/// A cgroup per exec is the real containment; A0 has none, so on Linux the leader's whole tree is
+/// taken from one reading of `/proc` and killed **before** the leader dies. Killing while still
+/// walking would lose the lower levels: once a parent dies its children reparent and can no longer
+/// be attributed. The repeats catch what the leader started meanwhile. A descendant whose parent
+/// has already exited still escapes the kill; the bounded drain and the dropped pipe descriptors
 /// keep that escape from leaking anything in the agent.
 #[cfg(target_os = "linux")]
 fn sweep_descendants(root: i32) {
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
 
-    let mut frontier = vec![root];
-    let mut hit = HashSet::new();
+    let mut killed = HashSet::new();
     for _ in 0..4 {
-        let mut next = Vec::new();
+        let mut children: HashMap<i32, Vec<i32>> = HashMap::new();
         for (pid, ppid) in proc_ppids() {
-            if pid != root && frontier.contains(&ppid) && hit.insert(pid) {
-                next.push(pid);
-            }
+            children.entry(ppid).or_default().push(pid);
         }
-        if next.is_empty() {
+        let mut tree = vec![root];
+        let mut next = 0;
+        while next < tree.len() {
+            let found = children.remove(&tree[next]).unwrap_or_default();
+            tree.extend(found);
+            next += 1;
+        }
+        tree.retain(|&pid| pid != root && killed.insert(pid));
+        if tree.is_empty() {
             break;
         }
-        for &pid in &next {
+        for pid in tree {
             // A session/group leader's own group first, then the pid itself.
             unsafe {
                 libc::kill(-pid, libc::SIGKILL);
                 libc::kill(pid, libc::SIGKILL);
             }
         }
-        frontier = next;
     }
 }
 
