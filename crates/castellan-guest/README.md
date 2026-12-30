@@ -160,7 +160,8 @@ ssh macbook 'bash -s -- gate' < crates/castellan-guest/gate.sh \
 ```
 
 `gate` = `fmt --check`, `clippy --all-targets -D warnings`, the tests, then
-an `x86_64-unknown-linux-musl` release build (through `cargo zigbuild` on macOS). A skipped cross
+an `x86_64-unknown-linux-musl` release build. On macOS that goes through `cargo zigbuild`,
+and an aarch64 build is accepted if x86_64 fails, so only the hosted gate proves x86_64. A skipped cross
 build **fails** the gate. `dev` skips clippy and formats; `red` runs `red-guards.py`, which
 removes one guard at a time and shows the test that names it fail. Receipts: `receipts/gate.log`,
 `receipts/red.log` (the original stub-first run) and `receipts/red-guards.log` (one mutation per

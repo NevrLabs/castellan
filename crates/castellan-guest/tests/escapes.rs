@@ -49,6 +49,25 @@ fn threads() -> usize {
     tasks.flatten().filter(|t| name(&t.path()) == mine).count()
 }
 
+/// Call it while an escapee still holds its pipe: its death would let a stuck reader finish.
+fn assert_no_leaks(fds_before: usize, threads_before: usize) {
+    let fds_after = open_fds();
+    assert!(
+        fds_after <= fds_before,
+        "leaked file descriptors: {fds_before} before, {fds_after} after"
+    );
+    // A joined thread can stay listed for a moment.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while threads() > threads_before && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let threads_after = threads();
+    assert!(
+        threads_after <= threads_before,
+        "leaked threads: {threads_before} before, {threads_after} after"
+    );
+}
+
 fn read_pid(path: &Path) -> Option<i32> {
     std::fs::read_to_string(path)
         .ok()
@@ -124,24 +143,7 @@ fn a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed() {
 
     drop(c);
     srv.join().unwrap();
-
-    let fds_after = open_fds();
-    assert!(
-        fds_after <= fds_before,
-        "leaked file descriptors: {fds_before} before, {fds_after} after"
-    );
-    if cfg!(target_os = "linux") {
-        // A joined thread can stay listed for a moment.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while threads() > threads_before && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(20));
-        }
-        let threads_after = threads();
-        assert!(
-            threads_after <= threads_before,
-            "leaked threads: {threads_before} before, {threads_after} after"
-        );
-    }
+    assert_no_leaks(fds_before, threads_before);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -156,6 +158,7 @@ fn an_escapee_whose_leader_exits_first_cannot_pin_the_exec() {
     let pidfile = dir.join("escape.pid");
 
     let fds_before = open_fds();
+    let threads_before = threads();
     let (near, far) = UnixStream::pair().unwrap();
     let srv = thread::spawn(move || {
         let mut far = far;
@@ -177,7 +180,6 @@ fn an_escapee_whose_leader_exits_first_cannot_pin_the_exec() {
         .expect("a held pipe pinned the exec");
     let elapsed = started.elapsed();
     let escapee = read_pid(&pidfile).expect("the escapee did not record its pid");
-    unsafe { libc::kill(escapee, libc::SIGKILL) };
 
     assert_eq!(out.code, Some(0));
     assert!(!out.timed_out);
@@ -186,11 +188,8 @@ fn an_escapee_whose_leader_exits_first_cannot_pin_the_exec() {
 
     drop(c);
     srv.join().unwrap();
-    let fds_after = open_fds();
-    assert!(
-        fds_after <= fds_before,
-        "leaked file descriptors: {fds_before} before, {fds_after} after"
-    );
+    assert_no_leaks(fds_before, threads_before);
+    unsafe { libc::kill(escapee, libc::SIGKILL) };
     let _ = std::fs::remove_dir_all(&dir);
 }
 
