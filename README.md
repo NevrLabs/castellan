@@ -15,3 +15,8 @@ The operator console demo at `docs/ui/index.html` is untracked work in progress 
 - [ADR 0001: storage engine](docs/adr/0001-storage-engine-rustic-core.md)
 - [ADR 0007: isolate substrate](docs/adr/0007-isolate-substrate.md)
 - [Storage spike 2026-11-18](docs/spikes/2026-11-18-storage/RESULTS.md)
+- [ADR 0014: license](docs/adr/0014-license-fsl-1-1-alv2.md)
+
+## License
+
+Functional Source License 1.1 with the Apache 2.0 future license (`FSL-1.1-ALv2`); see [LICENSE](LICENSE). Use, change and redistribute it for any purpose except a Competing Use. Each version also becomes available under Apache 2.0 two years after it is published.

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 publish = false
-license = "Apache-2.0 OR MIT"
+license = "FSL-1.1-ALv2"
 description = "Castellan microVM adapter, offline half: Firecracker launch config, jailer invocation, NIC-less fence attestation and adapter admission (slice A1)"
 
 [lib]

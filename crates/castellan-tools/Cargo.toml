@@ -3,6 +3,7 @@ name = "castellan-tools"
 version = "0.1.0"
 edition = "2024"
 publish = false
+license = "FSL-1.1-ALv2"
 description = "Castellan agent tool surface (A6, offline): an MCP stdio server over the HTTP API"
 
 [[bin]]
