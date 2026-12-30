@@ -237,8 +237,8 @@ fn cgroup_base() -> Option<(exec::CgroupBase, PathBuf)> {
 
 /// Reaped and gone: the numeric pid no longer exists at all.
 fn gone(pid: i32) -> bool {
-    unsafe { libc::kill(pid, 0) } == -1
-        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    let rc = unsafe { libc::kill(pid, 0) };
+    rc == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
 /// The double-fork orphan the `/proc` sweep cannot attribute: its own session, its intermediate
