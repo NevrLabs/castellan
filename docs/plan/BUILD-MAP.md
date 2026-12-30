@@ -168,7 +168,7 @@ Persistence stays off in `serve` until all three close. [ADR 0013](../adr/0013-a
 | Item | What is open | Owner | Closing criterion |
 |---|---|---|---|
 | AE1 | **Built offline, in review.** Before this, an expired persistent lease withdrew access but nothing parked the guest, and a persistent row left `creating` by a catalog failure waited for DELETE or startup | A7 builder | The expiry sweep parks the guest and settles a stuck `creating` row, and a check fails when the sweep skips either |
-| AE2 | `FakeAdapter` keeps park bytes in process only; restore after losing the adapter is unproven | A7 live half | A parked sandbox resumes byte-identical through a fresh adapter process |
+| AE2 | `FakeAdapter` keeps park bytes in process only; restore after losing the adapter is unproven | A7 live half | A parked sandbox resumes byte-identical through a fresh adapter process. A capture whose park never commits is removed from the backend, because the expiry sweep retries with a new capture on every pass. Overlapping parks are held to two uploads per node (concept §5.4) |
 | AE3 | The lost-reply checks publish the row independently; no check drops a real PostgreSQL connection at commit | A7 builder | A check cuts the connection around the commit and startup settles the row without destroying a committed guest |
 
 ## Open items carried by A0 (reviews 1 and 2)

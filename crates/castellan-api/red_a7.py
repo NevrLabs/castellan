@@ -54,6 +54,7 @@ proofs = {
     "a7-expiry-parks": ("a7_expiry_parks_a_persistent_guest", "expiry did not park"),
     "a7-expiry-successor": ("a7_expiry_spares_a_resumed_successor", "parked a successor lease"),
     "a7-expiry-lock": ("a7_expiry_respects_the_isolate_lock_and_the_switch", "expiry ignored the isolate lock"),
+    "a7-expiry-retry": ("a7_expiry_respects_the_isolate_lock_and_the_switch", "expiry gave up on a brief hold"),
     "a7-expiry-disabled": ("a7_expiry_respects_the_isolate_lock_and_the_switch", "disabled service parked"),
     "a7-expiry-late": ("a7_expiry_timeout_keeps_the_lock_until_the_park_ends", "late park lost its lock"),
     "a7-expiry-creating": ("a7_expiry_settles_a_persistent_row_left_creating", "stuck create not settled"),

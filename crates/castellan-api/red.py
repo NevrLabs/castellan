@@ -1361,8 +1361,15 @@ CASES = {
     "a7-expiry-lock": [
         (
             "src/http.rs",
-            '    let lock = state.adapter_gate.lock_isolate(&id)?;\n',
-            '    let lock = AdapterGate::new(1).lock_isolate(&id)?;\n',
+            '        match state.adapter_gate.lock_isolate(&id) {\n',
+            '        match AdapterGate::new(1).lock_isolate(&id) {\n',
+        )
+    ],
+    "a7-expiry-retry": [
+        (
+            "src/http.rs",
+            '            Err(_) if tries > 0 => tries -= 1,\n',
+            '            Err(_) if false && tries > 0 => tries -= 1,\n',
         )
     ],
     "a7-expiry-disabled": [
