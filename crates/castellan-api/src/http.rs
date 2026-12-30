@@ -775,12 +775,13 @@ async fn unknown() -> (StatusCode, Json<Value>) {
 }
 
 impl AppState {
-    // Never expose contention before the tenant-scoped lookup. Only use the status
-    // if we owned the ID throughout that lookup.
+    // Prove ownership before touching the lock: a foreign caller must neither see contention
+    // nor cause it. Then read the status again, because only a read under the lock is current.
     async fn locked_sandbox(&self, tenant: &str, id: &str) -> Result<(IsolateLock, Status)> {
-        let lock = self.adapter_gate.lock_isolate(id);
+        self.db.sandbox(tenant, id).await?.ok_or(Error::NotFound)?;
+        let lock = self.adapter_gate.lock_isolate(id)?;
         let row = self.db.sandbox(tenant, id).await?.ok_or(Error::NotFound)?;
-        Ok((lock?, row.status))
+        Ok((lock, row.status))
     }
 
     // One permit covers the whole operation, including a snapshot's stop and restart.
@@ -1312,7 +1313,9 @@ async fn start_sandbox(
 /// start means "start issued", and exec or snapshot in that window may be refused by the
 /// backend.
 async fn start_now(state: AppState, tenant: String, id: String, _lock: IsolateLock) -> Result<()> {
-    // Claim first, inside the task: a snapshot that claimed the row is a 409, not a guest
+    // Capacity before the claim: a refused start must not write `running`, even briefly.
+    let _permit = state.adapter_gate.capacity()?;
+    // Claim inside the task: a snapshot that claimed the row is a 409, not a guest
     // started inside its capture window.
     if !state
         .db
@@ -1322,7 +1325,7 @@ async fn start_now(state: AppState, tenant: String, id: String, _lock: IsolateLo
         return Err(Error::Conflict("sandbox_busy"));
     }
     let (t, i) = (tenant.clone(), id.clone());
-    if let Err(e) = run_adapter_locked(&state, move |a| a.start(&t, &i)).await {
+    if let Err(e) = run_adapter(state.adapter.clone(), move |a| a.start(&t, &i)).await {
         let _ = state
             .db
             .set_status_from(&tenant, &id, Status::Running, Status::Stopped)
@@ -1483,10 +1486,12 @@ async fn snapshot_owned(
     }
 }
 
-/// A claimed capture that will not be published: delete the pending row and free the key.
+/// A claimed capture that will not be published. A capture that did commit keeps its key.
 async fn fail_snapshot(state: &AppState, principal: &Principal, key: &str, tenant: &str, id: &str) {
-    let _ = state.db.discard_snapshot(tenant, id).await;
-    let _ = state.db.release_key(tenant, &principal.id, key).await;
+    let _ = state
+        .db
+        .discard_snapshot(tenant, &principal.id, key, id)
+        .await;
 }
 
 /// A failed snapshot is not one failure: the caller needs to know whether to retry, to
@@ -1752,12 +1757,18 @@ async fn destroy_sandbox(
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>> {
-    let lock = state.adapter_gate.lock_isolate(&id);
-    let row = state.db.sandbox(&principal.tenant_id, &id).await?;
-    if row.ok_or(Error::NotFound)?.status == Status::Destroyed {
-        return Ok(Json(json!({ "id": id, "status": "destroyed" })));
+    let destroyed = |id: &str| Json(json!({ "id": id, "status": "destroyed" }));
+    let tenant = &principal.tenant_id;
+    // `destroyed` is terminal, so a retry needs no lock.
+    let seen = state.db.sandbox(tenant, &id).await?;
+    let seen = seen.ok_or(Error::NotFound)?.status;
+    if seen == Status::Destroyed {
+        return Ok(destroyed(&id));
     }
-    let lock = lock?;
+    let (lock, status) = state.locked_sandbox(tenant, &id).await?;
+    if status == Status::Destroyed {
+        return Ok(destroyed(&id));
+    }
     // Bypass global saturation, not same-ID exclusion. Finish even if HTTP times out.
     tokio::spawn(async move {
         let _held = lock;
@@ -1767,11 +1778,7 @@ async fn destroy_sandbox(
             Err(e) => return Err(e),
         }
         state.db.close_destroyed(&principal.tenant_id, &id).await?;
-        state
-            .db
-            .release_active_lease(&principal.tenant_id, &id, crate::now_ms())
-            .await?;
-        Ok(Json(json!({ "id": id, "status": "destroyed" })))
+        Ok(destroyed(&id))
     })
     .await
     .map_err(join)?

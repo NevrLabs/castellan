@@ -955,13 +955,24 @@ impl Db {
         Ok(())
     }
 
-    /// The capture failed: nothing is published and the key is free again.
-    pub async fn discard_snapshot(&self, tenant: &str, id: &str) -> Result<()> {
+    /// The capture failed: nothing is published and its key is free again. One statement, bound
+    /// to the pending row: a commit whose reply was lost keeps both the snapshot and its key.
+    pub async fn discard_snapshot(
+        &self,
+        tenant: &str,
+        principal: &str,
+        key: &str,
+        id: &str,
+    ) -> Result<()> {
         let client = self.client.lock().await;
         client
             .execute(
-                "delete from snapshot where tenant_id = $1 and id = $2 and state = 'pending'",
-                &[&tenant, &id],
+                "with gone as (
+                   delete from snapshot
+                   where tenant_id = $1 and id = $4 and state = 'pending' returning id)
+                 delete from idempotency where tenant_id = $1 and principal_id = $2 and key = $3
+                   and resource_id in (select id from gone)",
+                &[&tenant, &principal, &key, &id],
             )
             .await
             .map_err(db)?;
@@ -1579,7 +1590,7 @@ impl Db {
         Ok(rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
     }
 
-    /// A destroy (manual or expiry) ends the sandbox's active lease, if any.
+    /// A failed create or branch ends its lease. A destroy ends it in `close_row`.
     pub async fn release_active_lease(
         &self,
         tenant: &str,
@@ -2849,9 +2860,17 @@ async fn lease_live<C: tokio_postgres::GenericClient>(
     }
 }
 
-/// Close a sandbox row whose guest is already gone: `destroyed`, plus every idempotency key
-/// that names it. A terminal row is never revisited, so its keys are freed here or never.
+/// Close a sandbox row whose guest is already gone: `destroyed`, its lease released, plus every
+/// idempotency key that names it. A terminal row is never revisited, so all three happen in one
+/// transaction or a retry would answer `destroyed` over a live lease.
 async fn close_row(tx: &Transaction<'_>, tenant: &str, id: &str, now: i64) -> Result<()> {
+    tx.execute(
+        "update lease set released_at = $3
+         where tenant_id = $1 and sandbox_id = $2 and released_at is null",
+        &[&tenant, &id, &now],
+    )
+    .await
+    .map_err(db)?;
     tx.execute(
         "update sandbox set status = 'destroyed', updated_at = $3
          where tenant_id = $1 and id = $2 and status <> 'destroyed'",
