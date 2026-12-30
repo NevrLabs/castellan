@@ -1,5 +1,6 @@
 #!/bin/bash
-# Gate for castellan-guest. Runs on the MacBook, from this host:
+# Gate for castellan-guest. GitHub-hosted Ubuntu runs it from the exact PR head.
+# For a MacBook cross-build under the shared lock:
 #
 #   rsync -a --delete --exclude target --exclude receipts \
 #       crates/castellan-guest/ macbook:castellan-work/guest/
@@ -9,6 +10,7 @@
 # Modes: gate (default) = fmt --check, clippy -D warnings, tests, musl cross build.
 #        dev  = resolve Cargo.lock if missing, format, tests only (to watch checks fail, then pass).
 #        fmt  = resolve Cargo.lock if missing, format.
+#        red  = remove one guard at a time and prove the named test fails (red-guards.py).
 # After dev or fmt, copy Cargo.lock and src/ back before running the gate.
 # Everything runs under the shared verification lock. Output ends with exit=<rc>.
 exec 2>&1
@@ -17,7 +19,7 @@ MODE=${1:-gate} exec python3 - <<'EOF'
 import fcntl, os, signal, subprocess, sys
 
 MODE = os.environ["MODE"]
-W = os.path.expanduser("~/castellan-work/guest")
+W = os.environ.get("CASTELLAN_GATE_DIR") or os.path.expanduser("~/castellan-work/guest")
 LOCK = "test -f Cargo.lock || cargo generate-lockfile"
 TEST = "cargo test --locked --no-fail-fast -- --nocapture"
 # The pinned kernel in concept r0.6.6 is x86_64; aarch64 is the fallback if zig lacks that target.
@@ -41,6 +43,8 @@ def sh(cmd, limit=1800):
 
 def cross():
     """One musl build of the guest binary. Missing toolchain is a failure, never a pass."""
+    if sys.platform == "linux":
+        return sh("cargo build --locked --release --target x86_64-unknown-linux-musl")
     if subprocess.call("command -v cargo-zigbuild >/dev/null 2>&1", shell=True) != 0:
         print("cross=SKIPPED: cargo-zigbuild not installed (this gate fails, it does not pass)", flush=True)
         return 1
@@ -73,8 +77,7 @@ with open(os.path.expanduser("~/.cache/hermes-verification.lock")) as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
     print("mode=%s" % MODE, flush=True)
     try:
-        rc = sh("date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && "
-                "cargo-zigbuild --version 2>/dev/null; zig version 2>/dev/null; true")
+        rc = sh("date -u && uname -sm && rustc -vV && cargo -V")
         if not rc and MODE in ("gate", "red"):
             rc = sh("shasum -a 256 Cargo.toml Cargo.lock src/*.rs src/bin/*.rs tests/*.rs gate.sh red-guards.py")
         # rsync preserves the sender's mtime, which can be older than this host's build outputs

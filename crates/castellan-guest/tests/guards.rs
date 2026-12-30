@@ -393,7 +393,7 @@ fn a_flag_cleared_behind_the_client_does_not_lose_the_write_bound() {
 /// O8 (N12) on Linux: the flag is cleared in `as_raw_fd`, i.e. after `ready()` and immediately
 /// before the send, so only `MSG_DONTWAIT` can bound the write. macOS ignores `MSG_DONTWAIT` for an
 /// AF_UNIX send (`probe-msg-dontwait.py`, `receipts/msg-dontwait-macos.log`), so this runs on Linux
-/// only; A1's live run (BUILD-MAP L1) is where it is proven.
+/// only.
 #[cfg(target_os = "linux")]
 struct FlagClearing(UnixStream);
 

@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: [api, microvm]
+        crate: [api, guest, microvm]
     defaults:
       run:
         shell: bash
@@ -49,6 +49,11 @@ jobs:
         run: |
           python3 -B red_a7.py 2>&1 | tee "$RUNNER_TEMP/red-a7.log"
           git diff --exit-code
+      - name: Verify guest assertions with each guard removed
+        if: matrix.crate == 'guest'
+        run: |
+          bash gate.sh red 2>&1 | tee "$RUNNER_TEMP/red-guest.log"
+          git diff --exit-code
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -58,5 +63,6 @@ jobs:
             ${{ runner.temp }}/gate.log
             ${{ runner.temp }}/red-a7.log
             ${{ runner.temp }}/red-a8.log
+            ${{ runner.temp }}/red-guest.log
           if-no-files-found: error
           retention-days: 14
