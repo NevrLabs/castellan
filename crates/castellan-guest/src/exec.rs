@@ -164,7 +164,7 @@ impl ExecCgroup {
         std::fs::write(self.dir.join("cgroup.kill"), b"1")
     }
 
-    /// `<dir>/cgroup.procs`, built before the fork: the child writes `self` into it.
+    /// `<dir>/cgroup.procs`, built before the fork: the child writes its own pid into it.
     fn procs(&self) -> io::Result<CString> {
         CString::new(self.dir.join("cgroup.procs").as_os_str().as_bytes())
             .map_err(|_| io::Error::other("cgroup path contains NUL"))
@@ -245,18 +245,31 @@ where
     if let Some(cg) = &exec_cgroup {
         let procs = cg.procs()?;
         // The child joins the exec cgroup itself, before `exec`. No untrusted code runs between
-        // the move and `exec`, so every descendant inherits the cgroup. Only `open`, `write` and
-        // `close` after the fork, with nothing allocated: async-signal-safe.
+        // the move and `exec`, so every descendant inherits the cgroup. `cgroup.procs` takes a
+        // numeric pid only (`self` is EINVAL). Only `open`, `getpid`, `write` and `close` after
+        // the fork, with a stack buffer and nothing allocated: async-signal-safe.
         unsafe {
             cmd.pre_exec(move || {
                 let fd = libc::open(procs.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
                 if fd < 0 {
                     return Err(io::Error::last_os_error());
                 }
-                let rc = libc::write(fd, b"self".as_ptr().cast::<libc::c_void>(), 4);
+                let mut buf = [0u8; 12];
+                let mut end = buf.len();
+                let mut pid = libc::getpid() as u32;
+                loop {
+                    end -= 1;
+                    buf[end] = b'0' + (pid % 10) as u8;
+                    pid /= 10;
+                    if pid == 0 {
+                        break;
+                    }
+                }
+                let (ptr, len) = (buf[end..].as_ptr(), buf.len() - end);
+                let rc = libc::write(fd, ptr.cast::<libc::c_void>(), len);
                 let err = io::Error::last_os_error();
                 libc::close(fd);
-                if rc != 4 {
+                if rc < 0 {
                     return Err(err);
                 }
                 Ok(())

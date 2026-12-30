@@ -494,8 +494,8 @@ MUTATIONS = [
     (
         "[cgroup] O6 the child joins the exec cgroup before it execs",
         "src/exec.rs",
-        '            let rc = libc::write(fd, b"self".as_ptr().cast::<libc::c_void>(), 4);',
-        "            let rc = 4;\n            let _ = fd;",
+        "                let rc = libc::write(fd, ptr.cast::<libc::c_void>(), len);",
+        "                let rc = len as isize;",
         [("escapes", "a_command_runs_in_its_own_cgroup_and_an_orphan_dies_with_it")],
         60,
     ),

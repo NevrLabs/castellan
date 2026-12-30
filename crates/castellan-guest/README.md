@@ -93,8 +93,9 @@ otherwise stay blocked mid-put with its temp file open.
   the exec outlives `run`.
 - **One cgroup v2 per exec (O6, [ADR 0015](../../docs/adr/0015-per-exec-cgroup-and-pid-1.md)).**
   With `--cgroup-root PATH` (or `CASTELLAN_CGROUP_ROOT`) the agent creates `exec-<pid>-<n>` under
-  that directory for every exec, and the child joins it **before it execs**, by writing `self` to
-  its `cgroup.procs` in a `pre_exec` hook. No untrusted code runs before the move, so every
+  that directory for every exec, and the child joins it **before it execs**, by writing its own
+  pid to its `cgroup.procs` in a `pre_exec` hook (`cgroup.procs` takes a numeric pid; `self` is
+  `EINVAL`). No untrusted code runs before the move, so every
   descendant inherits the cgroup. At the end of every exec, deadline or not, the agent writes
   `cgroup.kill`, reaps the leader, and removes the cgroup **only once `cgroup.procs` is empty**
   (within 2 s), re-killing while it waits: a zombie stays listed until its parent, or init, reaps
