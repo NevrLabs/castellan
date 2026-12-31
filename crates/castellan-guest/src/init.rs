@@ -81,6 +81,18 @@ fn unblock_signals() -> io::Result<()> {
     Ok(())
 }
 
+/// Make stderr non-blocking once: `note!` ignores write errors, so a blocked console fails with
+/// `EAGAIN` instead of hanging the sync and reboot.
+fn make_stderr_nonblocking() {
+    unsafe {
+        let flags = libc::fcntl(libc::STDERR_FILENO, libc::F_GETFL);
+        if flags >= 0 {
+            let flags = flags | libc::O_NONBLOCK;
+            let _ = libc::fcntl(libc::STDERR_FILENO, libc::F_SETFL, flags);
+        }
+    }
+}
+
 fn install_handlers(fd: i32) -> io::Result<()> {
     SIGNAL_FD.store(fd, Ordering::SeqCst);
     for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGCHLD] {
@@ -127,6 +139,7 @@ fn exit_init(code: i32) -> ! {
 }
 
 fn run_inner(argv: &[OsString]) -> i32 {
+    make_stderr_nonblocking();
     if argv.is_empty() || argv[0].is_empty() {
         note!("castellan-init: usage: castellan-init ARGV...");
         return 2;
@@ -182,6 +195,9 @@ fn run_inner(argv: &[OsString]) -> i32 {
         }
         if kill_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             unsafe {
+                if libc::getpgid(child_pid) != child_pid {
+                    libc::kill(child_pid, libc::SIGKILL);
+                }
                 libc::kill(-child_pid, libc::SIGKILL);
             }
             kill_deadline = None;

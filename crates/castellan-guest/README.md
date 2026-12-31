@@ -164,7 +164,8 @@ otherwise stay blocked mid-put with its temp file open.
 image does yet. It runs `ARGV...` as its only planned child, becomes a child subreaper so every
 orphan among its descendants reparents to it, and reaps every child with `waitpid(-1, WNOHANG)` in
 a self-pipe `poll` loop. `SIGTERM` and `SIGINT` are forwarded to the child; if it is still alive 5 s
-later its process group is `SIGKILL`ed. When the child exits, everything else whose parent is the
+later its process group is `SIGKILL`ed, and its pid as well when it has left that group. When the
+child exits, everything else whose parent is the
 init is `SIGKILL`ed in a bounded (5 s) repeating `/proc` sweep, and the init exits with the child's
 status (`128 + signal` when the child died from a signal). It never calls `kill(-1, ...)`: in every
 test but one the init is not PID 1, and that would signal the whole test job (the one exception
@@ -181,9 +182,9 @@ Off PID 1 the exit status is:
 - `2` when `ARGV` is missing or `ARGV[0]` is empty (usage);
 - `127` when the child cannot be spawned or its pid does not fit.
 
-As PID 1, every exit path ends the machine itself after the final sweep: it prints the exit code,
-`sync`, then `reboot(RB_AUTOBOOT)`, instead of exiting. The image's boot arguments keep
-`panic=1 reboot=k` as the backstop.
+As PID 1, every exit path ends the machine itself after the final sweep: it prints the exit code
+(a failing or blocked console write never stops it), `sync`, then `reboot(RB_AUTOBOOT)`, instead
+of exiting. The image's boot arguments keep `panic=1 reboot=k` as the backstop.
 
 The image's command must be the agent itself, or a script ending in `exec castellan-agent`, so that
 a forwarded `SIGTERM` reaches the agent. The agent handles no signal today: a `SIGTERM` ends it at
@@ -250,15 +251,16 @@ removes one guard at a time and shows the test that names it fail. Receipts: `re
 `receipts/red.log` (the original stub-first run) and `receipts/red-guards.log` (one mutation per
 guard) are from macOS; the workflow uploads the Linux logs as `guest-<sha>`.
 
-Twelve mutations are marked `[linux]` and six `[cgroup]`; both print as **skipped** on macOS,
+Thirteen mutations are marked `[linux]` and six `[cgroup]`; both print as **skipped** on macOS,
 never as green. On Linux the red step refuses to run without `CASTELLAN_CGROUP_ROOT`, which the
 hosted gate sets to a cgroup v2 directory delegated to the runner (see the workflow). One
 `[linux]` mutation removes
 `MSG_DONTWAIT` alone from the send, which only
 `a_send_after_the_flag_is_cleared_still_holds_the_deadline` can prove. The others need `/proc`:
-three break the descendant sweep, one leaks a thread, and seven break the init (the subreaper
+three break the descendant sweep, one leaks a thread, and eight break the init (the subreaper
 call, reaping, signal forwarding, the final kill, the 5 s SIGKILL escalation, the PID 1 reboot,
-and the unblock of the handled signals). The `[cgroup]` mutations remove the
+the unblock of the handled signals, and the pid-targeted SIGKILL). The `[cgroup]` mutations
+remove the
 `cgroup.kill` write, the child's move into the exec cgroup, the repeat kill of a waiting cgroup,
 the removal of a nested cgroup, and the startup probes of an unwritable and of an unlistable
 base. A mutation counts as caught only when the named test panics, and the log keeps the panic;

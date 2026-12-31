@@ -392,6 +392,49 @@ fn a_child_that_ignores_sigterm_is_sigkilled_and_the_init_exits() {
 }
 
 #[test]
+fn a_child_that_leaves_the_process_group_is_still_sigkilled_and_the_init_exits() {
+    let dir = tmpdir("c-moved");
+    let ready = dir.join("ready.pid");
+    let code = concat!(
+        "import os,signal,sys,time; ",
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN); ",
+        "os.setpgid(0, os.getpgid(os.getppid())); ",
+        "open(sys.argv[1],\"w\").write(str(os.getpid())); ",
+        "time.sleep(300)"
+    );
+    let ready_arg = ready.to_str().unwrap();
+    let mut child = spawn_init(&["python3", "-c", code, ready_arg]);
+    let init_pid = i32::try_from(child.id()).unwrap();
+    let mut init_guard = InitGuard::new(init_pid);
+    let child_pid = wait_pidfile(&ready, Duration::from_secs(5));
+    let mut child_guard = Kill::new(child_pid);
+
+    let started = Instant::now();
+    unsafe {
+        libc::kill(init_pid, libc::SIGTERM);
+    }
+    let status = wait_exit(&mut child, Duration::from_secs(8))
+        .expect("the init did not exit after SIGKILLing a child that left its process group");
+    init_guard.disarm();
+    child_guard.disarm();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(7),
+        "the init took {elapsed:?} to kill a child that left its process group"
+    );
+    assert!(
+        elapsed >= Duration::from_secs(4),
+        "the init SIGKILLed the child before the 5 s grace: {elapsed:?}"
+    );
+    assert_eq!(
+        status.code(),
+        Some(137),
+        "the init did not exit with the SIGKILLed child's status: {status:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_exit_code_propagates_from_the_child() {
     let mut child = spawn_init(&["/bin/sh", "-c", "exit 7"]);
     let init_pid = i32::try_from(child.id()).unwrap();

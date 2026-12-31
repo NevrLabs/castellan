@@ -616,6 +616,17 @@ MUTATIONS = [
         60,
     ),
     (
+        "[linux] PID 1 the 5 s SIGKILL escalation also kills the child by pid",
+        "src/init.rs",
+        "                    libc::kill(child_pid, libc::SIGKILL);",
+        "                    let _ = child_pid;",
+        [(
+            "init",
+            "a_child_that_leaves_the_process_group_is_still_sigkilled_and_the_init_exits",
+        )],
+        60,
+    ),
+    (
         "[linux] PID 1 as PID 1 the init calls reboot(RB_AUTOBOOT)",
         "src/init.rs",
         "            let rc = libc::reboot(libc::RB_AUTOBOOT);",
