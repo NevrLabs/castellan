@@ -257,7 +257,8 @@ fn sweep_children(my_pid: i32) {
     let deadline = Instant::now() + SWEEP_GRACE;
     let mut unmounted_logged = false;
     let mut survivors = 0usize;
-    let mut unknown = false;
+    // Set on every pass before it is read: true when the count could not be taken.
+    let mut unknown;
     loop {
         let _ = reap_all(-1);
         let remaining = match children_remain() {
