@@ -552,6 +552,102 @@ MUTATIONS = [
         [("escapes", "require_cgroup_refuses_exec_without_a_base")],
         60,
     ),
+    (
+        "[linux] PID 1 the subreaper call makes an orphan reparent to the init",
+        "src/init.rs",
+        "    let rc = unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) };",
+        "    let rc = 0;",
+        [
+            (
+                "init",
+                "an_orphan_is_reparented_to_the_init_and_reaped_when_it_dies",
+            )
+        ],
+        60,
+    ),
+    (
+        "[linux] PID 1 every child is reaped in the loop",
+        "src/init.rs",
+        "        let pid = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };",
+        "        let pid = 0;",
+        [
+            (
+                "init",
+                "an_orphan_is_reparented_to_the_init_and_reaped_when_it_dies",
+            )
+        ],
+        60,
+    ),
+    (
+        "[linux] PID 1 SIGTERM and SIGINT are forwarded to the child",
+        "src/init.rs",
+        "            libc::kill(child_pid, sig);",
+        "            let _ = (child_pid, sig);",
+        [
+            (
+                "init",
+                "sigterm_to_the_init_reaches_the_child_and_the_orphan_is_killed",
+            )
+        ],
+        60,
+    ),
+    (
+        "[linux] PID 1 the final sweep kills what is left under the init",
+        "src/init.rs",
+        "                libc::kill(pid, libc::SIGKILL);",
+        "                let _ = pid;",
+        [
+            (
+                "init",
+                "sigterm_to_the_init_reaches_the_child_and_the_orphan_is_killed",
+            )
+        ],
+        60,
+    ),
+    (
+        "[linux] PID 1 the 5 s SIGKILL escalation kills a child that ignores SIGTERM",
+        "src/init.rs",
+        "                libc::kill(-child_pid, libc::SIGKILL);",
+        "                let _ = child_pid;",
+        [(
+            "init",
+            "a_child_that_ignores_sigterm_is_sigkilled_and_the_init_exits",
+        )],
+        60,
+    ),
+    (
+        "[linux] PID 1 the 5 s SIGKILL escalation also kills the child by pid",
+        "src/init.rs",
+        "                    libc::kill(child_pid, libc::SIGKILL);",
+        "                    let _ = child_pid;",
+        [(
+            "init",
+            "a_child_that_leaves_the_process_group_is_still_sigkilled_and_the_init_exits",
+        )],
+        60,
+    ),
+    (
+        "[linux] PID 1 as PID 1 the init calls reboot(RB_AUTOBOOT)",
+        "src/init.rs",
+        "            let rc = libc::reboot(libc::RB_AUTOBOOT);",
+        "            let rc = 0;",
+        [(
+            "init",
+            "as_pid_1_the_init_reboots_its_namespace_instead_of_exiting",
+        )],
+        60,
+    ),
+    (
+        "[linux] PID 1 the init unblocks SIGTERM, SIGINT and SIGCHLD before spawning",
+        "src/init.rs",
+        "        if libc::sigprocmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut()) != 0 {",
+        "        if false && libc::sigprocmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut()) != 0 {",
+        [(
+            "init",
+            "a_sigterm_blocked_in_the_parent_mask_still_reaches_the_child",
+        )],
+        60,
+    ),
 ]
 
 

@@ -570,7 +570,10 @@ fn sweep_descendants(root: i32) {
     let mut killed = HashSet::new();
     for _ in 0..4 {
         let mut children: HashMap<i32, Vec<i32>> = HashMap::new();
-        for (pid, ppid) in proc_ppids() {
+        let Ok(ppids) = proc_ppids() else {
+            break;
+        };
+        for (pid, ppid) in ppids {
             children.entry(ppid).or_default().push(pid);
         }
         let mut tree = vec![root];
@@ -598,11 +601,9 @@ fn sweep_descendants(root: i32) {
 fn sweep_descendants(_root: i32) {}
 
 #[cfg(target_os = "linux")]
-fn proc_ppids() -> Vec<(i32, i32)> {
+pub(crate) fn proc_ppids() -> io::Result<Vec<(i32, i32)>> {
     let mut v = Vec::new();
-    let Ok(dir) = std::fs::read_dir("/proc") else {
-        return v;
-    };
+    let dir = std::fs::read_dir("/proc")?;
     for entry in dir.flatten() {
         let Some(pid) = entry
             .file_name()
@@ -625,7 +626,7 @@ fn proc_ppids() -> Vec<(i32, i32)> {
             }
         }
     }
-    v
+    Ok(v)
 }
 
 /// Child plus its process-group id. The group id is disarmed before any reap, so a reused
