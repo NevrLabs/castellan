@@ -581,8 +581,8 @@ MUTATIONS = [
     (
         "[linux] PID 1 SIGTERM and SIGINT are forwarded to the child",
         "src/init.rs",
-        "                        libc::kill(child_pid, sig);",
-        "                        let _ = (child_pid, sig);",
+        "            libc::kill(child_pid, sig);",
+        "            let _ = (child_pid, sig);",
         [
             (
                 "init",
@@ -623,6 +623,17 @@ MUTATIONS = [
         [(
             "init",
             "as_pid_1_the_init_reboots_its_namespace_instead_of_exiting",
+        )],
+        60,
+    ),
+    (
+        "[linux] PID 1 the init unblocks SIGTERM, SIGINT and SIGCHLD before spawning",
+        "src/init.rs",
+        "        if libc::sigprocmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut()) != 0 {",
+        "        if false && libc::sigprocmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut()) != 0 {",
+        [(
+            "init",
+            "a_sigterm_blocked_in_the_parent_mask_still_reaches_the_child",
         )],
         60,
     ),

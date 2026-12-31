@@ -298,6 +298,59 @@ fn sigterm_to_the_init_reaches_the_child_and_the_orphan_is_killed() {
 }
 
 #[test]
+fn a_sigterm_blocked_in_the_parent_mask_still_reaches_the_child() {
+    let dir = tmpdir("blocked-term");
+    let child_file = dir.join("child.pid");
+    let marker = dir.join("got-term");
+    let script = format!(
+        "echo $$ > {child}; trap 'echo got > {marker}; exit 42' TERM; while :; do sleep 0.05; done",
+        child = child_file.display(),
+        marker = marker.display()
+    );
+    let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
+    let mut old: libc::sigset_t = unsafe { std::mem::zeroed() };
+    unsafe {
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGTERM);
+        assert_eq!(
+            libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old),
+            0,
+            "cannot block SIGTERM in the test thread"
+        );
+    }
+    let mut child = spawn_init(&["/bin/sh", "-c", script.as_str()]);
+    unsafe {
+        libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
+    }
+    let init_pid = i32::try_from(child.id()).unwrap();
+    let mut init_guard = InitGuard::new(init_pid);
+    let child_pid = wait_pidfile(&child_file, Duration::from_secs(5));
+    let mut child_guard = Kill::new(child_pid);
+
+    unsafe {
+        libc::kill(init_pid, libc::SIGTERM);
+    }
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !marker.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the child never received SIGTERM: the init did not unblock it"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let status = wait_exit(&mut child, Duration::from_secs(10))
+        .expect("the init did not exit after the child exited");
+    init_guard.disarm();
+    child_guard.disarm();
+    assert_eq!(
+        status.code(),
+        Some(42),
+        "the init did not exit with the child's status: {status:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_child_that_ignores_sigterm_is_sigkilled_and_the_init_exits() {
     let dir = tmpdir("c");
     let child_file = dir.join("child.pid");
@@ -358,10 +411,17 @@ fn as_pid_1_the_init_reboots_its_namespace_instead_of_exiting() {
     // was killed with a SIGHUP signal." unshare(1) and sudo re-raise the signal that killed their
     // child, so the parent sees SIGHUP only when the init called reboot; a normal PID 1 exit would
     // report the child's status (7) instead. `-n` fails at once without passwordless sudo, and
-    // `--kill-child` takes the namespace's init down with `unshare` if the test is killed.
+    // `--kill-child` takes the namespace's init down with `unshare` if the test is killed. The
+    // root `timeout` wrapper cleans up on expiry; timeout(1): "124 if COMMAND times out, and
+    // --preserve-status is not specified ... the exit status of COMMAND otherwise", and it does
+    // not expire here, so it propagates the command's signal death unchanged.
     let mut command = Command::new("sudo");
     command.args([
         "-n",
+        "timeout",
+        "--signal=KILL",
+        "--kill-after=5",
+        "30",
         "unshare",
         "--pid",
         "--fork",

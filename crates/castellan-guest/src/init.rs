@@ -27,6 +27,8 @@ const SWEEP_GRACE: Duration = Duration::from_secs(5);
 const SWEEP_PAUSE: Duration = Duration::from_millis(20);
 
 static SIGNAL_FD: AtomicI32 = AtomicI32::new(-1);
+/// A shutdown signal whose wake-pipe write failed because the pipe was full; 0 means none.
+static LATCHED_SIGNAL: AtomicI32 = AtomicI32::new(0);
 
 /// Best-effort diagnostic: a closed console must never panic and skip the sync and reboot.
 fn note(args: std::fmt::Arguments<'_>) {
@@ -47,8 +49,9 @@ extern "C" fn on_signal(sig: libc::c_int) {
     if fd >= 0 {
         let byte = sig as u8;
         let ptr = std::ptr::from_ref(&byte).cast::<libc::c_void>();
-        unsafe {
-            libc::write(fd, ptr, 1);
+        let written = unsafe { libc::write(fd, ptr, 1) };
+        if written != 1 && sig != libc::SIGCHLD {
+            LATCHED_SIGNAL.store(sig, Ordering::SeqCst);
         }
     }
     unsafe {
@@ -60,6 +63,20 @@ fn become_subreaper() -> io::Result<()> {
     let rc = unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) };
     if rc != 0 {
         return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn unblock_signals() -> io::Result<()> {
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGTERM);
+        libc::sigaddset(&mut set, libc::SIGINT);
+        libc::sigaddset(&mut set, libc::SIGCHLD);
+        if libc::sigprocmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut()) != 0 {
+            return Err(io::Error::last_os_error());
+        }
     }
     Ok(())
 }
@@ -127,6 +144,10 @@ fn run_inner(argv: &[OsString]) -> i32 {
         return 1;
     }
     let (wake_read, wake_write) = (fds[0], fds[1]);
+    if let Err(e) = unblock_signals() {
+        note!("castellan-init: cannot unblock SIGTERM/SIGINT/SIGCHLD: {e}");
+        return 1;
+    }
     if let Err(e) = install_handlers(wake_write) {
         note!("castellan-init: cannot install signal handlers: {e}");
         return 1;
@@ -219,36 +240,45 @@ fn poll_wakeup(fd: i32, timeout: Option<Duration>) -> io::Result<()> {
     Ok(())
 }
 
+/// Forward a shutdown signal to the child and arm the 5 s kill deadline on the first one.
+fn handle_signal(sig: i32, child_pid: i32, deadline: &mut Option<Instant>) {
+    if sig == libc::SIGTERM || sig == libc::SIGINT {
+        unsafe {
+            libc::kill(child_pid, sig);
+        }
+        if deadline.is_none() {
+            *deadline = Some(Instant::now() + TERM_GRACE);
+        }
+    }
+}
+
 /// Read every pending signal byte: forward `SIGTERM`/`SIGINT` to the child and arm the 5 s kill
-/// deadline on the first one.
+/// deadline on the first one, then handle any shutdown signal latched by a full pipe.
 fn handle_wakeup(fd: i32, child_pid: i32, deadline: &mut Option<Instant>) -> io::Result<()> {
     let mut buf = [0u8; 64];
     loop {
         let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast::<libc::c_void>(), buf.len()) };
         if n > 0 {
             for &byte in &buf[..n as usize] {
-                let sig = i32::from(byte);
-                if sig == libc::SIGTERM || sig == libc::SIGINT {
-                    unsafe {
-                        libc::kill(child_pid, sig);
-                    }
-                    if deadline.is_none() {
-                        *deadline = Some(Instant::now() + TERM_GRACE);
-                    }
-                }
+                handle_signal(i32::from(byte), child_pid, deadline);
             }
             continue;
         }
         if n == 0 {
-            return Ok(());
+            break;
         }
         let e = io::Error::last_os_error();
         match e.kind() {
             io::ErrorKind::Interrupted => continue,
-            io::ErrorKind::WouldBlock => return Ok(()),
+            io::ErrorKind::WouldBlock => break,
             _ => return Err(e),
         }
     }
+    let latched = LATCHED_SIGNAL.swap(0, Ordering::SeqCst);
+    if latched != 0 {
+        handle_signal(latched, child_pid, deadline);
+    }
+    Ok(())
 }
 
 /// Kill everything that is now a child of the init, repeating as grandchildren reparent to it,

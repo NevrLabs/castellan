@@ -250,15 +250,15 @@ removes one guard at a time and shows the test that names it fail. Receipts: `re
 `receipts/red.log` (the original stub-first run) and `receipts/red-guards.log` (one mutation per
 guard) are from macOS; the workflow uploads the Linux logs as `guest-<sha>`.
 
-Eleven mutations are marked `[linux]` and six `[cgroup]`; both print as **skipped** on macOS,
+Twelve mutations are marked `[linux]` and six `[cgroup]`; both print as **skipped** on macOS,
 never as green. On Linux the red step refuses to run without `CASTELLAN_CGROUP_ROOT`, which the
 hosted gate sets to a cgroup v2 directory delegated to the runner (see the workflow). One
 `[linux]` mutation removes
 `MSG_DONTWAIT` alone from the send, which only
 `a_send_after_the_flag_is_cleared_still_holds_the_deadline` can prove. The others need `/proc`:
-three break the descendant sweep, one leaks a thread, and six break the init (the subreaper call,
-reaping, signal forwarding, the final kill, the 5 s SIGKILL escalation, and the PID 1 reboot). The
-`[cgroup]` mutations remove the
+three break the descendant sweep, one leaks a thread, and seven break the init (the subreaper
+call, reaping, signal forwarding, the final kill, the 5 s SIGKILL escalation, the PID 1 reboot,
+and the unblock of the handled signals). The `[cgroup]` mutations remove the
 `cgroup.kill` write, the child's move into the exec cgroup, the repeat kill of a waiting cgroup,
 the removal of a nested cgroup, and the startup probes of an unwritable and of an unlistable
 base. A mutation counts as caught only when the named test panics, and the log keeps the panic;
@@ -272,7 +272,10 @@ AF_VSOCK path has never accepted a real connection, and the peer-CID refusal
 proven on the hosted gate but no image mounts a cgroup root for the agent yet, and `castellan-init`
 is built and proven on the hosted gate but no image has run it as PID 1 yet (ADR 0015). The PID 1
 `reboot(RB_AUTOBOOT)` path is exercised as a namespace PID 1 on the hosted gate; the `sync` before
-it is not observable there, and a real Firecracker reset remains a live item for the image lane. No
+it is not observable there, and a real Firecracker reset remains a live item for the image lane.
+The wake-pipe signal latch (a shutdown signal that finds the pipe full) has no test and no
+mutation because exercising it needs a full pipe, which is not worth building; it cannot produce a
+false pass because nothing claims it is proven. No
 filesystem freeze. The accepted connection has no idle read bound —
 the node is the trusted side, and an idle bound belongs to the mux/transport layer (A1).
 
