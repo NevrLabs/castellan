@@ -20,6 +20,10 @@ pub struct Policy {
     pub max_output: u32,
     pub max_deadline_ms: u32,
     pub max_put: u64,
+    /// One cgroup v2 per exec (O6, ADR 0015). `None`: the `/proc` sweep is the containment.
+    pub cgroup: Option<exec::CgroupBase>,
+    /// Refuse EXEC rather than run it without a cgroup.
+    pub require_cgroup: bool,
 }
 
 impl Default for Policy {
@@ -29,6 +33,8 @@ impl Default for Policy {
             max_output: proto::MAX_OUTPUT_CAP,
             max_deadline_ms: proto::MAX_DEADLINE_MS,
             max_put: proto::MAX_PUT,
+            cgroup: None,
+            require_cgroup: false,
         }
     }
 }
@@ -259,6 +265,14 @@ fn run_exec<S: Write>(s: &mut S, id: u64, req: ExecReq, policy: &Policy) -> Resu
     if req.argv.is_empty() || req.deadline_ms == 0 {
         return send_error(s, id, code::BAD_ARG, "exec needs argv and a deadline");
     }
+    if policy.require_cgroup && policy.cgroup.is_none() {
+        return send_error(
+            s,
+            id,
+            code::NO_CGROUP,
+            "exec refused: no cgroup per exec (--require-cgroup)",
+        );
+    }
     let spec = exec::Spec {
         argv: req.argv,
         env: req.env,
@@ -268,7 +282,7 @@ fn run_exec<S: Write>(s: &mut S, id: u64, req: ExecReq, policy: &Policy) -> Resu
         stderr_cap: req.stderr_cap.min(policy.max_output) as usize,
     };
     let mut peer_gone = false;
-    let result = exec::run(&spec, |which: Out, data: &[u8]| {
+    let result = exec::run_in(&spec, policy.cgroup.as_ref(), |which: Out, data: &[u8]| {
         let payload =
             proto::encode_chunk(which, data).map_err(|e| std::io::Error::other(e.to_string()))?;
         proto::write_frame(s, id, proto::EXEC_CHUNK, &payload).map_err(|_| {

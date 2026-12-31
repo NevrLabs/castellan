@@ -55,6 +55,8 @@ pub mod code {
     pub const IO: u32 = 6;
     pub const UNIMPLEMENTED: u32 = 7;
     pub const TOO_LARGE: u32 = 8;
+    /// EXEC refused because a cgroup per exec is required and the agent has none (ADR 0015).
+    pub const NO_CGROUP: u32 = 9;
 }
 
 /// A framing or payload fault. Never panics: every constructor is a refusal.

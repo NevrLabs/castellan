@@ -5,14 +5,20 @@
 //! child is reaped). The SSH/mux half of that file is deliberately absent: this is child I/O only.
 //!
 //! Both pipes are read with `poll` on the calling thread, so an exec owns no reader threads that
-//! a descendant could pin. A descendant that calls `setsid` leaves the process group; Linux gets a
-//! bounded `/proc` sweep before the group kill, and everywhere the drain is time-bounded and both
-//! pipe descriptors are closed before `run` returns.
+//! a descendant could pin. With a [`CgroupBase`] every exec gets a cgroup v2 of its own and ends
+//! with `cgroup.kill`, which no double fork or `setsid` escapes (O6, ADR 0015). Without one, a
+//! descendant that calls `setsid` leaves the process group and Linux gets a bounded `/proc`
+//! sweep; everywhere the drain is time-bounded and both pipe descriptors are closed before `run`
+//! returns.
 
+use std::ffi::CString;
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 pub use crate::proto::Out;
@@ -21,6 +27,10 @@ pub use crate::proto::Out;
 const KILL_GRACE: Duration = Duration::from_secs(2);
 /// How long the drain may run after the kill before output is declared uncertain.
 const DRAIN_GRACE: Duration = Duration::from_secs(1);
+/// How long a killed cgroup may take to become empty and removable before containment is
+/// called uncertain. A process forked while the kill was running, or moved in afterwards, can
+/// still be listed; a zombie is not, because `cgroup.procs` lists live processes only.
+const CGROUP_GRACE: Duration = Duration::from_secs(2);
 /// Polling interval while the child runs; also the chunk-forwarding granularity.
 const POLL: Duration = Duration::from_millis(20);
 /// Read size from one pipe.
@@ -51,11 +61,211 @@ pub struct Outcome {
     pub stderr_truncated: bool,
     pub stdout_total: u64,
     pub stderr_total: u64,
+    /// What contained the exec's descendants at the end of it.
+    pub containment: Containment,
 }
 
-/// Run one child. `sink` receives each capped chunk as it arrives; if it fails, the group is
-/// killed and the error is returned (the caller's peer is gone).
-pub fn run<F>(spec: &Spec, mut sink: F) -> io::Result<Outcome>
+/// How the exec's descendants were contained. The node is told nothing: this is for the agent's
+/// own log, so a configured cgroup that did not work is never mistaken for a working one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Containment {
+    /// `cgroup.kill` was written and the cgroup was removed empty.
+    Cgroup,
+    /// No cgroup was configured: the process group and, on Linux, the `/proc` sweep.
+    Sweep,
+    /// A cgroup was configured but could not be killed, emptied or removed in time, so something
+    /// may have survived the exec. The sweep ran as well only when the kill write itself failed.
+    Uncertain,
+}
+
+/// The cgroup v2 directory under which every exec gets a cgroup of its own (O6, ADR 0015).
+///
+/// No controller is enabled on the per-exec cgroups: only `cgroup.kill` is used, so the agent's
+/// own process may stay where it is and the base itself holds no processes. Enabling controllers
+/// later would need the agent to live in a leaf cgroup of its own (the v2 "no internal process"
+/// rule). One agent per base: the startup sweep kills every `exec-*` cgroup under the base,
+/// whoever started it.
+#[derive(Debug, Clone)]
+pub struct CgroupBase {
+    root: PathBuf,
+}
+
+impl CgroupBase {
+    /// Open the base, creating it if missing. Only a cgroup v2 directory has `cgroup.kill`;
+    /// anything else is refused, so a misconfigured image never reports containment it lacks.
+    /// The root must be absolute: the child would open a relative one from the request's
+    /// working directory, move nothing, and be reported clean.
+    pub fn open(root: impl Into<PathBuf>) -> io::Result<Self> {
+        let root = root.into();
+        if !root.is_absolute() {
+            return Err(io::Error::other(format!(
+                "{} is not an absolute path",
+                root.display()
+            )));
+        }
+        std::fs::create_dir_all(&root)?;
+        if !root.join("cgroup.kill").try_exists()? {
+            return Err(io::Error::other(format!(
+                "{} is not a cgroup v2 directory",
+                root.display()
+            )));
+        }
+        // Prove that a cgroup can be created here, so an unwritable base is refused now rather
+        // than by every exec, and that it can be listed, or the startup sweep could not see what
+        // a previous agent left (a directory with mode 0300 allows the first and not the second).
+        let probe = new_dir(&root)?;
+        std::fs::remove_dir(&probe.dir)?;
+        std::fs::read_dir(&root)?;
+        Ok(CgroupBase { root })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Kill and remove every `exec-*` cgroup under the base. Returns the ones still there
+    /// after [`CGROUP_GRACE`]: something survived a SIGKILL, or the directory did not go. A base
+    /// that cannot be listed is an error, never "nothing stale".
+    pub fn sweep_stale(&self) -> io::Result<Vec<PathBuf>> {
+        let mut left = Vec::new();
+        for entry in std::fs::read_dir(&self.root)? {
+            let entry = entry?;
+            let path = entry.path();
+            let is_exec = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("exec-"));
+            if !is_exec {
+                continue;
+            }
+            // `drain_and_remove` kills what is still inside, then waits for it to be reaped.
+            let kept = ExecCgroup { dir: path.clone() }.drain_and_remove(CGROUP_GRACE);
+            if kept == Containment::Uncertain {
+                left.push(path);
+            }
+        }
+        Ok(left)
+    }
+
+    /// A new cgroup for one exec.
+    fn exec_dir(&self) -> io::Result<ExecCgroup> {
+        new_dir(&self.root)
+    }
+}
+
+/// A new cgroup under `base`. The name carries the agent's pid and a counter, so a name is never
+/// reused within one agent and a leftover of an earlier run is skipped, not reused.
+fn new_dir(base: &Path) -> io::Result<ExecCgroup> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let dir = base.join(format!(
+            "exec-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(ExecCgroup { dir }),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// One exec's cgroup. Killed and removed on every exit path; a populated one cannot be removed,
+/// so a survivor is left behind for the next agent's [`CgroupBase::sweep_stale`], never called
+/// clean.
+struct ExecCgroup {
+    dir: PathBuf,
+}
+
+impl ExecCgroup {
+    /// SIGKILL the cgroup tree: the kernel kills the cgroup and every cgroup under it, so one
+    /// write also covers what the command made below its own. Membership does not depend on
+    /// any parent being alive, which is what a double fork or `setsid` exploits against the
+    /// `/proc` sweep.
+    fn kill(&self) -> io::Result<()> {
+        std::fs::write(self.dir.join("cgroup.kill"), b"1")
+    }
+
+    /// `<dir>/cgroup.procs`, built before the fork: the child writes its own pid into it.
+    fn procs(&self) -> io::Result<CString> {
+        CString::new(self.dir.join("cgroup.procs").as_os_str().as_bytes())
+            .map_err(|_| io::Error::other("cgroup path contains NUL"))
+    }
+
+    /// Remove the cgroup and any cgroup made under it, deepest first. The plain removal is
+    /// tried first because it needs no descriptor: the walk holds one per level, and its time
+    /// grows with the tree (ponytail: not bounded here; a hostile tree makes one call slow, and
+    /// the caller's deadline still ends the wait as `Uncertain`). The kernel's interface files
+    /// are not directories and are not touched.
+    fn remove_tree(dir: &Path) -> io::Result<()> {
+        if std::fs::remove_dir(dir).is_ok() {
+            return Ok(());
+        }
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                Self::remove_tree(&entry.path())?;
+            }
+        }
+        std::fs::remove_dir(dir)
+    }
+
+    /// Wait for the cgroup to be empty and remove it. The removal is the proof: the kernel
+    /// removes a cgroup only when it has no children and no live processes, so a process
+    /// forked while a kill was running, moved in afterwards, or left in a nested cgroup makes
+    /// the removal fail and the wait continue. A cgroup that is gone before this ran is not
+    /// clean either: something else removed it, and that is reported, never assumed away.
+    fn drain_and_remove(self, budget: Duration) -> Containment {
+        let deadline = Instant::now() + budget;
+        loop {
+            match std::fs::read_to_string(self.dir.join("cgroup.procs")) {
+                Err(_) => return Containment::Uncertain,
+                Ok(procs) if !procs.trim().is_empty() => {}
+                Ok(_) => {
+                    if Self::remove_tree(&self.dir).is_ok() {
+                        return Containment::Cgroup;
+                    }
+                }
+            }
+            if Instant::now() >= deadline {
+                return Containment::Uncertain;
+            }
+            let _ = self.kill();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for ExecCgroup {
+    fn drop(&mut self) {
+        // Kill first: an error after the spawn must not leave a `setsid` process alive in here.
+        let _ = self.kill();
+        // Best effort. What cannot be removed is named here, and the next agent's sweep gets it.
+        if let Err(e) = Self::remove_tree(&self.dir) {
+            if e.kind() != io::ErrorKind::NotFound {
+                eprintln!(
+                    "castellan-guest: exec cgroup not removed: {}: {e}",
+                    self.dir.display()
+                );
+            }
+        }
+    }
+}
+
+/// Run one child with no cgroup: the process group and the `/proc` sweep are the containment.
+pub fn run<F>(spec: &Spec, sink: F) -> io::Result<Outcome>
+where
+    F: FnMut(Out, &[u8]) -> io::Result<()>,
+{
+    run_in(spec, None, sink)
+}
+
+/// Run one child. With a base, the child joins a cgroup of its own before anything it runs can
+/// fork, and the cgroup is killed at the end of the exec, whatever ended it. `sink` receives each
+/// capped chunk as it arrives; if it fails, the group is killed and the error is returned (the
+/// caller's peer is gone).
+pub fn run_in<F>(spec: &Spec, cgroup: Option<&CgroupBase>, mut sink: F) -> io::Result<Outcome>
 where
     F: FnMut(Out, &[u8]) -> io::Result<()>,
 {
@@ -77,6 +287,45 @@ where
     }
     if let Some(dir) = &spec.cwd {
         cmd.current_dir(dir);
+    }
+    // Created before the fork and removed on every exit path, including a failed spawn.
+    let exec_cgroup = match cgroup {
+        Some(base) => Some(base.exec_dir()?),
+        None => None,
+    };
+    if let Some(cg) = &exec_cgroup {
+        let procs = cg.procs()?;
+        // The child joins the exec cgroup itself, before `exec`. No untrusted code runs between
+        // the move and `exec`, so every descendant inherits the cgroup. `cgroup.procs` takes a
+        // numeric pid only (`self` is EINVAL). Only `open`, `getpid`, `write` and `close` after
+        // the fork, with a stack buffer and nothing allocated: async-signal-safe.
+        unsafe {
+            cmd.pre_exec(move || {
+                let fd = libc::open(procs.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+                if fd < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let mut buf = [0u8; 12];
+                let mut end = buf.len();
+                let mut pid = libc::getpid() as u32;
+                loop {
+                    end -= 1;
+                    buf[end] = b'0' + (pid % 10) as u8;
+                    pid /= 10;
+                    if pid == 0 {
+                        break;
+                    }
+                }
+                let (ptr, len) = (buf[end..].as_ptr(), buf.len() - end);
+                let rc = libc::write(fd, ptr.cast::<libc::c_void>(), len);
+                let err = io::Error::last_os_error();
+                libc::close(fd);
+                if rc < 0 {
+                    return Err(err);
+                }
+                Ok(())
+            });
+        }
     }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -115,11 +364,29 @@ where
     let deadline = Instant::now() + spec.deadline;
     let driven = drive(&mut group, &mut out, &mut err, &mut sink, deadline);
 
-    // Whatever happened, kill and reap before returning. The unreaped leader still anchors the
-    // process-group id, so the group is signalled before `wait`.
-    group.sweep_descendants();
+    // Whatever happened, kill and reap before returning. With a cgroup, `cgroup.kill` goes first:
+    // membership does not depend on any parent being alive, so a double fork or `setsid` cannot
+    // escape it. Without one, the unreaped leader still anchors both its process-group id and its
+    // tree, so the sweep and the group signal both come before `wait`.
+    let mut containment = Containment::Sweep;
+    match &exec_cgroup {
+        Some(cg) => match cg.kill() {
+            Ok(()) => containment = Containment::Cgroup,
+            Err(_) => group.sweep_descendants(),
+        },
+        None => group.sweep_descendants(),
+    }
     group.kill();
     let status = group.reap(KILL_GRACE);
+    // Before the `?`s, so a failed drive still cleans up and the outcome is still logged. Only
+    // an empty cgroup can be removed, so a survivor is never called clean.
+    if let Some(cg) = exec_cgroup {
+        let dir = cg.dir.display().to_string();
+        containment = cg.drain_and_remove(CGROUP_GRACE);
+        if containment == Containment::Uncertain {
+            eprintln!("castellan-guest: exec cgroup not removed: {dir}");
+        }
+    }
     let timed_out = driven?;
     let status = status?;
 
@@ -158,6 +425,7 @@ where
         stderr_truncated,
         stdout_total,
         stderr_total,
+        containment,
     })
 }
 
@@ -288,12 +556,13 @@ fn wait_ready(fds: [RawFd; 2], timeout: Duration) -> io::Result<(bool, bool)> {
 
 /// Best effort against a descendant that left the group (`setsid`, `setpgid`, `daemon(3)`).
 ///
-/// A cgroup per exec is the real containment; A0 has none, so on Linux the leader's whole tree is
-/// taken from one reading of `/proc` and killed **before** the leader dies. Killing while still
-/// walking would lose the lower levels: once a parent dies its children reparent and can no longer
-/// be attributed. The repeats catch what the leader started meanwhile. A descendant whose parent
-/// has already exited, or that is forked while the sweep runs, still escapes the kill; the bounded
-/// drain and the dropped pipe descriptors keep that escape from leaking anything in the agent.
+/// A cgroup per exec is the real containment; without a base there is none, so on Linux the
+/// leader's whole tree is taken from one reading of `/proc` and killed **before** the leader
+/// dies. Killing while still walking would lose the lower levels: once a parent dies its
+/// children reparent and can no longer be attributed. The repeats catch what the leader started
+/// meanwhile. A descendant whose parent has already exited, or that is forked while the sweep
+/// runs, still escapes the kill; the bounded drain and the dropped pipe descriptors keep that
+/// escape from leaking anything in the agent.
 #[cfg(target_os = "linux")]
 fn sweep_descendants(root: i32) {
     use std::collections::{HashMap, HashSet};
@@ -441,5 +710,21 @@ impl Drop for Group {
     fn drop(&mut self) {
         self.kill();
         let _ = self.reap(Duration::from_millis(500));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plain_directory_is_not_a_cgroup_base() {
+        let dir = std::env::temp_dir().join(format!("castellan-notcgroup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(
+            CgroupBase::open(&dir).is_err(),
+            "a directory without cgroup.kill was accepted as a cgroup base"
+        );
+        let _ = std::fs::remove_dir(&dir);
     }
 }
