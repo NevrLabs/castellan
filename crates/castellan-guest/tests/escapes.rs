@@ -365,7 +365,7 @@ fn stale_exec_cgroups_are_killed_and_removed_at_startup() {
     });
 
     let base = exec::CgroupBase::open(&dir).unwrap();
-    let left = base.sweep_stale();
+    let left = base.sweep_stale().unwrap();
     // Before the join: with no kill the sleeper lives for 300 s and the join would hang instead
     // of failing. A panic here drops the pid guard, which kills it.
     assert!(left.is_empty(), "stale cgroups still populated: {left:?}");
@@ -395,9 +395,11 @@ fn a_nested_cgroup_left_by_the_command_is_removed_with_the_exec() {
     let work = std::env::temp_dir().join(format!("castellan-nested-{}", std::process::id()));
     std::fs::create_dir_all(&work).unwrap();
     let pidfile = work.join("nested.pid");
-    // Make a cgroup under the exec's own, park a process in it, and say which.
+    // Make a cgroup under the exec's own, park a process in it, and say which. Every step is
+    // fatal and the move is read back, so a setup failure cannot pass as a clean removal of a
+    // cgroup that was never made.
     let script = format!(
-        "d=\"$CGMOUNT$(cut -d: -f3 /proc/self/cgroup)\"; mkdir \"$d/sub\"; sleep 300 & echo $! > \"$d/sub/cgroup.procs\"; echo $! > {}",
+        "d=\"$CGMOUNT$(cut -d: -f3 /proc/self/cgroup)\"; mkdir \"$d/sub\" || exit 3; sleep 300 & p=$!; echo \"$p\" > \"$d/sub/cgroup.procs\" || exit 4; grep -qx \"$p\" \"$d/sub/cgroup.procs\" || exit 5; echo \"$p\" > {}",
         pidfile.display()
     );
     let policy = Policy {
@@ -490,6 +492,8 @@ fn a_relative_cgroup_root_is_refused_before_anything_is_created() {
 /// O6: an agent told to require a cgroup, with none it can use, runs nothing at all.
 #[test]
 fn require_cgroup_refuses_exec_without_a_base() {
+    // The leak checks elsewhere count descriptors and threads process-wide.
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let policy = Policy {
         require_cgroup: true,
         ..Policy::default()

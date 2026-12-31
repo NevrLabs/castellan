@@ -96,9 +96,11 @@ otherwise stay blocked mid-put with its temp file open.
   that directory for every exec, and the child joins it **before it execs**, by writing its own
   pid to its `cgroup.procs` in a `pre_exec` hook (`cgroup.procs` takes a numeric pid; `self` is
   `EINVAL`). No untrusted code runs before the move, so every descendant inherits the cgroup. The
-  root must be absolute and writable: a relative one would be opened by the child from the
-  request's working directory, so it is refused before anything is created, and `open` probes the
-  base by creating and removing a cgroup, so an unwritable one is refused when the agent starts.
+  root must be absolute, writable and readable: a relative one would be opened by the child from
+  the request's working directory, so it is refused before anything is created, and `open` probes
+  the base by creating and removing a cgroup and by listing it, so an unwritable or unlistable one
+  is refused when the agent starts. A base that cannot be listed later is reported, and under
+  `--require-cgroup` it stops the agent; it is never reported as nothing stale.
   One agent per base: the startup sweep kills every `exec-*` cgroup under it, whoever started it.
 - At the end of every exec, deadline or not, the agent writes `cgroup.kill` (in the exec cgroup
   and in any cgroup the command made under it), reaps the leader, and removes the cgroup **only

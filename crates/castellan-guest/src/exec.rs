@@ -111,9 +111,11 @@ impl CgroupBase {
             )));
         }
         // Prove that a cgroup can be created here, so an unwritable base is refused now rather
-        // than by every exec.
+        // than by every exec, and that it can be listed, or the startup sweep could not see what
+        // a previous agent left (a directory with mode 0300 allows the first and not the second).
         let probe = new_dir(&root)?;
         std::fs::remove_dir(&probe.dir)?;
+        std::fs::read_dir(&root)?;
         Ok(CgroupBase { root })
     }
 
@@ -122,13 +124,11 @@ impl CgroupBase {
     }
 
     /// Kill and remove every `exec-*` cgroup under the base. Returns the ones still there
-    /// after [`CGROUP_GRACE`]: something survived a SIGKILL, or the directory did not go.
-    pub fn sweep_stale(&self) -> Vec<PathBuf> {
-        let Ok(entries) = std::fs::read_dir(&self.root) else {
-            return Vec::new();
-        };
+    /// after [`CGROUP_GRACE`]: something survived a SIGKILL, or the directory did not go. A base
+    /// that cannot be listed is an error, never "nothing stale".
+    pub fn sweep_stale(&self) -> io::Result<Vec<PathBuf>> {
         let mut left = Vec::new();
-        for entry in entries.flatten() {
+        for entry in std::fs::read_dir(&self.root)?.flatten() {
             let path = entry.path();
             let is_exec = path
                 .file_name()
@@ -143,7 +143,7 @@ impl CgroupBase {
                 left.push(path);
             }
         }
-        left
+        Ok(left)
     }
 
     /// A new cgroup for one exec.
@@ -247,7 +247,15 @@ impl Drop for ExecCgroup {
     fn drop(&mut self) {
         // Kill first: an error after the spawn must not leave a `setsid` process alive in here.
         let _ = self.kill();
-        let _ = Self::remove_tree(&self.dir);
+        // Best effort. What cannot be removed is named here, and the next agent's sweep gets it.
+        if let Err(e) = Self::remove_tree(&self.dir) {
+            if e.kind() != io::ErrorKind::NotFound {
+                eprintln!(
+                    "castellan-guest: exec cgroup not removed: {}: {e}",
+                    self.dir.display()
+                );
+            }
+        }
     }
 }
 

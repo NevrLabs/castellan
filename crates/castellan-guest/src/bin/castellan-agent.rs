@@ -150,12 +150,26 @@ fn main() {
         match castellan_guest::exec::CgroupBase::open(root) {
             Ok(base) => {
                 // A previous agent may have died with an exec still running: kill and remove what
-                // it left, and say so when something would not go.
-                for left in base.sweep_stale() {
-                    eprintln!(
-                        "castellan-agent: stale exec cgroup still populated: {}",
-                        left.display()
-                    );
+                // it left, and say so when something would not go. A base that cannot be listed
+                // is not "nothing stale": under --require-cgroup that stops the agent.
+                match base.sweep_stale() {
+                    Ok(stale) => {
+                        for left in stale {
+                            eprintln!(
+                                "castellan-agent: stale exec cgroup still populated: {}",
+                                left.display()
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "castellan-agent: stale exec cgroup scan failed under {}: {e}",
+                            base.root().display()
+                        );
+                        if require_cgroup {
+                            std::process::exit(1);
+                        }
+                    }
                 }
                 eprintln!(
                     "castellan-agent: one cgroup v2 per exec under {}",
