@@ -615,6 +615,17 @@ MUTATIONS = [
         )],
         60,
     ),
+    (
+        "[linux] PID 1 as PID 1 the init calls reboot(RB_AUTOBOOT)",
+        "src/init.rs",
+        "            let rc = libc::reboot(libc::RB_AUTOBOOT);",
+        "            let rc = 0;",
+        [(
+            "init",
+            "as_pid_1_the_init_reboots_its_namespace_instead_of_exiting",
+        )],
+        60,
+    ),
 ]
 
 

@@ -12,7 +12,7 @@
 #![cfg(target_os = "linux")]
 
 use std::ffi::OsString;
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -27,6 +27,19 @@ const SWEEP_GRACE: Duration = Duration::from_secs(5);
 const SWEEP_PAUSE: Duration = Duration::from_millis(20);
 
 static SIGNAL_FD: AtomicI32 = AtomicI32::new(-1);
+
+/// Best-effort diagnostic: a closed console must never panic and skip the sync and reboot.
+fn note(args: std::fmt::Arguments<'_>) {
+    let mut err = io::stderr();
+    let _ = err.write_fmt(args);
+    let _ = err.write_all(b"\n");
+}
+
+macro_rules! note {
+    ($($arg:tt)*) => {
+        note(format_args!($($arg)*))
+    };
+}
 
 extern "C" fn on_signal(sig: libc::c_int) {
     let errno = unsafe { *libc::__errno_location() };
@@ -81,9 +94,16 @@ pub fn run(argv: &[OsString]) -> ! {
 /// exits with `code`.
 fn exit_init(code: i32) -> ! {
     if unsafe { libc::getpid() } == 1 {
+        note!("castellan-init: PID 1 exiting with code {code}; syncing and rebooting");
         unsafe {
             libc::sync();
-            libc::reboot(libc::RB_AUTOBOOT);
+            let rc = libc::reboot(libc::RB_AUTOBOOT);
+            if rc != 0 {
+                note!(
+                    "castellan-init: reboot failed: {}",
+                    io::Error::last_os_error()
+                );
+            }
         }
     }
     std::process::exit(code)
@@ -91,16 +111,16 @@ fn exit_init(code: i32) -> ! {
 
 fn run_inner(argv: &[OsString]) -> i32 {
     if argv.is_empty() || argv[0].is_empty() {
-        eprintln!("castellan-init: usage: castellan-init ARGV...");
+        note!("castellan-init: usage: castellan-init ARGV...");
         return 2;
     }
     if let Err(e) = become_subreaper() {
-        eprintln!("castellan-init: cannot become a child subreaper: {e}");
+        note!("castellan-init: cannot become a child subreaper: {e}");
         return 1;
     }
     let mut fds = [0i32; 2];
     if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
-        eprintln!(
+        note!(
             "castellan-init: cannot create the signal pipe: {}",
             io::Error::last_os_error()
         );
@@ -108,7 +128,7 @@ fn run_inner(argv: &[OsString]) -> i32 {
     }
     let (wake_read, wake_write) = (fds[0], fds[1]);
     if let Err(e) = install_handlers(wake_write) {
-        eprintln!("castellan-init: cannot install signal handlers: {e}");
+        note!("castellan-init: cannot install signal handlers: {e}");
         return 1;
     }
     let mut command = Command::new(&argv[0]);
@@ -119,7 +139,7 @@ fn run_inner(argv: &[OsString]) -> i32 {
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(e) => {
-                eprintln!("castellan-init: cannot run {:?}: {e}", argv[0]);
+                note!("castellan-init: cannot run {:?}: {e}", argv[0]);
                 return 127;
             }
         };
@@ -146,11 +166,11 @@ fn run_inner(argv: &[OsString]) -> i32 {
         let timeout =
             kill_deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
         if let Err(e) = poll_wakeup(wake_read, timeout) {
-            eprintln!("castellan-init: poll failed: {e}");
+            note!("castellan-init: poll failed: {e}");
             return 1;
         }
         if let Err(e) = handle_wakeup(wake_read, child_pid, &mut kill_deadline) {
-            eprintln!("castellan-init: cannot read the signal pipe: {e}");
+            note!("castellan-init: cannot read the signal pipe: {e}");
             return 1;
         }
     };
@@ -235,12 +255,27 @@ fn handle_wakeup(fd: i32, child_pid: i32, deadline: &mut Option<Instant>) -> io:
 /// bounded by [`SWEEP_GRACE`]. Never `kill(-1, ...)`: in tests the init is not PID 1.
 fn sweep_children(my_pid: i32) {
     let deadline = Instant::now() + SWEEP_GRACE;
+    let mut unmounted_logged = false;
+    let mut survivors = 0usize;
+    let mut unknown = false;
     loop {
         let _ = reap_all(-1);
+        let remaining = match children_remain() {
+            Ok(remaining) => remaining,
+            Err(e) => {
+                note!("castellan-init: final sweep waitpid failed: {e}");
+                unknown = true;
+                break;
+            }
+        };
+        if !remaining {
+            return;
+        }
         let ppids = match crate::exec::proc_ppids() {
             Ok(ppids) => ppids,
             Err(e) => {
-                eprintln!("castellan-init: final sweep cannot read /proc: {e}");
+                note!("castellan-init: final sweep cannot read /proc: {e}");
+                unknown = true;
                 break;
             }
         };
@@ -250,9 +285,18 @@ fn sweep_children(my_pid: i32) {
             .map(|(pid, _)| pid)
             .collect();
         if children.is_empty() {
-            return;
+            if !unmounted_logged {
+                note!(
+                    "castellan-init: final sweep sees children but /proc lists none: /proc is not mounted"
+                );
+                unmounted_logged = true;
+            }
+            unknown = true;
+        } else {
+            survivors = children.len();
+            unknown = false;
         }
-        for pid in children {
+        for &pid in &children {
             unsafe {
                 libc::kill(pid, libc::SIGKILL);
             }
@@ -263,6 +307,36 @@ fn sweep_children(my_pid: i32) {
         std::thread::sleep(SWEEP_PAUSE);
     }
     let _ = reap_all(-1);
+    if let Ok(true) = children_remain() {
+        if unknown {
+            note!("castellan-init: final sweep left some children alive (count unknown)");
+        } else {
+            note!("castellan-init: final sweep left {survivors} children alive after 5 s");
+        }
+    }
+}
+
+/// Whether `waitpid(-1, WNOHANG)` reports that children still exist. `ECHILD` is the only proof
+/// that nothing is left: an empty `/proc` listing can also mean `/proc` is not mounted.
+fn children_remain() -> io::Result<bool> {
+    let mut status = 0;
+    loop {
+        let waited = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
+        if waited > 0 {
+            continue;
+        }
+        if waited == 0 {
+            return Ok(true);
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        if e.raw_os_error() == Some(libc::ECHILD) {
+            return Ok(false);
+        }
+        return Err(e);
+    }
 }
 
 fn exit_code(status: i32) -> i32 {

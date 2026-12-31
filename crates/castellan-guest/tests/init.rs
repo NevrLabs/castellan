@@ -5,6 +5,7 @@
 //! ends, and never blocks on a process it may have failed to kill.
 #![cfg(target_os = "linux")]
 
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
 use std::thread;
@@ -347,5 +348,38 @@ fn the_exit_code_propagates_from_the_child() {
         status.code(),
         Some(7),
         "the init did not propagate the child's exit code: {status:?}"
+    );
+}
+
+#[test]
+fn as_pid_1_the_init_reboots_its_namespace_instead_of_exiting() {
+    // reboot(2), "Behavior inside PID namespaces": with LINUX_REBOOT_CMD_RESTART (RB_AUTOBOOT),
+    // "The 'init' process is terminated, and wait(2) in the parent process reports that the child
+    // was killed with a SIGHUP signal." unshare(1) and sudo re-raise the signal that killed their
+    // child, so the parent sees SIGHUP only when the init called reboot; a normal PID 1 exit would
+    // report the child's status (7) instead.
+    let mut command = Command::new("sudo");
+    command.args([
+        "unshare",
+        "--pid",
+        "--fork",
+        "--mount-proc",
+        INIT,
+        "/bin/sh",
+        "-c",
+        "exit 7",
+    ]);
+    let mut child = command
+        .spawn()
+        .expect("spawn sudo unshare: the gate has passwordless sudo");
+    let sudo_pid = i32::try_from(child.id()).unwrap();
+    let mut guard = InitGuard::new(sudo_pid);
+    let status =
+        wait_exit(&mut child, Duration::from_secs(20)).expect("sudo unshare did not finish");
+    guard.disarm();
+    assert_eq!(
+        status.signal(),
+        Some(libc::SIGHUP),
+        "as PID 1 the init exited instead of rebooting its namespace: {status:?}"
     );
 }

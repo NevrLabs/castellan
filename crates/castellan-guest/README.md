@@ -169,8 +169,9 @@ init is `SIGKILL`ed in a bounded (5 s) repeating `/proc` sweep, and the init exi
 status (`128 + signal` when the child died from a signal). It never calls `kill(-1, ...)`: in tests
 the init is not PID 1, and that would signal the whole test job.
 
-`/proc` must be mounted before the init runs: the final sweep reads it, and if `/proc` cannot be
-read the init logs the error (naming it) and kills nothing more.
+`/proc` must be mounted before the init runs: the final sweep uses it, and if it is missing or
+unreadable the init logs that (naming the error, or `/proc` not mounted when the listing is empty
+but children exist) and keeps `ECHILD` from `waitpid` as the only proof nothing is left.
 
 Off PID 1 the exit status is:
 
@@ -179,9 +180,12 @@ Off PID 1 the exit status is:
 - `2` when `ARGV` is missing or `ARGV[0]` is empty (usage);
 - `127` when the child cannot be spawned or its pid does not fit.
 
-As PID 1, every exit path ends the machine itself after the final sweep: `sync`, then
-`reboot(RB_AUTOBOOT)`, instead of exiting. The image's boot arguments keep `panic=1 reboot=k` as the
-backstop.
+As PID 1, every exit path ends the machine itself after the final sweep: it prints the exit code,
+`sync`, then `reboot(RB_AUTOBOOT)`, instead of exiting. The image's boot arguments keep
+`panic=1 reboot=k` as the backstop.
+
+The image's command must be the agent itself, or a script ending in `exec castellan-agent`, so that
+a forwarded `SIGTERM` reaches the agent and it gets its grace period.
 
 It does not mount filesystems, does not set up the network, and does not restart
 `castellan-agent` if the agent exits.
@@ -240,15 +244,15 @@ removes one guard at a time and shows the test that names it fail. Receipts: `re
 `receipts/red.log` (the original stub-first run) and `receipts/red-guards.log` (one mutation per
 guard) are from macOS; the workflow uploads the Linux logs as `guest-<sha>`.
 
-Ten mutations are marked `[linux]` and six `[cgroup]`; both print as **skipped** on macOS,
+Eleven mutations are marked `[linux]` and six `[cgroup]`; both print as **skipped** on macOS,
 never as green. On Linux the red step refuses to run without `CASTELLAN_CGROUP_ROOT`, which the
 hosted gate sets to a cgroup v2 directory delegated to the runner (see the workflow). One
 `[linux]` mutation removes
 `MSG_DONTWAIT` alone from the send, which only
 `a_send_after_the_flag_is_cleared_still_holds_the_deadline` can prove. The others need `/proc`:
-three break the descendant sweep, one leaks a thread, and five break the init (the subreaper
-call, reaping, signal forwarding, the final kill, and the 5 s SIGKILL escalation). The `[cgroup]`
-mutations remove the
+three break the descendant sweep, one leaks a thread, and six break the init (the subreaper call,
+reaping, signal forwarding, the final kill, the 5 s SIGKILL escalation, and the PID 1 reboot). The
+`[cgroup]` mutations remove the
 `cgroup.kill` write, the child's move into the exec cgroup, the repeat kill of a waiting cgroup,
 the removal of a nested cgroup, and the startup probes of an unwritable and of an unlistable
 base. A mutation counts as caught only when the named test panics, and the log keeps the panic;
@@ -261,8 +265,8 @@ AF_VSOCK path has never accepted a real connection, and the peer-CID refusal
 (`VMADDR_CID_HOST`) is unverified against Firecracker. No PTY; the cgroup per exec is built and
 proven on the hosted gate but no image mounts a cgroup root for the agent yet, and `castellan-init`
 is built and proven on the hosted gate but no image has run it as PID 1 yet (ADR 0015). The PID 1
-reboot path (`sync`, then `reboot(RB_AUTOBOOT)`) cannot run on the hosted gate because it would
-reset the runner, so it has no test or mutation and is a live item for the image lane. No
+`reboot(RB_AUTOBOOT)` path is exercised as a namespace PID 1 on the hosted gate; the `sync` before
+it is not observable there, and a real Firecracker reset remains a live item for the image lane. No
 filesystem freeze. The accepted connection has no idle read bound —
 the node is the trusted side, and an idle bound belongs to the mux/transport layer (A1).
 
