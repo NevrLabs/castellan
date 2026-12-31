@@ -19,7 +19,7 @@ GitHub-hosted Linux, is the whole protocol, in one process, over a socketpair.
 | `src/vsock.rs` | `AF_VSOCK` listener. Linux only; compiled by the cross build, not yet executed. |
 | `src/init.rs` | The minimal PID 1: subreaper, reaper, signal forwarder, final sweep (ADR 0015). |
 | `src/bin/castellan-agent.rs` | The binary the image ships. |
-| `src/bin/castellan-init.rs` | The init the image runs as PID 1, with `castellan-agent` as its child. |
+| `src/bin/castellan-init.rs` | The init the image will run as PID 1 (no image does yet), with `castellan-agent` as its child. |
 
 ## Wire format
 
@@ -146,11 +146,11 @@ otherwise stay blocked mid-put with its temp file open.
   cgroup. Closing this needs exec under a uid that cannot write cgroupfs, which changes the exec
   contract (concept §7.1) and is an owner decision; it is open item O6b in
   `docs/plan/BUILD-MAP.md`.
-- **PID 1 (decided, ADR 0015):** the image runs a minimal init as PID 1 that reaps orphans and
+- **PID 1 (decided, ADR 0015):** the image will run a minimal init as PID 1 that reaps orphans and
   forwards signals, and `castellan-agent` is never PID 1. A reaper inside the agent would race
   the exec's own `waitid` on its direct child, and without a reaping PID 1 the zombies
   `cgroup.kill` leaves behind accumulate for the life of the machine. The init is `castellan-init`
-  in this crate; the image lane runs it as PID 1 and has not yet.
+  in this crate; the image will run it as PID 1, and no image does yet.
 - If a child cannot be reaped inside the grace (uninterruptible sleep), it is handed to a
   background thread that `wait()`s for it, so it never becomes a zombie; the exec reports the
   failure.
@@ -160,14 +160,28 @@ otherwise stay blocked mid-put with its temp file open.
 
 ## PID 1
 
-`castellan-init ARGV...` is the minimal init the image runs as PID 1 (ADR 0015, decision 3). It
-runs `ARGV...` as its only planned child, becomes a child subreaper so every orphan among its
-descendants reparents to it, and reaps every child with `waitpid(-1, WNOHANG)` in a self-pipe
-`poll` loop. `SIGTERM` and `SIGINT` are forwarded to the child; if it is still alive 5 s later its
-process group is `SIGKILL`ed. When the child exits, everything else whose parent is the init is
-`SIGKILL`ed in a bounded (5 s) repeating `/proc` sweep, and the init exits with the child's status
-(`128 + signal` when the child died from a signal). It never calls `kill(-1, ...)`: in tests the
-init is not PID 1, and that would signal the whole test job.
+`castellan-init ARGV...` is the minimal init the image will run as PID 1 (ADR 0015, decision 3); no
+image does yet. It runs `ARGV...` as its only planned child, becomes a child subreaper so every
+orphan among its descendants reparents to it, and reaps every child with `waitpid(-1, WNOHANG)` in
+a self-pipe `poll` loop. `SIGTERM` and `SIGINT` are forwarded to the child; if it is still alive 5 s
+later its process group is `SIGKILL`ed. When the child exits, everything else whose parent is the
+init is `SIGKILL`ed in a bounded (5 s) repeating `/proc` sweep, and the init exits with the child's
+status (`128 + signal` when the child died from a signal). It never calls `kill(-1, ...)`: in tests
+the init is not PID 1, and that would signal the whole test job.
+
+`/proc` must be mounted before the init runs: the final sweep reads it, and if `/proc` cannot be
+read the init logs the error (naming it) and kills nothing more.
+
+Off PID 1 the exit status is:
+
+- the child's exit code, or `128 + signal` when the child died from a signal;
+- `1` when the init fails (child subreaper, signal pipe, signal handlers, `poll` or pipe read);
+- `2` when `ARGV` is missing or `ARGV[0]` is empty (usage);
+- `127` when the child cannot be spawned or its pid does not fit.
+
+As PID 1, every exit path ends the machine itself after the final sweep: `sync`, then
+`reboot(RB_AUTOBOOT)`, instead of exiting. The image's boot arguments keep `panic=1 reboot=k` as the
+backstop.
 
 It does not mount filesystems, does not set up the network, and does not restart
 `castellan-agent` if the agent exits.
@@ -226,14 +240,15 @@ removes one guard at a time and shows the test that names it fail. Receipts: `re
 `receipts/red.log` (the original stub-first run) and `receipts/red-guards.log` (one mutation per
 guard) are from macOS; the workflow uploads the Linux logs as `guest-<sha>`.
 
-Nine mutations are marked `[linux]` and six `[cgroup]`; both print as **skipped** on macOS,
+Ten mutations are marked `[linux]` and six `[cgroup]`; both print as **skipped** on macOS,
 never as green. On Linux the red step refuses to run without `CASTELLAN_CGROUP_ROOT`, which the
 hosted gate sets to a cgroup v2 directory delegated to the runner (see the workflow). One
 `[linux]` mutation removes
 `MSG_DONTWAIT` alone from the send, which only
 `a_send_after_the_flag_is_cleared_still_holds_the_deadline` can prove. The others need `/proc`:
-three break the descendant sweep, one leaks a thread, and four break the init (the subreaper
-call, reaping, signal forwarding, and the final kill). The `[cgroup]` mutations remove the
+three break the descendant sweep, one leaks a thread, and five break the init (the subreaper
+call, reaping, signal forwarding, the final kill, and the 5 s SIGKILL escalation). The `[cgroup]`
+mutations remove the
 `cgroup.kill` write, the child's move into the exec cgroup, the repeat kill of a waiting cgroup,
 the removal of a nested cgroup, and the startup probes of an unwritable and of an unlistable
 base. A mutation counts as caught only when the named test panics, and the log keeps the panic;
@@ -245,7 +260,9 @@ Live microVM boot and rootfs assembly (owner-approved live work for A0, not this
 AF_VSOCK path has never accepted a real connection, and the peer-CID refusal
 (`VMADDR_CID_HOST`) is unverified against Firecracker. No PTY; the cgroup per exec is built and
 proven on the hosted gate but no image mounts a cgroup root for the agent yet, and `castellan-init`
-is built and proven on the hosted gate but no image has run it as PID 1 yet (ADR 0015); no
+is built and proven on the hosted gate but no image has run it as PID 1 yet (ADR 0015). The PID 1
+reboot path (`sync`, then `reboot(RB_AUTOBOOT)`) cannot run on the hosted gate because it would
+reset the runner, so it has no test or mutation and is a live item for the image lane. No
 filesystem freeze. The accepted connection has no idle read bound —
 the node is the trusted side, and an idle bound belongs to the mux/transport layer (A1).
 

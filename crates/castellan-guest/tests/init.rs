@@ -1,8 +1,8 @@
 //! PID 1 init (ADR 0015, decision 3): `castellan-init` runs one child, reaps every orphan,
 //! forwards `SIGTERM`/`SIGINT`, kills what is left on exit and returns the child's status.
 //!
-//! Each test kills every process it started through a [`Kill`] guard, however it ends, and never
-//! blocks on a process it may have failed to kill.
+//! Each test kills every process it started through a [`Kill`] or [`InitGuard`] guard, however it
+//! ends, and never blocks on a process it may have failed to kill.
 #![cfg(target_os = "linux")]
 
 use std::path::{Path, PathBuf};
@@ -33,6 +33,63 @@ impl Drop for Kill {
             }
         }
     }
+}
+
+/// The init under test: on drop it kills any descendants that are still its children, then the
+/// init itself, so a failed set-up cannot leave the script's processes behind.
+struct InitGuard(Option<i32>);
+
+impl InitGuard {
+    fn new(pid: i32) -> Self {
+        InitGuard(Some(pid))
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for InitGuard {
+    fn drop(&mut self) {
+        let Some(root) = self.0 else {
+            return;
+        };
+        for _ in 0..20 {
+            let children = children_of(root);
+            if children.is_empty() {
+                break;
+            }
+            for pid in children {
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                }
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        unsafe {
+            libc::kill(root, libc::SIGKILL);
+        }
+    }
+}
+
+fn children_of(parent: i32) -> Vec<i32> {
+    let mut children = Vec::new();
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return children;
+    };
+    for entry in dir.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<i32>().ok())
+        else {
+            continue;
+        };
+        if proc_stat(pid).is_some_and(|(_, ppid)| ppid == parent) {
+            children.push(pid);
+        }
+    }
+    children
 }
 
 fn tmpdir(tag: &str) -> PathBuf {
@@ -129,7 +186,7 @@ fn an_orphan_is_reparented_to_the_init_and_reaped_when_it_dies() {
     );
     let mut child = spawn_init(&["/bin/sh", "-c", script.as_str()]);
     let init_pid = i32::try_from(child.id()).unwrap();
-    let mut init_guard = Kill::new(init_pid);
+    let mut init_guard = InitGuard::new(init_pid);
     let child_pid = wait_pidfile(&child_file, Duration::from_secs(5));
     let _child_guard = Kill::new(child_pid);
     let orphan_pid = wait_pidfile(&orphan_file, Duration::from_secs(5));
@@ -192,7 +249,7 @@ fn sigterm_to_the_init_reaches_the_child_and_the_orphan_is_killed() {
     );
     let mut child = spawn_init(&["/bin/sh", "-c", script.as_str()]);
     let init_pid = i32::try_from(child.id()).unwrap();
-    let mut init_guard = Kill::new(init_pid);
+    let mut init_guard = InitGuard::new(init_pid);
     let child_pid = wait_pidfile(&child_file, Duration::from_secs(5));
     let mut child_guard = Kill::new(child_pid);
     let orphan_pid = wait_pidfile(&orphan_file, Duration::from_secs(5));
@@ -217,13 +274,13 @@ fn sigterm_to_the_init_reaches_the_child_and_the_orphan_is_killed() {
     }
     let status = wait_exit(&mut child, Duration::from_secs(10))
         .expect("the init did not exit after the child exited");
+    init_guard.disarm();
+    child_guard.disarm();
     assert_eq!(
         status.code(),
         Some(42),
         "the init did not exit with the child's status: {status:?}"
     );
-    init_guard.disarm();
-    child_guard.disarm();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if proc_stat(orphan_pid).is_none() {
@@ -249,7 +306,7 @@ fn a_child_that_ignores_sigterm_is_sigkilled_and_the_init_exits() {
     );
     let mut child = spawn_init(&["/bin/sh", "-c", script.as_str()]);
     let init_pid = i32::try_from(child.id()).unwrap();
-    let mut init_guard = Kill::new(init_pid);
+    let mut init_guard = InitGuard::new(init_pid);
     let child_pid = wait_pidfile(&child_file, Duration::from_secs(5));
     let mut child_guard = Kill::new(child_pid);
 
@@ -259,6 +316,8 @@ fn a_child_that_ignores_sigterm_is_sigkilled_and_the_init_exits() {
     }
     let status = wait_exit(&mut child, Duration::from_secs(8))
         .expect("the init did not exit after SIGKILLing a child that ignored SIGTERM");
+    init_guard.disarm();
+    child_guard.disarm();
     let elapsed = started.elapsed();
     assert!(
         elapsed < Duration::from_secs(7),
@@ -273,8 +332,6 @@ fn a_child_that_ignores_sigterm_is_sigkilled_and_the_init_exits() {
         Some(137),
         "the init did not exit with the SIGKILLed child's status: {status:?}"
     );
-    init_guard.disarm();
-    child_guard.disarm();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -282,13 +339,13 @@ fn a_child_that_ignores_sigterm_is_sigkilled_and_the_init_exits() {
 fn the_exit_code_propagates_from_the_child() {
     let mut child = spawn_init(&["/bin/sh", "-c", "exit 7"]);
     let init_pid = i32::try_from(child.id()).unwrap();
-    let mut init_guard = Kill::new(init_pid);
+    let mut init_guard = InitGuard::new(init_pid);
     let status = wait_exit(&mut child, Duration::from_secs(5))
         .expect("the init did not exit when the child did");
+    init_guard.disarm();
     assert_eq!(
         status.code(),
         Some(7),
         "the init did not propagate the child's exit code: {status:?}"
     );
-    init_guard.disarm();
 }

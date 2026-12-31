@@ -29,6 +29,7 @@ const SWEEP_PAUSE: Duration = Duration::from_millis(20);
 static SIGNAL_FD: AtomicI32 = AtomicI32::new(-1);
 
 extern "C" fn on_signal(sig: libc::c_int) {
+    let errno = unsafe { *libc::__errno_location() };
     let fd = SIGNAL_FD.load(Ordering::Relaxed);
     if fd >= 0 {
         let byte = sig as u8;
@@ -36,6 +37,9 @@ extern "C" fn on_signal(sig: libc::c_int) {
         unsafe {
             libc::write(fd, ptr, 1);
         }
+    }
+    unsafe {
+        *libc::__errno_location() = errno;
     }
 }
 
@@ -63,8 +67,29 @@ fn install_handlers(fd: i32) -> io::Result<()> {
     Ok(())
 }
 
-/// Run `ARGV...` as the only planned child and return the exit code the init must exit with.
-pub fn run(argv: &[OsString]) -> i32 {
+/// Run `ARGV...` as the only planned child, sweep what is left, then end: as PID 1 the machine
+/// itself, otherwise with the child's status.
+pub fn run(argv: &[OsString]) -> ! {
+    let code = run_inner(argv);
+    let my_pid = unsafe { libc::getpid() };
+    sweep_children(my_pid);
+    exit_init(code)
+}
+
+/// The single exit funnel. A PID 1 exit would panic the kernel (`panic=1 reboot=k` would reset
+/// without syncing), so as PID 1 the init syncs and reboots the machine itself; off PID 1 it
+/// exits with `code`.
+fn exit_init(code: i32) -> ! {
+    if unsafe { libc::getpid() } == 1 {
+        unsafe {
+            libc::sync();
+            libc::reboot(libc::RB_AUTOBOOT);
+        }
+    }
+    std::process::exit(code)
+}
+
+fn run_inner(argv: &[OsString]) -> i32 {
     if argv.is_empty() || argv[0].is_empty() {
         eprintln!("castellan-init: usage: castellan-init ARGV...");
         return 2;
@@ -107,7 +132,6 @@ pub fn run(argv: &[OsString]) -> i32 {
             }
         }
     };
-    let my_pid = unsafe { libc::getpid() };
     let mut kill_deadline = None;
     let status = loop {
         if let Some(status) = reap_all(child_pid) {
@@ -130,7 +154,6 @@ pub fn run(argv: &[OsString]) -> i32 {
             return 1;
         }
     };
-    sweep_children(my_pid);
     exit_code(status)
 }
 
@@ -214,7 +237,14 @@ fn sweep_children(my_pid: i32) {
     let deadline = Instant::now() + SWEEP_GRACE;
     loop {
         let _ = reap_all(-1);
-        let children: Vec<i32> = crate::exec::proc_ppids()
+        let ppids = match crate::exec::proc_ppids() {
+            Ok(ppids) => ppids,
+            Err(e) => {
+                eprintln!("castellan-init: final sweep cannot read /proc: {e}");
+                break;
+            }
+        };
+        let children: Vec<i32> = ppids
             .into_iter()
             .filter(|&(pid, ppid)| ppid == my_pid && pid != my_pid)
             .map(|(pid, _)| pid)

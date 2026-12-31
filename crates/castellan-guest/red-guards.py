@@ -604,6 +604,17 @@ MUTATIONS = [
         ],
         60,
     ),
+    (
+        "[linux] PID 1 the 5 s SIGKILL escalation kills a child that ignores SIGTERM",
+        "src/init.rs",
+        "                libc::kill(-child_pid, libc::SIGKILL);",
+        "                let _ = child_pid;",
+        [(
+            "init",
+            "a_child_that_ignores_sigterm_is_sigkilled_and_the_init_exits",
+        )],
+        60,
+    ),
 ]
 
 
