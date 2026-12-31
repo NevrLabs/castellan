@@ -389,8 +389,8 @@ fn a_nested_cgroup_left_by_the_command_is_removed_with_the_exec() {
     // The cgroup v2 mount is the delegated root with this process's own cgroup path taken off.
     let own = std::fs::read_to_string("/proc/self/cgroup").unwrap();
     let own = own.trim().rsplit_once(':').unwrap().1;
-    let root = PathBuf::from(std::env::var_os("CASTELLAN_CGROUP_ROOT").unwrap());
-    let mount = root.strip_suffix(own).unwrap().to_path_buf();
+    let root = std::env::var_os("CASTELLAN_CGROUP_ROOT").unwrap();
+    let mount = PathBuf::from(root.to_string_lossy().strip_suffix(own).unwrap());
     let work = std::env::temp_dir().join(format!("castellan-nested-{}", std::process::id()));
     std::fs::create_dir_all(&work).unwrap();
     let pidfile = work.join("nested.pid");
@@ -454,7 +454,7 @@ fn an_unwritable_base_is_refused_when_opened() {
     };
     let writable = std::fs::metadata(&dir).unwrap().permissions();
     let mut read_only = writable.clone();
-    read_only.set_read_only(true);
+    read_only.set_readonly(true);
     std::fs::set_permissions(&dir, read_only).unwrap();
     let opened = exec::CgroupBase::open(&dir);
     // Restored before any assertion, so a failure still leaves the base removable.
