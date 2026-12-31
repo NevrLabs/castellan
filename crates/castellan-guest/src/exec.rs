@@ -598,7 +598,7 @@ fn sweep_descendants(root: i32) {
 fn sweep_descendants(_root: i32) {}
 
 #[cfg(target_os = "linux")]
-fn proc_ppids() -> Vec<(i32, i32)> {
+pub(crate) fn proc_ppids() -> Vec<(i32, i32)> {
     let mut v = Vec::new();
     let Ok(dir) = std::fs::read_dir("/proc") else {
         return v;

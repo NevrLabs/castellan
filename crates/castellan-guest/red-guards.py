@@ -552,6 +552,58 @@ MUTATIONS = [
         [("escapes", "require_cgroup_refuses_exec_without_a_base")],
         60,
     ),
+    (
+        "[linux] PID 1 the subreaper call makes an orphan reparent to the init",
+        "src/init.rs",
+        "    let rc = unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) };",
+        "    let rc = 0;",
+        [
+            (
+                "init",
+                "an_orphan_is_reparented_to_the_init_and_reaped_when_it_dies",
+            )
+        ],
+        60,
+    ),
+    (
+        "[linux] PID 1 every child is reaped in the loop",
+        "src/init.rs",
+        "        let pid = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };",
+        "        let pid = 0;",
+        [
+            (
+                "init",
+                "an_orphan_is_reparented_to_the_init_and_reaped_when_it_dies",
+            )
+        ],
+        60,
+    ),
+    (
+        "[linux] PID 1 SIGTERM and SIGINT are forwarded to the child",
+        "src/init.rs",
+        "                        libc::kill(child_pid, sig);",
+        "                        let _ = (child_pid, sig);",
+        [
+            (
+                "init",
+                "sigterm_to_the_init_reaches_the_child_and_the_orphan_is_killed",
+            )
+        ],
+        60,
+    ),
+    (
+        "[linux] PID 1 the final sweep kills what is left under the init",
+        "src/init.rs",
+        "                libc::kill(pid, libc::SIGKILL);",
+        "                let _ = pid;",
+        [
+            (
+                "init",
+                "sigterm_to_the_init_reaches_the_child_and_the_orphan_is_killed",
+            )
+        ],
+        60,
+    ),
 ]
 
 

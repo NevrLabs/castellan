@@ -7,6 +7,7 @@
 
 pub mod client;
 pub mod exec;
+pub mod init;
 pub mod proto;
 pub mod server;
 
