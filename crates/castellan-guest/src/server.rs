@@ -292,11 +292,6 @@ fn run_exec<S: Write>(s: &mut S, id: u64, req: ExecReq, policy: &Policy) -> Resu
     });
     match result {
         Ok(o) => {
-            // A configured cgroup that did not work is the one containment fact worth a line:
-            // the agent never reports it as clean.
-            if o.containment == exec::Containment::Uncertain {
-                eprintln!("castellan-guest: exec {id} ended with its cgroup still populated");
-            }
             let exit = ExecExit {
                 code: o.code,
                 signal: o.signal,

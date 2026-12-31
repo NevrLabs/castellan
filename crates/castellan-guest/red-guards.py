@@ -486,8 +486,8 @@ MUTATIONS = [
     (
         "[cgroup] O6 the exec ends with cgroup.kill",
         "src/exec.rs",
-        '        std::fs::write(self.dir.join("cgroup.kill"), b"1")',
-        "        Ok(())",
+        '        let written = std::fs::write(self.dir.join("cgroup.kill"), b"1");',
+        "        let written = Ok(());",
         [("escapes", "a_command_runs_in_its_own_cgroup_and_an_orphan_dies_with_it")],
         60,
     ),
@@ -505,6 +505,32 @@ MUTATIONS = [
         "            let _ = self.kill();\n            std::thread::sleep(Duration::from_millis(20));",
         "            std::thread::sleep(Duration::from_millis(20));",
         [("escapes", "stale_exec_cgroups_are_killed_and_removed_at_startup")],
+        60,
+    ),
+    (
+        "[cgroup] O6 a cgroup the command made under its own is removed with the exec",
+        "src/exec.rs",
+        "            if entry.file_type()?.is_dir() {\n"
+        "                Self::remove_tree(&entry.path())?;\n"
+        "            }",
+        "            let _ = entry.path();",
+        [("escapes", "a_nested_cgroup_left_by_the_command_is_removed_with_the_exec")],
+        60,
+    ),
+    (
+        "[cgroup] O6 a base the agent cannot create a cgroup in is refused when opened",
+        "src/exec.rs",
+        "        let probe = new_dir(&root)?;\n        std::fs::remove_dir(&probe.dir)?;",
+        "        let _probe = ExecCgroup { dir: root.clone() };",
+        [("escapes", "an_unwritable_base_is_refused_when_opened")],
+        60,
+    ),
+    (
+        "O6 a relative cgroup root is refused before anything is created",
+        "src/exec.rs",
+        "        if !root.is_absolute() {",
+        "        if false && !root.is_absolute() {",
+        [("escapes", "a_relative_cgroup_root_is_refused_before_anything_is_created")],
         60,
     ),
     (
@@ -598,13 +624,15 @@ def main():
         if skipped:
             print("skipping %d Linux-only mutations on %s (the hosted Linux gate runs them)"
                   % (len(skipped), sys.platform), flush=True)
+    # The hosted Linux gate always exports CASTELLAN_CGROUP_ROOT (see offline.yml). On Linux
+    # without it the cgroup guards cannot be proven, so refuse rather than skip: never a false
+    # STILL GREEN. Elsewhere the [cgroup] mutations were skipped above with the [linux] ones.
     if not os.environ.get("CASTELLAN_CGROUP_ROOT") and any(
         m[0].startswith("[cgroup]") for m in MUTATIONS
     ):
-        skipped = [m for m in MUTATIONS if m[0].startswith("[cgroup]")]
-        MUTATIONS = [m for m in MUTATIONS if not m[0].startswith("[cgroup]")]
-        print("skipping %d cgroup mutations: CASTELLAN_CGROUP_ROOT is unset "
-              "(the hosted Linux gate runs them)" % len(skipped), flush=True)
+        print("red-guards: refusing to run, CASTELLAN_CGROUP_ROOT is unset; "
+              "the hosted gate sets it")
+        return 1
 
     print("building the test binaries", flush=True)
     rc, out = build()

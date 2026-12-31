@@ -224,15 +224,18 @@ fn the_client_can_still_exec_after_an_escape() {
 }
 
 /// O6: a cgroup v2 base this process may create cgroups under and move processes into. Only the
-/// hosted Linux gate provides one (`CASTELLAN_CGROUP_ROOT`, delegated in the workflow); without it
-/// the cgroup tests print SKIPPED, never green.
+/// hosted Linux gate provides one (`CASTELLAN_CGROUP_ROOT`, delegated in the workflow). Unset,
+/// the cgroup tests print SKIPPED, never green. Set but unusable is a failure, never a skip: a
+/// gate that exports it must be able to use it.
 fn cgroup_base() -> Option<(exec::CgroupBase, PathBuf)> {
     if !cfg!(target_os = "linux") {
         return None;
     }
     let root = std::env::var_os("CASTELLAN_CGROUP_ROOT")?;
     let dir = PathBuf::from(root).join(format!("agent-{}", std::process::id()));
-    exec::CgroupBase::open(&dir).ok().map(|b| (b, dir))
+    let base = exec::CgroupBase::open(&dir)
+        .unwrap_or_else(|e| panic!("CASTELLAN_CGROUP_ROOT is set but unusable: {e}"));
+    Some((base, dir))
 }
 
 /// Reaped and gone: the numeric pid no longer exists at all.
@@ -369,6 +372,118 @@ fn stale_exec_cgroups_are_killed_and_removed_at_startup() {
     assert!(!stale.exists(), "the stale cgroup was not removed");
     reaper.join().unwrap();
     let _ = std::fs::remove_dir(&dir);
+}
+
+/// O6: a command that makes a cgroup under its own and leaves a process in it is cleaned up like
+/// any other: the kill and the removal cover what it made.
+#[test]
+fn a_nested_cgroup_left_by_the_command_is_removed_with_the_exec() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((base, dir)) = cgroup_base() else {
+        eprintln!(
+            "SKIPPED: no CASTELLAN_CGROUP_ROOT (a writable cgroup v2 directory); \
+             the hosted Linux gate runs this"
+        );
+        return;
+    };
+    // The cgroup v2 mount is the delegated root with this process's own cgroup path taken off.
+    let own = std::fs::read_to_string("/proc/self/cgroup").unwrap();
+    let own = own.trim().rsplit_once(':').unwrap().1;
+    let root = PathBuf::from(std::env::var_os("CASTELLAN_CGROUP_ROOT").unwrap());
+    let mount = root.strip_suffix(own).unwrap().to_path_buf();
+    let work = std::env::temp_dir().join(format!("castellan-nested-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    let pidfile = work.join("nested.pid");
+    // Make a cgroup under the exec's own, park a process in it, and say which.
+    let script = format!(
+        "d=\"$CGMOUNT$(cut -d: -f3 /proc/self/cgroup)\"; mkdir \"$d/sub\"; sleep 300 & echo $! > \"$d/sub/cgroup.procs\"; echo $! > {}",
+        pidfile.display()
+    );
+    let policy = Policy {
+        cgroup: Some(base),
+        ..Policy::default()
+    };
+    let (near, far) = UnixStream::pair().unwrap();
+    let srv = thread::spawn(move || {
+        let mut far = far;
+        let _ = serve(&mut far, &Fake, &policy);
+    });
+    let mut c = Client::new(near);
+    let out = c.exec(&castellan_guest::ExecReq {
+        argv: vec!["/bin/sh".into(), "-c".into(), script],
+        env: vec![("CGMOUNT".into(), mount.to_string_lossy().into_owned())],
+        ..Default::default()
+    });
+    let sleeper = Escapee::read(&pidfile, &out);
+    let out = out.expect("the nested exec");
+    drop(c);
+    srv.join().unwrap();
+    assert_eq!(out.code, Some(0), "the command failed: {:?}", out.stderr);
+
+    let pid = sleeper.0;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !gone(pid) {
+        assert!(
+            Instant::now() < deadline,
+            "nested sleeper {pid} survived cgroup.kill"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let left: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .filter(|n| n.to_string_lossy().starts_with("exec-"))
+        .collect();
+    assert!(left.is_empty(), "exec cgroups left behind: {left:?}");
+    let _ = std::fs::remove_dir(&dir);
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// O6: a base the agent cannot create a cgroup in is refused when it is opened, so
+/// `--require-cgroup` stops the agent instead of failing every exec.
+#[test]
+fn an_unwritable_base_is_refused_when_opened() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((_base, dir)) = cgroup_base() else {
+        eprintln!(
+            "SKIPPED: no CASTELLAN_CGROUP_ROOT (a writable cgroup v2 directory); \
+             the hosted Linux gate runs this"
+        );
+        return;
+    };
+    let writable = std::fs::metadata(&dir).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_read_only(true);
+    std::fs::set_permissions(&dir, read_only).unwrap();
+    let opened = exec::CgroupBase::open(&dir);
+    // Restored before any assertion, so a failure still leaves the base removable.
+    let _ = std::fs::set_permissions(&dir, writable);
+    assert!(
+        opened.is_err(),
+        "a base the agent cannot create a cgroup in was accepted"
+    );
+    let _ = std::fs::remove_dir(&dir);
+}
+
+/// O6: a relative root is refused before anything is created. The child would open it from the
+/// request's working directory, move nothing, and the exec would be reported clean.
+#[test]
+fn a_relative_cgroup_root_is_refused_before_anything_is_created() {
+    const PROBE: &str = "castellan-relative-root-probe";
+    let dir = PathBuf::from(PROBE).join("root");
+    let _ = std::fs::remove_dir_all(PROBE);
+    let opened = exec::CgroupBase::open(&dir);
+    let created = dir.exists();
+    let _ = std::fs::remove_dir_all(PROBE);
+    assert!(
+        opened.is_err(),
+        "a relative root was accepted as a cgroup base"
+    );
+    assert!(
+        !created,
+        "a relative root was created on disk before being refused"
+    );
 }
 
 /// O6: an agent told to require a cgroup, with none it can use, runs nothing at all.

@@ -95,18 +95,24 @@ otherwise stay blocked mid-put with its temp file open.
   With `--cgroup-root PATH` (or `CASTELLAN_CGROUP_ROOT`) the agent creates `exec-<pid>-<n>` under
   that directory for every exec, and the child joins it **before it execs**, by writing its own
   pid to its `cgroup.procs` in a `pre_exec` hook (`cgroup.procs` takes a numeric pid; `self` is
-  `EINVAL`). No untrusted code runs before the move, so every
-  descendant inherits the cgroup. At the end of every exec, deadline or not, the agent writes
-  `cgroup.kill`, reaps the leader, and removes the cgroup **only once `cgroup.procs` is empty**
-  (within 2 s), re-killing while it waits: a zombie stays listed until its parent, or init, reaps
-  it, and a process forked during the kill is still in the cgroup. A cgroup that cannot be
-  emptied and removed is reported `Uncertain` and left for the next agent's startup sweep, never
-  called clean. No controller is enabled on these cgroups. At startup the agent kills and removes
-  every `exec-*` cgroup a previous agent left under the base.
+  `EINVAL`). No untrusted code runs before the move, so every descendant inherits the cgroup. The
+  root must be absolute and writable: a relative one would be opened by the child from the
+  request's working directory, so it is refused before anything is created, and `open` probes the
+  base by creating and removing a cgroup, so an unwritable one is refused when the agent starts.
+  One agent per base: the startup sweep kills every `exec-*` cgroup under it, whoever started it.
+- At the end of every exec, deadline or not, the agent writes `cgroup.kill` (in the exec cgroup
+  and in any cgroup the command made under it), reaps the leader, and removes the cgroup **only
+  once `cgroup.procs` is empty** (within 2 s), re-killing while it waits. `cgroup.procs` lists
+  live processes only, so it is empty exactly when nothing alive remains: a zombie does not hold
+  the cgroup open, and what the wait covers is a process forked during the kill or moved in
+  afterwards. A cgroup made under the exec's own is removed with it, deepest first. A cgroup that
+  cannot be emptied and removed is reported `Uncertain`, logged on every exit path with its path,
+  and left for the next agent's startup sweep, never called clean. No controller is enabled on
+  these cgroups.
 - With `--require-cgroup` an unusable root stops the agent (exit 1), and a server whose policy
   requires a cgroup but has none refuses EXEC with `NO_CGROUP` instead of running it.
 - Without a cgroup root the containment is the `/proc` sweep below, and the agent says so on
-  startup (`no cgroup per exec ...; the /proc sweep is the fallback`).
+  startup (`no cgroup per exec; the /proc sweep is the fallback`).
 - A descendant that calls `setsid`/`setpgid` leaves the process group. On Linux the guest reads
   `/proc` after `drive` returns, takes the leader's whole tree from that one reading and kills it,
   then repeats up to three times for anything the leader started meanwhile. The leader is not yet
@@ -122,15 +128,17 @@ otherwise stay blocked mid-put with its temp file open.
   `a_command_runs_in_its_own_cgroup_and_an_orphan_dies_with_it` shows the same orphan dying
   under a cgroup.
 - **What the cgroup does not close:** the exec runs as the same uid as the agent, so a root
-  command can `mkdir` a sub-cgroup, move itself out of the exec cgroup, or remount cgroupfs.
-  Against a hostile root in the guest the boundary is the microVM, not the cgroup. Closing this
-  needs exec under a uid that cannot write cgroupfs, which changes the exec contract (concept §7.1)
-  and is an owner decision; it is open item O6b in `docs/plan/BUILD-MAP.md`.
+  command can move itself out of the exec cgroup (write its pid to another cgroup's
+  `cgroup.procs`) or remount cgroupfs. A sub-cgroup under its own buys it nothing: the kill and
+  the removal cover it. Against a hostile root in the guest the boundary is the microVM, not the
+  cgroup. Closing this needs exec under a uid that cannot write cgroupfs, which changes the exec
+  contract (concept §7.1) and is an owner decision; it is open item O6b in
+  `docs/plan/BUILD-MAP.md`.
 - **PID 1 (decided, ADR 0015):** the image runs a minimal init as PID 1 that reaps orphans and
   forwards signals, and `castellan-agent` is never PID 1. A reaper inside the agent would race
-  the exec's own `waitid` on its direct child. Without a reaping PID 1, the zombies `cgroup.kill`
-  leaves behind stay in the cgroup and every exec would end `Uncertain`. The init binary is the
-  A2 image lane's to ship.
+  the exec's own `waitid` on its direct child, and without a reaping PID 1 the zombies
+  `cgroup.kill` leaves behind accumulate for the life of the machine. The init binary is not
+  written yet; the image lane ships it.
 - If a child cannot be reaped inside the grace (uninterruptible sleep), it is handed to a
   background thread that `wait()`s for it, so it never becomes a zombie; the exec reports the
   failure.
@@ -192,14 +200,15 @@ removes one guard at a time and shows the test that names it fail. Receipts: `re
 `receipts/red.log` (the original stub-first run) and `receipts/red-guards.log` (one mutation per
 guard) are from macOS; the workflow uploads the Linux logs as `guest-<sha>`.
 
-Five mutations are marked `[linux]` and three `[cgroup]`; both print as **skipped** on macOS,
-never as green, and the `[cgroup]` ones also skip wherever `CASTELLAN_CGROUP_ROOT` is unset. The
-hosted gate sets it to a cgroup v2 directory delegated to the runner (see the workflow), so all
-run there. One `[linux]` mutation removes
+Five mutations are marked `[linux]` and five `[cgroup]`; both print as **skipped** on macOS,
+never as green. On Linux the red step refuses to run without `CASTELLAN_CGROUP_ROOT`, which the
+hosted gate sets to a cgroup v2 directory delegated to the runner (see the workflow). One
+`[linux]` mutation removes
 `MSG_DONTWAIT` alone from the send, which only
 `a_send_after_the_flag_is_cleared_still_holds_the_deadline` can prove. The others need `/proc`:
 three break the descendant sweep and one leaks a thread. The `[cgroup]` mutations remove the
-`cgroup.kill` write, the child's move into the exec cgroup, and the kill of a stale cgroup. A
+`cgroup.kill` write, the child's move into the exec cgroup, the repeat kill of a waiting cgroup,
+the removal of a nested cgroup, and the startup probe of an unwritable base. A
 mutation counts as caught only when the named test panics, and the log keeps the panic; a hang or
 a crash fails the run.
 

@@ -15,9 +15,10 @@
 //! `UNIMPLEMENTED` until `fs-quiesced` exists.
 //!
 //! With `--cgroup-root` every exec runs in a cgroup v2 of its own under that directory and is
-//! killed with `cgroup.kill` at the end (ADR 0015). The image must mount cgroup v2 there and the
-//! agent must be allowed to create cgroups under it. With `--require-cgroup` an unusable root
-//! stops the agent instead of falling back to the `/proc` sweep.
+//! killed with `cgroup.kill` at the end (ADR 0015). The image must mount cgroup v2 above that
+//! directory, and the agent must be allowed to create cgroups under it. The root is a directory
+//! below the mount, never the mount itself, which has no `cgroup.kill`. With `--require-cgroup`
+//! an unusable root stops the agent instead of falling back to the `/proc` sweep.
 
 #[cfg(target_os = "linux")]
 fn main() {
@@ -175,6 +176,8 @@ fn main() {
     } else if require_cgroup {
         eprintln!("castellan-agent: --require-cgroup needs --cgroup-root");
         std::process::exit(2);
+    } else {
+        eprintln!("castellan-agent: no cgroup per exec; the /proc sweep is the fallback");
     }
     loop {
         let mut conn = match listener.accept() {
