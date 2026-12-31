@@ -486,8 +486,8 @@ MUTATIONS = [
     (
         "[cgroup] O6 the exec ends with cgroup.kill",
         "src/exec.rs",
-        '        let written = std::fs::write(self.dir.join("cgroup.kill"), b"1");',
-        "        let written = Ok(());",
+        '        std::fs::write(self.dir.join("cgroup.kill"), b"1")',
+        "        Ok(())",
         [("escapes", "a_command_runs_in_its_own_cgroup_and_an_orphan_dies_with_it")],
         60,
     ),
@@ -523,6 +523,14 @@ MUTATIONS = [
         "        let probe = new_dir(&root)?;\n        std::fs::remove_dir(&probe.dir)?;",
         "        let _probe = root.clone();",
         [("escapes", "an_unwritable_base_is_refused_when_opened")],
+        60,
+    ),
+    (
+        "[cgroup] O6 a base the agent cannot list is refused when opened",
+        "src/exec.rs",
+        "        std::fs::read_dir(&root)?;\n        Ok(CgroupBase { root })",
+        "        Ok(CgroupBase { root })",
+        [("escapes", "an_unlistable_base_is_refused_when_opened")],
         60,
     ),
     (

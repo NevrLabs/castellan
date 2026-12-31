@@ -102,15 +102,16 @@ otherwise stay blocked mid-put with its temp file open.
   is refused when the agent starts. A base that cannot be listed later is reported, and under
   `--require-cgroup` it stops the agent; it is never reported as nothing stale.
   One agent per base: the startup sweep kills every `exec-*` cgroup under it, whoever started it.
-- At the end of every exec, deadline or not, the agent writes `cgroup.kill` (in the exec cgroup
-  and in any cgroup the command made under it), reaps the leader, and removes the cgroup **only
-  once `cgroup.procs` is empty** (within 2 s), re-killing while it waits. `cgroup.procs` lists
-  live processes only, so it is empty exactly when nothing alive remains: a zombie does not hold
-  the cgroup open, and what the wait covers is a process forked during the kill or moved in
-  afterwards. A cgroup made under the exec's own is removed with it, deepest first. A cgroup that
-  cannot be emptied and removed is reported `Uncertain`, logged on every exit path with its path,
-  and left for the next agent's startup sweep, never called clean. No controller is enabled on
-  these cgroups.
+- At the end of every exec, deadline or not, the agent writes `cgroup.kill` (the kernel kills the
+  cgroup and every cgroup under it, so one write covers what the command made below its own),
+  reaps the leader, and removes the cgroup **only once `cgroup.procs` is empty** (within 2 s),
+  re-killing while it waits. The removal is the proof, not the empty list: the kernel removes a
+  cgroup only when it has no children and no live processes, so a process forked during the
+  kill, moved in afterwards, or left in a nested cgroup makes the removal fail and the wait
+  continue. A zombie is not listed and does not hold the cgroup open. A cgroup that is gone
+  before the agent gets to it, or that cannot be removed in time, is reported `Uncertain`, logged
+  on every exit path with its path, and left for the next agent's startup sweep, never called
+  clean. No controller is enabled on these cgroups.
 - With `--require-cgroup` an unusable root stops the agent (exit 1), and a server whose policy
   requires a cgroup but has none refuses EXEC with `NO_CGROUP` instead of running it.
 - Without a cgroup root the containment is the `/proc` sweep below, and the agent says so on
@@ -202,7 +203,7 @@ removes one guard at a time and shows the test that names it fail. Receipts: `re
 `receipts/red.log` (the original stub-first run) and `receipts/red-guards.log` (one mutation per
 guard) are from macOS; the workflow uploads the Linux logs as `guest-<sha>`.
 
-Five mutations are marked `[linux]` and five `[cgroup]`; both print as **skipped** on macOS,
+Five mutations are marked `[linux]` and six `[cgroup]`; both print as **skipped** on macOS,
 never as green. On Linux the red step refuses to run without `CASTELLAN_CGROUP_ROOT`, which the
 hosted gate sets to a cgroup v2 directory delegated to the runner (see the workflow). One
 `[linux]` mutation removes
@@ -210,9 +211,9 @@ hosted gate sets to a cgroup v2 directory delegated to the runner (see the workf
 `a_send_after_the_flag_is_cleared_still_holds_the_deadline` can prove. The others need `/proc`:
 three break the descendant sweep and one leaks a thread. The `[cgroup]` mutations remove the
 `cgroup.kill` write, the child's move into the exec cgroup, the repeat kill of a waiting cgroup,
-the removal of a nested cgroup, and the startup probe of an unwritable base. A
-mutation counts as caught only when the named test panics, and the log keeps the panic; a hang or
-a crash fails the run.
+the removal of a nested cgroup, and the startup probes of an unwritable and of an unlistable
+base. A mutation counts as caught only when the named test panics, and the log keeps the panic;
+a hang or a crash fails the run.
 
 ## Not in this slice
 

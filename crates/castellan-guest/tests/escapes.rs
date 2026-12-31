@@ -3,6 +3,7 @@
 //! Its own binary, one test at a time: it counts the process's own file descriptors (and, on
 //! Linux, threads), so no other test may hold a descriptor at the same time.
 
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -466,6 +467,29 @@ fn an_unwritable_base_is_refused_when_opened() {
         opened.is_err(),
         "a base the agent cannot create a cgroup in was accepted"
     );
+    let _ = std::fs::remove_dir(&dir);
+}
+
+/// O6: a base the agent can create in but not list (mode 0300) passes the create-and-remove
+/// probe and would make the startup sweep look empty. `open` refuses it.
+#[test]
+fn an_unlistable_base_is_refused_when_opened() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((_base, dir)) = cgroup_base() else {
+        eprintln!(
+            "SKIPPED: no CASTELLAN_CGROUP_ROOT (a writable cgroup v2 directory); \
+             the hosted Linux gate runs this"
+        );
+        return;
+    };
+    let writable = std::fs::metadata(&dir).unwrap().permissions();
+    let mut write_only = writable.clone();
+    write_only.set_mode(0o300);
+    std::fs::set_permissions(&dir, write_only).unwrap();
+    let opened = exec::CgroupBase::open(&dir);
+    // Restored before any assertion, so a failure still leaves the base removable.
+    let _ = std::fs::set_permissions(&dir, writable);
+    assert!(opened.is_err(), "a base the agent cannot list was accepted");
     let _ = std::fs::remove_dir(&dir);
 }
 

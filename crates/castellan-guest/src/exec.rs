@@ -128,7 +128,8 @@ impl CgroupBase {
     /// that cannot be listed is an error, never "nothing stale".
     pub fn sweep_stale(&self) -> io::Result<Vec<PathBuf>> {
         let mut left = Vec::new();
-        for entry in std::fs::read_dir(&self.root)?.flatten() {
+        for entry in std::fs::read_dir(&self.root)? {
+            let entry = entry?;
             let path = entry.path();
             let is_exec = path
                 .file_name()
@@ -178,26 +179,12 @@ struct ExecCgroup {
 }
 
 impl ExecCgroup {
-    /// SIGKILL everything in the cgroup and in any cgroup made under it. Membership does not
-    /// depend on any parent being alive, which is what a double fork or `setsid` exploits
-    /// against the `/proc` sweep.
+    /// SIGKILL the cgroup tree: the kernel kills the cgroup and every cgroup under it, so one
+    /// write also covers what the command made below its own. Membership does not depend on
+    /// any parent being alive, which is what a double fork or `setsid` exploits against the
+    /// `/proc` sweep.
     fn kill(&self) -> io::Result<()> {
-        let written = std::fs::write(self.dir.join("cgroup.kill"), b"1");
-        Self::kill_nested(&self.dir);
-        written
-    }
-
-    /// `cgroup.kill` in every cgroup below `dir`. Only the write: the directories are removed by
-    /// [`remove_tree`](Self::remove_tree), and only once nothing alive is left in them.
-    fn kill_nested(dir: &Path) {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                    let _ = std::fs::write(entry.path().join("cgroup.kill"), b"1");
-                    Self::kill_nested(&entry.path());
-                }
-            }
-        }
+        std::fs::write(self.dir.join("cgroup.kill"), b"1")
     }
 
     /// `<dir>/cgroup.procs`, built before the fork: the child writes its own pid into it.
@@ -206,10 +193,17 @@ impl ExecCgroup {
             .map_err(|_| io::Error::other("cgroup path contains NUL"))
     }
 
-    /// Remove the cgroup and any cgroup made under it, deepest first. The kernel's interface
-    /// files are not directories and are not touched.
+    /// Remove the cgroup and any cgroup made under it, deepest first. The plain removal is
+    /// tried first because it needs no descriptor: the walk holds one per level, and its time
+    /// grows with the tree (ponytail: not bounded here; a hostile tree makes one call slow, and
+    /// the caller's deadline still ends the wait as `Uncertain`). The kernel's interface files
+    /// are not directories and are not touched.
     fn remove_tree(dir: &Path) -> io::Result<()> {
-        for entry in std::fs::read_dir(dir)?.flatten() {
+        if std::fs::remove_dir(dir).is_ok() {
+            return Ok(());
+        }
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
             if entry.file_type()?.is_dir() {
                 Self::remove_tree(&entry.path())?;
             }
@@ -217,15 +211,15 @@ impl ExecCgroup {
         std::fs::remove_dir(dir)
     }
 
-    /// Wait for the cgroup to be empty and remove it. Emptiness, not the kill write, is what
-    /// proves nothing is left: `cgroup.procs` lists live processes only, and a process forked
-    /// while the previous kill was running, or moved in from another cgroup, is still listed.
+    /// Wait for the cgroup to be empty and remove it. The removal is the proof: the kernel
+    /// removes a cgroup only when it has no children and no live processes, so a process
+    /// forked while a kill was running, moved in afterwards, or left in a nested cgroup makes
+    /// the removal fail and the wait continue. A cgroup that is gone before this ran is not
+    /// clean either: something else removed it, and that is reported, never assumed away.
     fn drain_and_remove(self, budget: Duration) -> Containment {
         let deadline = Instant::now() + budget;
         loop {
             match std::fs::read_to_string(self.dir.join("cgroup.procs")) {
-                // Already gone: an empty cgroup is the only kind that can be removed.
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Containment::Cgroup,
                 Err(_) => return Containment::Uncertain,
                 Ok(procs) if !procs.trim().is_empty() => {}
                 Ok(_) => {
