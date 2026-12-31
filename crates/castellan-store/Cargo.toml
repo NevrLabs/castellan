@@ -3,6 +3,7 @@ name = "castellan-store"
 version = "0.1.0"
 edition = "2024"
 publish = false
+license = "FSL-1.1-ALv2"
 description = "Castellan tenant repository: member snapshots over rustic_core on S3"
 
 # Versions are the ones the P1 spike locked (docs/spikes/2026-11-18-p1-library/Cargo.lock).

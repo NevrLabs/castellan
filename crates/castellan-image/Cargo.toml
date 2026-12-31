@@ -3,6 +3,7 @@ name = "castellan-image"
 version = "0.1.0"
 edition = "2024"
 publish = false
+license = "FSL-1.1-ALv2"
 description = "Castellan A2 image build tooling: pinned inputs, platform bundle, interim catalog, S-01 custody, and tenant-scoped S3 store pipeline"
 
 # Exact pins aligned with crates/castellan-store/Cargo.lock.
