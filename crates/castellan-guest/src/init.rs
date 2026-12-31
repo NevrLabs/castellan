@@ -144,12 +144,14 @@ fn run_inner(argv: &[OsString]) -> i32 {
         return 1;
     }
     let (wake_read, wake_write) = (fds[0], fds[1]);
-    if let Err(e) = unblock_signals() {
-        note!("castellan-init: cannot unblock SIGTERM/SIGINT/SIGCHLD: {e}");
-        return 1;
-    }
+    // Handlers first, then the unblock: a `SIGTERM` already pending at start-up must meet the
+    // handler when it is delivered, not the default action.
     if let Err(e) = install_handlers(wake_write) {
         note!("castellan-init: cannot install signal handlers: {e}");
+        return 1;
+    }
+    if let Err(e) = unblock_signals() {
+        note!("castellan-init: cannot unblock SIGTERM/SIGINT/SIGCHLD: {e}");
         return 1;
     }
     let mut command = Command::new(&argv[0]);

@@ -302,8 +302,10 @@ fn a_sigterm_blocked_in_the_parent_mask_still_reaches_the_child() {
     let dir = tmpdir("blocked-term");
     let child_file = dir.join("child.pid");
     let marker = dir.join("got-term");
+    // The trap comes first: the test sends `SIGTERM` as soon as it reads the pid, and a signal
+    // that lands before the trap is set would kill the script and fail the test by chance.
     let script = format!(
-        "echo $$ > {child}; trap 'echo got > {marker}; exit 42' TERM; while :; do sleep 0.05; done",
+        "trap 'echo got > {marker}; exit 42' TERM; echo $$ > {child}; while :; do sleep 0.05; done",
         child = child_file.display(),
         marker = marker.display()
     );
@@ -420,8 +422,7 @@ fn as_pid_1_the_init_reboots_its_namespace_instead_of_exiting() {
         "-n",
         "timeout",
         "--signal=KILL",
-        "--kill-after=5",
-        "30",
+        "15",
         "unshare",
         "--pid",
         "--fork",

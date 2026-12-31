@@ -191,7 +191,7 @@ once, and the init's final sweep ends its commands. Whether the agent should shu
 is an image-lane question.
 
 One test runs the init as PID 1 of a child PID namespace through `sudo unshare`. It needs
-passwordless `sudo` and `unshare` on the gate, and fails without them; it never skips.
+passwordless `sudo`, `unshare` and `timeout` on the gate, and fails without them; it never skips.
 
 It does not mount filesystems, does not set up the network, and does not restart
 `castellan-agent` if the agent exits.
