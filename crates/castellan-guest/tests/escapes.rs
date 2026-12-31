@@ -390,7 +390,8 @@ fn a_nested_cgroup_left_by_the_command_is_removed_with_the_exec() {
     let own = std::fs::read_to_string("/proc/self/cgroup").unwrap();
     let own = own.trim().rsplit_once(':').unwrap().1;
     let root = std::env::var_os("CASTELLAN_CGROUP_ROOT").unwrap();
-    let mount = PathBuf::from(root.to_string_lossy().strip_suffix(own).unwrap());
+    let root = root.to_string_lossy();
+    let mount = PathBuf::from(&root[..root.find(own).unwrap()]);
     let work = std::env::temp_dir().join(format!("castellan-nested-{}", std::process::id()));
     std::fs::create_dir_all(&work).unwrap();
     let pidfile = work.join("nested.pid");
