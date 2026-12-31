@@ -521,7 +521,7 @@ MUTATIONS = [
         "[cgroup] O6 a base the agent cannot create a cgroup in is refused when opened",
         "src/exec.rs",
         "        let probe = new_dir(&root)?;\n        std::fs::remove_dir(&probe.dir)?;",
-        "        let _probe = ExecCgroup { dir: root.clone() };",
+        "        let _probe = root.clone();",
         [("escapes", "an_unwritable_base_is_refused_when_opened")],
         60,
     ),

@@ -183,14 +183,21 @@ impl ExecCgroup {
     /// against the `/proc` sweep.
     fn kill(&self) -> io::Result<()> {
         let written = std::fs::write(self.dir.join("cgroup.kill"), b"1");
-        if let Ok(entries) = std::fs::read_dir(&self.dir) {
+        Self::kill_nested(&self.dir);
+        written
+    }
+
+    /// `cgroup.kill` in every cgroup below `dir`. Only the write: the directories are removed by
+    /// [`remove_tree`](Self::remove_tree), and only once nothing alive is left in them.
+    fn kill_nested(dir: &Path) {
+        if let Ok(entries) = std::fs::read_dir(dir) {
             for entry in entries.flatten() {
                 if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                    let _ = ExecCgroup { dir: entry.path() }.kill();
+                    let _ = std::fs::write(entry.path().join("cgroup.kill"), b"1");
+                    Self::kill_nested(&entry.path());
                 }
             }
         }
-        written
     }
 
     /// `<dir>/cgroup.procs`, built before the fork: the child writes its own pid into it.
