@@ -399,9 +399,11 @@ fn a_nested_cgroup_left_by_the_command_is_removed_with_the_exec() {
     // Make a cgroup under the exec's own, park a process in it, and say which. Every step is
     // fatal and the move is read back, so a setup failure cannot pass as a clean removal of a
     // cgroup that was never made. The sleeper gets its own session, so the group kill cannot
-    // reach it: only a `cgroup.kill` that covers the whole tree can.
+    // reach it: only a `cgroup.kill` that covers the whole tree can. The script waits until the
+    // sleeper's session id is its own pid before it says which, so the proof never rests on a
+    // `setsid` that has not run yet.
     let script = format!(
-        "d=\"$CGMOUNT$(cut -d: -f3 /proc/self/cgroup)\"; mkdir \"$d/sub\" || exit 3; setsid sleep 300 & p=$!; echo \"$p\" > \"$d/sub/cgroup.procs\" || exit 4; grep -qx \"$p\" \"$d/sub/cgroup.procs\" || exit 5; echo \"$p\" > {}",
+        "d=\"$CGMOUNT$(cut -d: -f3 /proc/self/cgroup)\"; mkdir \"$d/sub\" || exit 3; setsid sleep 300 & p=$!; i=0; while [ \"$(cut -d' ' -f6 /proc/$p/stat 2>/dev/null)\" != \"$p\" ]; do i=$((i+1)); [ $i -lt 500 ] || exit 6; sleep 0.01; done; echo \"$p\" > \"$d/sub/cgroup.procs\" || exit 4; grep -qx \"$p\" \"$d/sub/cgroup.procs\" || exit 5; echo \"$p\" > {}",
         pidfile.display()
     );
     let policy = Policy {

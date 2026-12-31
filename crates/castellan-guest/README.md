@@ -99,8 +99,13 @@ otherwise stay blocked mid-put with its temp file open.
   root must be absolute, writable and readable: a relative one would be opened by the child from
   the request's working directory, so it is refused before anything is created, and `open` probes
   the base by creating and removing a cgroup and by listing it, so an unwritable or unlistable one
-  is refused when the agent starts. A base that cannot be listed later is reported, and under
-  `--require-cgroup` it stops the agent; it is never reported as nothing stale.
+  is refused when the agent starts. The probes do not prove that a child can join: moving a
+  process needs write access to the `cgroup.procs` of the common ancestor of its cgroup and the
+  destination, which here is the base, and only the image's delegation can give the agent that. A
+  base without it passes the startup checks and every EXEC then fails with `IO`, running nothing;
+  the hosted gate's delegation step (`.github/workflows/offline.yml`) is the reference setup.
+  A base that cannot be listed later is reported, and under `--require-cgroup` it stops the
+  agent; it is never reported as nothing stale.
   One agent per base: the startup sweep kills every `exec-*` cgroup under it, whoever started it.
 - At the end of every exec, deadline or not, the agent writes `cgroup.kill` (the kernel kills the
   cgroup and every cgroup under it, so one write covers what the command made below its own),
@@ -113,8 +118,9 @@ otherwise stay blocked mid-put with its temp file open.
   `Uncertain`, logged with its path, and left for the next agent's startup sweep; one that is
   already gone when the agent gets to it is reported `Uncertain` and logged the same way, with
   nothing left to sweep. Neither is ever called clean. No controller is enabled on these cgroups.
-- With `--require-cgroup` an unusable root stops the agent (exit 1), and a server whose policy
-  requires a cgroup but has none refuses EXEC with `NO_CGROUP` instead of running it.
+- With `--require-cgroup` a root that fails the startup checks stops the agent (exit 1), and a
+  server whose policy requires a cgroup but has none refuses EXEC with `NO_CGROUP` instead of
+  running it.
 - Without a cgroup root the containment is the `/proc` sweep below, and the agent says so on
   startup (`no cgroup per exec; the /proc sweep is the fallback`).
 - A descendant that calls `setsid`/`setpgid` leaves the process group. On Linux the guest reads

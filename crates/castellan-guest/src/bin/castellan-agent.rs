@@ -18,7 +18,8 @@
 //! killed with `cgroup.kill` at the end (ADR 0015). The image must mount cgroup v2 above that
 //! directory, and the agent must be allowed to create cgroups under it. The root is a directory
 //! below the mount, never the mount itself, which has no `cgroup.kill`. With `--require-cgroup`
-//! an unusable root stops the agent instead of falling back to the `/proc` sweep.
+//! a root that fails the startup checks stops the agent instead of falling back to the `/proc`
+//! sweep.
 
 #[cfg(target_os = "linux")]
 fn main() {
