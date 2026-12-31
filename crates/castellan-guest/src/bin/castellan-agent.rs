@@ -156,7 +156,7 @@ fn main() {
                     Ok(stale) => {
                         for left in stale {
                             eprintln!(
-                                "castellan-agent: stale exec cgroup still populated: {}",
+                                "castellan-agent: stale exec cgroup not removed: {}",
                                 left.display()
                             );
                         }

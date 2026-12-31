@@ -384,7 +384,7 @@ where
         let dir = cg.dir.display().to_string();
         containment = cg.drain_and_remove(CGROUP_GRACE);
         if containment == Containment::Uncertain {
-            eprintln!("castellan-guest: exec cgroup still populated: {dir}");
+            eprintln!("castellan-guest: exec cgroup not removed: {dir}");
         }
     }
     let timed_out = driven?;

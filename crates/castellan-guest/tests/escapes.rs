@@ -398,9 +398,10 @@ fn a_nested_cgroup_left_by_the_command_is_removed_with_the_exec() {
     let pidfile = work.join("nested.pid");
     // Make a cgroup under the exec's own, park a process in it, and say which. Every step is
     // fatal and the move is read back, so a setup failure cannot pass as a clean removal of a
-    // cgroup that was never made.
+    // cgroup that was never made. The sleeper gets its own session, so the group kill cannot
+    // reach it: only a `cgroup.kill` that covers the whole tree can.
     let script = format!(
-        "d=\"$CGMOUNT$(cut -d: -f3 /proc/self/cgroup)\"; mkdir \"$d/sub\" || exit 3; sleep 300 & p=$!; echo \"$p\" > \"$d/sub/cgroup.procs\" || exit 4; grep -qx \"$p\" \"$d/sub/cgroup.procs\" || exit 5; echo \"$p\" > {}",
+        "d=\"$CGMOUNT$(cut -d: -f3 /proc/self/cgroup)\"; mkdir \"$d/sub\" || exit 3; setsid sleep 300 & p=$!; echo \"$p\" > \"$d/sub/cgroup.procs\" || exit 4; grep -qx \"$p\" \"$d/sub/cgroup.procs\" || exit 5; echo \"$p\" > {}",
         pidfile.display()
     );
     let policy = Policy {

@@ -104,14 +104,15 @@ otherwise stay blocked mid-put with its temp file open.
   One agent per base: the startup sweep kills every `exec-*` cgroup under it, whoever started it.
 - At the end of every exec, deadline or not, the agent writes `cgroup.kill` (the kernel kills the
   cgroup and every cgroup under it, so one write covers what the command made below its own),
-  reaps the leader, and removes the cgroup **only once `cgroup.procs` is empty** (within 2 s),
-  re-killing while it waits. The removal is the proof, not the empty list: the kernel removes a
-  cgroup only when it has no children and no live processes, so a process forked during the
-  kill, moved in afterwards, or left in a nested cgroup makes the removal fail and the wait
-  continue. A zombie is not listed and does not hold the cgroup open. A cgroup that is gone
-  before the agent gets to it, or that cannot be removed in time, is reported `Uncertain`, logged
-  on every exit path with its path, and left for the next agent's startup sweep, never called
-  clean. No controller is enabled on these cgroups.
+  reaps the leader, and removes the cgroup **only once `cgroup.procs` is empty** (within 2 s; one
+  removal walk of a deep tree is not bounded in time on its own), re-killing while it waits. The
+  removal is the proof, not the empty list: the kernel removes a cgroup only when it has no
+  children and no live processes, so a process forked during the kill, moved in afterwards, or
+  left in a nested cgroup makes the removal fail and the wait continue. A zombie is not listed
+  and does not hold the cgroup open. A cgroup that cannot be removed in time is reported
+  `Uncertain`, logged with its path, and left for the next agent's startup sweep; one that is
+  already gone when the agent gets to it is reported `Uncertain` and logged the same way, with
+  nothing left to sweep. Neither is ever called clean. No controller is enabled on these cgroups.
 - With `--require-cgroup` an unusable root stops the agent (exit 1), and a server whose policy
   requires a cgroup but has none refuses EXEC with `NO_CGROUP` instead of running it.
 - Without a cgroup root the containment is the `/proc` sweep below, and the agent says so on

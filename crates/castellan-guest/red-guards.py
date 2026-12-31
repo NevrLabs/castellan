@@ -488,7 +488,10 @@ MUTATIONS = [
         "src/exec.rs",
         '        std::fs::write(self.dir.join("cgroup.kill"), b"1")',
         "        Ok(())",
-        [("escapes", "a_command_runs_in_its_own_cgroup_and_an_orphan_dies_with_it")],
+        [
+            ("escapes", "a_command_runs_in_its_own_cgroup_and_an_orphan_dies_with_it"),
+            ("escapes", "a_nested_cgroup_left_by_the_command_is_removed_with_the_exec"),
+        ],
         60,
     ),
     (
