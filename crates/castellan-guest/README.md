@@ -166,8 +166,9 @@ orphan among its descendants reparents to it, and reaps every child with `waitpi
 a self-pipe `poll` loop. `SIGTERM` and `SIGINT` are forwarded to the child; if it is still alive 5 s
 later its process group is `SIGKILL`ed. When the child exits, everything else whose parent is the
 init is `SIGKILL`ed in a bounded (5 s) repeating `/proc` sweep, and the init exits with the child's
-status (`128 + signal` when the child died from a signal). It never calls `kill(-1, ...)`: in tests
-the init is not PID 1, and that would signal the whole test job.
+status (`128 + signal` when the child died from a signal). It never calls `kill(-1, ...)`: in every
+test but one the init is not PID 1, and that would signal the whole test job (the one exception
+runs it as PID 1 of a child PID namespace, where the signal stays inside).
 
 `/proc` must be mounted before the init runs: the final sweep uses it, and if it is missing or
 unreadable the init logs that (naming the error, or `/proc` not mounted when the listing is empty
@@ -185,7 +186,12 @@ As PID 1, every exit path ends the machine itself after the final sweep: it prin
 `panic=1 reboot=k` as the backstop.
 
 The image's command must be the agent itself, or a script ending in `exec castellan-agent`, so that
-a forwarded `SIGTERM` reaches the agent and it gets its grace period.
+a forwarded `SIGTERM` reaches the agent. The agent handles no signal today: a `SIGTERM` ends it at
+once, and the init's final sweep ends its commands. Whether the agent should shut down in order
+is an image-lane question.
+
+One test runs the init as PID 1 of a child PID namespace through `sudo unshare`. It needs
+passwordless `sudo` and `unshare` on the gate, and fails without them; it never skips.
 
 It does not mount filesystems, does not set up the network, and does not restart
 `castellan-agent` if the agent exits.

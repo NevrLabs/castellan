@@ -357,12 +357,15 @@ fn as_pid_1_the_init_reboots_its_namespace_instead_of_exiting() {
     // "The 'init' process is terminated, and wait(2) in the parent process reports that the child
     // was killed with a SIGHUP signal." unshare(1) and sudo re-raise the signal that killed their
     // child, so the parent sees SIGHUP only when the init called reboot; a normal PID 1 exit would
-    // report the child's status (7) instead.
+    // report the child's status (7) instead. `-n` fails at once without passwordless sudo, and
+    // `--kill-child` takes the namespace's init down with `unshare` if the test is killed.
     let mut command = Command::new("sudo");
     command.args([
+        "-n",
         "unshare",
         "--pid",
         "--fork",
+        "--kill-child",
         "--mount-proc",
         INIT,
         "/bin/sh",

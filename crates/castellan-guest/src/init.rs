@@ -252,7 +252,8 @@ fn handle_wakeup(fd: i32, child_pid: i32, deadline: &mut Option<Instant>) -> io:
 }
 
 /// Kill everything that is now a child of the init, repeating as grandchildren reparent to it,
-/// bounded by [`SWEEP_GRACE`]. Never `kill(-1, ...)`: in tests the init is not PID 1.
+/// bounded by [`SWEEP_GRACE`]. Never `kill(-1, ...)`: in every test but one the init is not
+/// PID 1 (the exception runs inside a child PID namespace).
 fn sweep_children(my_pid: i32) {
     let deadline = Instant::now() + SWEEP_GRACE;
     let mut unmounted_logged = false;
@@ -312,7 +313,7 @@ fn sweep_children(my_pid: i32) {
         if unknown {
             note!("castellan-init: final sweep left some children alive (count unknown)");
         } else {
-            note!("castellan-init: final sweep left {survivors} children alive after 5 s");
+            note!("castellan-init: final sweep left up to {survivors} children alive after 5 s");
         }
     }
 }
