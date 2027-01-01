@@ -444,8 +444,7 @@ fn a_slow_live_node_still_gets_the_timed_out_outcome() {
         + Duration::from_secs(2);
     peer.set_read_timeout(Some(bound)).unwrap();
     let started = Instant::now();
-    let mut timed_out = false;
-    loop {
+    let timed_out = loop {
         assert!(
             started.elapsed() < bound,
             "the slow live node did not get an outcome within {bound:?} (deadline {deadline_ms} ms plus 5 s)"
@@ -459,12 +458,11 @@ fn a_slow_live_node_still_gets_the_timed_out_outcome() {
             proto::EXEC_CHUNK => {}
             proto::EXEC_EXIT => {
                 let exit = ExecExit::decode(&frame.payload).unwrap();
-                timed_out = exit.timed_out;
-                break;
+                break exit.timed_out;
             }
             other => panic!("unexpected frame 0x{other:02x}"),
         }
-    }
+    };
     assert!(timed_out, "the slow live node did not receive timed_out");
     match rx.recv_timeout(bound) {
         Ok(true) => {}
