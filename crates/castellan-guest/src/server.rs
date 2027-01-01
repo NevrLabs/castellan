@@ -4,8 +4,9 @@ use std::ffi::OsString;
 use std::fs::{File, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::exec;
 use crate::proto::{
@@ -42,6 +43,67 @@ impl Default for Policy {
 impl Policy {
     fn deadline(&self, ms: u32) -> Duration {
         Duration::from_millis(u64::from(ms.min(self.max_deadline_ms)))
+    }
+}
+
+/// A stream whose reply writes can be bounded in wall-clock time.
+pub trait ReplyTimeout {
+    fn set_reply_timeout(&self, d: Option<Duration>) -> io::Result<()>;
+}
+
+impl ReplyTimeout for UnixStream {
+    fn set_reply_timeout(&self, d: Option<Duration>) -> io::Result<()> {
+        self.set_write_timeout(d)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl ReplyTimeout for crate::vsock::Stream {
+    fn set_reply_timeout(&self, d: Option<Duration>) -> io::Result<()> {
+        self.set_write_timeout(d)
+    }
+}
+
+/// Replies with no exec deadline (get, put, hooks, errors) get this named fixed bound: the guest
+/// does not know the node's per-operation budget at that point. It is also the exec's grace
+/// after its deadline, so it must stay at least as long as the node's `exec_grace`.
+const REPLY_WRITE_BOUND: Duration = Duration::from_secs(5);
+
+/// A reply stream whose every write call is bounded. With an absolute limit (an exec reply), the
+/// remaining time is recomputed before each write call; without one, each write gets the fixed
+/// bound.
+struct Reply<'a, S> {
+    stream: &'a mut S,
+    limit: Option<Instant>,
+}
+
+impl<S: Write + ReplyTimeout> Write for Reply<'_, S> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let bound = match self.limit {
+            Some(limit) => {
+                let now = Instant::now();
+                if now >= limit {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "reply deadline elapsed",
+                    ));
+                }
+                (limit - now).max(Duration::from_millis(1))
+            }
+            None => REPLY_WRITE_BOUND,
+        };
+        self.stream.set_reply_timeout(Some(bound))?;
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+impl<S: Read> Read for Reply<'_, S> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.stream.read(buf)
     }
 }
 
@@ -177,11 +239,16 @@ impl GuestHooks for Unwired {
 ///
 /// Request ids must strictly increase. One request is in flight at a time, so a repeated id is
 /// either a replay or a bug, and both are refused without touching the host.
-pub fn serve<S: Read + Write, H: GuestHooks>(
+pub fn serve<S: Read + Write + ReplyTimeout, H: GuestHooks>(
     s: &mut S,
     hooks: &H,
     policy: &Policy,
 ) -> Result<(), ProtoError> {
+    let mut reply = Reply {
+        stream: s,
+        limit: None,
+    };
+    let s = &mut reply;
     let mut last = 0u64;
     loop {
         let frame = match proto::read_frame(s, policy.max_frame) {
@@ -261,7 +328,12 @@ fn run_hook<S: Write>(s: &mut S, id: u64, result: Result<(), Refusal>) -> Result
     }
 }
 
-fn run_exec<S: Write>(s: &mut S, id: u64, req: ExecReq, policy: &Policy) -> Result<(), ProtoError> {
+fn run_exec<S: Write + ReplyTimeout>(
+    s: &mut Reply<'_, S>,
+    id: u64,
+    req: ExecReq,
+    policy: &Policy,
+) -> Result<(), ProtoError> {
     if req.argv.is_empty() || req.deadline_ms == 0 {
         return send_error(s, id, code::BAD_ARG, "exec needs argv and a deadline");
     }
@@ -281,6 +353,10 @@ fn run_exec<S: Write>(s: &mut S, id: u64, req: ExecReq, policy: &Policy) -> Resu
         stdout_cap: req.stdout_cap.min(policy.max_output) as usize,
         stderr_cap: req.stderr_cap.min(policy.max_output) as usize,
     };
+    // One absolute limit for every exec reply write, including the EXIT/ERROR frame: the node's
+    // client waits the exec deadline plus its grace, so the guest must not cut off the drain.
+    let deadline = Instant::now() + spec.deadline + REPLY_WRITE_BOUND;
+    s.limit = Some(deadline);
     let mut peer_gone = false;
     let result = exec::run_in(&spec, policy.cgroup.as_ref(), |which: Out, data: &[u8]| {
         let payload =
@@ -290,7 +366,7 @@ fn run_exec<S: Write>(s: &mut S, id: u64, req: ExecReq, policy: &Policy) -> Resu
             std::io::Error::other("peer stopped reading")
         })
     });
-    match result {
+    let outcome = match result {
         Ok(o) => {
             let exit = ExecExit {
                 code: o.code,
@@ -307,7 +383,9 @@ fn run_exec<S: Write>(s: &mut S, id: u64, req: ExecReq, policy: &Policy) -> Resu
         // The node vanished mid-stream: end the connection, the child is already dead.
         Err(e) if peer_gone => Err(ProtoError::Io(e)),
         Err(e) => send_error(s, id, code::IO, &e.to_string()),
-    }
+    };
+    s.limit = None;
+    outcome
 }
 
 /// `O_EXCL` in the same directory with a name nobody can predict: a refused, interrupted or

@@ -87,6 +87,51 @@ impl Drop for Escapee {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn the_background_reaper_reaps_a_killed_child() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let child = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .expect("spawn sleep");
+    let pid = i32::try_from(child.id()).unwrap();
+    exec::reap_in_background(child);
+    unsafe {
+        libc::kill(pid, libc::SIGKILL);
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok();
+        match stat {
+            None => break,
+            Some(stat) => {
+                let state = stat
+                    .rsplit_once(')')
+                    .and_then(|(_, rest)| rest.split_whitespace().next())
+                    .unwrap_or("?");
+                assert!(
+                    Instant::now() < deadline,
+                    "pid {pid} was not reaped by the background thread within 5 s (state {state})"
+                );
+            }
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let mut status = 0;
+    let rc = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+    let err = std::io::Error::last_os_error();
+    assert_eq!(
+        rc, -1,
+        "the test's own waitpid reaped pid {pid} instead of the background thread"
+    );
+    assert_eq!(
+        err.raw_os_error(),
+        Some(libc::ECHILD),
+        "waitpid on pid {pid} did not report ECHILD: {err}"
+    );
+}
+
 #[test]
 fn a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed() {
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

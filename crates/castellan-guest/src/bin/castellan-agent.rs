@@ -27,7 +27,6 @@ fn main() {
     use castellan_guest::server::{FileIdentityHooks, GuestHooks, Policy, Refusal, Unwired, serve};
     use castellan_guest::vsock;
     use std::path::PathBuf;
-    use std::time::Duration;
 
     enum AgentHooks {
         Unwired(Unwired),
@@ -204,13 +203,10 @@ fn main() {
                 continue;
             }
         };
-        // A node that stops reading must not keep a child alive past its deadline: every frame
-        // write gives up after this bound, which ends the connection. Without the bound the
-        // connection would be served unbounded, so a failure to set it drops the connection.
-        if let Err(e) = conn.set_write_timeout(Some(Duration::from_secs(5))) {
-            eprintln!("castellan-agent: cannot set write timeout, dropping the connection: {e}");
-            continue;
-        }
+        // A node that stops reading must not keep a child alive past its deadline: `serve` bounds
+        // every reply write (exec replies by the exec deadline plus the 5 s write bound, during
+        // which the child may still be alive; the rest by that fixed bound) and drops the
+        // connection when a write times out.
         if let Err(e) = serve(&mut conn, &hooks, &policy) {
             eprintln!("castellan-agent: connection ended: {e}");
         }

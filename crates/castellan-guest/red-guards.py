@@ -648,6 +648,36 @@ MUTATIONS = [
         )],
         60,
     ),
+    (
+        "[linux] O1 the agent bounds every reply write with a timeout",
+        "src/server.rs",
+        "        self.stream.set_reply_timeout(Some(bound))?;",
+        "        let _ = bound;",
+        [(
+            "channel",
+            "a_stalled_node_ends_the_exec_within_deadline_plus_5s",
+        )],
+        60,
+    ),
+    (
+        "[linux] O1 exec replies are bounded by the absolute deadline plus the write bound",
+        "src/server.rs",
+        "    let deadline = Instant::now() + spec.deadline + REPLY_WRITE_BOUND;",
+        "    let deadline = Instant::now() + spec.deadline;",
+        [(
+            "channel",
+            "a_slow_live_node_still_gets_the_timed_out_outcome",
+        )],
+        60,
+    ),
+    (
+        "[linux] O2 the background reaper waits for the child",
+        "src/exec.rs",
+        "    std::thread::spawn(move || {\n        let _ = child.wait();\n    });",
+        "    std::thread::spawn(move || {\n        let _ = &mut child;\n    });",
+        [("escapes", "the_background_reaper_reaps_a_killed_child")],
+        60,
+    ),
 ]
 
 
