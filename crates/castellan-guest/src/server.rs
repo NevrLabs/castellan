@@ -243,7 +243,10 @@ pub fn serve<S: Read + Write + ReplyTimeout, H: GuestHooks>(
     hooks: &H,
     policy: &Policy,
 ) -> Result<(), ProtoError> {
-    let mut reply = Reply { stream: s, limit: None };
+    let mut reply = Reply {
+        stream: s,
+        limit: None,
+    };
     let s = &mut reply;
     let mut last = 0u64;
     loop {
