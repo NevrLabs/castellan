@@ -70,7 +70,7 @@ ruled on them.
    `--require-cgroup --cgroup-root /sys/fs/cgroup/castellan --require-exec-uid --exec-uid 1000
    --exec-gid 1000`. The boot arguments gain `init=/init`, in `BOOT_ARGS` and in the golden
    `fixtures/config.json`. The owners are asserted from inside the guest, not assumed.
-3. **A stop is asked for on a second vsock port and delivered to the agent as a real `SIGTERM`.**
+3. **A stop is asked for on a second port of the same vsock device and delivered to the agent as a real `SIGTERM`.**
    Firecracker gives a microVM one vsock device, so the stop is a second **port** on that device:
    the node connects to the same Unix socket on a different port number, and the launch config
    does not change for it. The agent binds the stop port beside the channel (same host-CID check)
