@@ -92,23 +92,75 @@ pub fn verify_pin(path: &Path, pin: &InputPin<'_>) -> Result<VerifiedFile> {
 }
 
 /// Specification for deriving the bootable ext4 rootfs from a pinned squashfs on a Linux host.
-/// Concept §8 row A0/A2: `unsquashfs` + strip `sshd` & `/root/.ssh/authorized_keys` + install
-/// `castellan-guest` + `mke2fs -d`, with no host mount.
+/// Concept §8 row A0/A2 and ADR 0017: one `fakeroot` session runs `unsquashfs`, strips `sshd` and
+/// `/root/.ssh/authorized_keys`, installs `castellan-init` and `castellan-agent` owned by `0:0`,
+/// writes `/init`, makes the workspace owned by `1000:1000`, sets `/tmp` to `1777`, and runs
+/// `mke2fs -d`, with no host mount.
 #[derive(Debug, Clone)]
 pub struct AssemblySpec {
     pub squashfs_path: PathBuf,
+    pub guest_init_binary: PathBuf,
     pub guest_agent_binary: PathBuf,
     pub work_dir: PathBuf,
     pub output_ext4: PathBuf,
     pub rootfs_size_mib: u32,
 }
 
-/// Concrete command sequence for the unmounted Linux rootfs assembly step.
+/// Concrete command sequence for the unmounted Linux rootfs assembly step, run in one `fakeroot`
+/// session by [`AssemblyPlan::fakeroot_command`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssemblyPlan {
+    /// Commands inside the session, in order.
     pub commands: Vec<Vec<String>>,
     pub removed_paths: Vec<String>,
-    pub installed_guest_agent: String,
+    pub installed_init: String,
+    pub installed_agent: String,
+    pub init_script: String,
+    pub workspace: String,
+}
+
+/// The `/init` shell script installed in the image (ADR 0017 decision 2). The kernel already
+/// mounts `devtmpfs`; mounting it again is `EBUSY`. `exec` keeps `castellan-init` as PID 1.
+pub const INIT_SCRIPT: &str = "#!/bin/sh
+set -e
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mkdir -p /sys/fs/cgroup
+mount -t cgroup2 none /sys/fs/cgroup
+ln -sf /proc/self/fd /dev/fd
+ln -sf /proc/self/fd/0 /dev/stdin
+ln -sf /proc/self/fd/1 /dev/stdout
+ln -sf /proc/self/fd/2 /dev/stderr
+exec /usr/local/bin/castellan-init /usr/local/bin/castellan-agent --require-cgroup --cgroup-root /sys/fs/cgroup/castellan --require-exec-uid --exec-uid 1000 --exec-gid 1000
+";
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+impl AssemblyPlan {
+    /// One shell script for the single `fakeroot` session: every command in order, `set -e`.
+    pub fn shell_script(&self) -> String {
+        let mut script = String::from("set -e\n");
+        for cmd in &self.commands {
+            let quoted: Vec<String> = cmd.iter().map(|arg| shell_quote(arg)).collect();
+            script.push_str(&quoted.join(" "));
+            script.push('\n');
+        }
+        script
+    }
+
+    /// The one `fakeroot` invocation that runs the whole plan in a single session, so the owners
+    /// the commands set are the owners `mke2fs -d` writes into the image.
+    pub fn fakeroot_command(&self) -> Vec<String> {
+        vec![
+            "fakeroot".to_string(),
+            "--".to_string(),
+            "sh".to_string(),
+            "-ec".to_string(),
+            self.shell_script(),
+        ]
+    }
 }
 
 /// Validate paths and emit the deterministic, unmounted assembly command plan.
@@ -116,6 +168,7 @@ pub struct AssemblyPlan {
 pub fn plan_rootfs_assembly(spec: &AssemblySpec) -> Result<AssemblyPlan> {
     for (label, p) in [
         ("squashfs_path", &spec.squashfs_path),
+        ("guest_init_binary", &spec.guest_init_binary),
         ("guest_agent_binary", &spec.guest_agent_binary),
         ("work_dir", &spec.work_dir),
         ("output_ext4", &spec.output_ext4),
@@ -142,6 +195,10 @@ pub fn plan_rootfs_assembly(spec: &AssemblySpec) -> Result<AssemblyPlan> {
         .squashfs_path
         .to_str()
         .ok_or_else(|| Error::new("squashfs_path is not UTF-8"))?;
+    let gi_str = spec
+        .guest_init_binary
+        .to_str()
+        .ok_or_else(|| Error::new("guest_init_binary is not UTF-8"))?;
     let ga_str = spec
         .guest_agent_binary
         .to_str()
@@ -159,7 +216,10 @@ pub fn plan_rootfs_assembly(spec: &AssemblySpec) -> Result<AssemblyPlan> {
         "etc/systemd/system/multi-user.target.wants/ssh.service".to_string(),
         "root/.ssh/authorized_keys".to_string(),
     ];
-    let installed_guest_agent = "/usr/local/bin/castellan-guest".to_string();
+    let installed_init = "/usr/local/bin/castellan-init".to_string();
+    let installed_agent = "/usr/local/bin/castellan-agent".to_string();
+    let workspace = "/workspace".to_string();
+    let init_script = INIT_SCRIPT.to_string();
 
     let mut commands = Vec::new();
     commands.push(vec![
@@ -178,9 +238,53 @@ pub fn plan_rootfs_assembly(spec: &AssemblySpec) -> Result<AssemblyPlan> {
         "install".into(),
         "-m".into(),
         "0755".into(),
+        "-o".into(),
+        "0".into(),
+        "-g".into(),
+        "0".into(),
+        "-D".into(),
+        gi_str.into(),
+        format!("{tree_str}{installed_init}"),
+    ]);
+    commands.push(vec![
+        "install".into(),
+        "-m".into(),
+        "0755".into(),
+        "-o".into(),
+        "0".into(),
+        "-g".into(),
+        "0".into(),
         "-D".into(),
         ga_str.into(),
-        format!("{tree_str}{installed_guest_agent}"),
+        format!("{tree_str}{installed_agent}"),
+    ]);
+    let init_path = format!("{tree_str}/init");
+    commands.push(vec![
+        "sh".into(),
+        "-ec".into(),
+        format!(
+            "printf '%s' {} > {} && chmod 0755 {} && chown 0:0 {}",
+            shell_quote(&init_script),
+            shell_quote(&init_path),
+            shell_quote(&init_path),
+            shell_quote(&init_path)
+        ),
+    ]);
+    commands.push(vec![
+        "install".into(),
+        "-d".into(),
+        "-m".into(),
+        "0755".into(),
+        "-o".into(),
+        "1000".into(),
+        "-g".into(),
+        "1000".into(),
+        format!("{tree_str}{workspace}"),
+    ]);
+    commands.push(vec![
+        "chmod".into(),
+        "1777".into(),
+        format!("{tree_str}/tmp"),
     ]);
     commands.push(vec![
         "truncate".into(),
@@ -201,7 +305,10 @@ pub fn plan_rootfs_assembly(spec: &AssemblySpec) -> Result<AssemblyPlan> {
     Ok(AssemblyPlan {
         commands,
         removed_paths,
-        installed_guest_agent,
+        installed_init,
+        installed_agent,
+        init_script,
+        workspace,
     })
 }
 
@@ -256,11 +363,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn has_pair(cmd: &[String], a: &str, b: &str) -> bool {
+        cmd.windows(2)
+            .any(|w| w[0].as_str() == a && w[1].as_str() == b)
+    }
+
     #[test]
     fn assembly_plan_strips_ssh_and_uses_no_mount() {
         let plan = plan_rootfs_assembly(&AssemblySpec {
             squashfs_path: PathBuf::from("/var/cache/castellan/ubuntu-24.04.squashfs"),
-            guest_agent_binary: PathBuf::from("/var/cache/castellan/castellan-guest"),
+            guest_init_binary: PathBuf::from("/var/cache/castellan/castellan-init"),
+            guest_agent_binary: PathBuf::from("/var/cache/castellan/castellan-agent"),
             work_dir: PathBuf::from("/tmp/castellan-build"),
             output_ext4: PathBuf::from("/tmp/castellan-build/root.raw"),
             rootfs_size_mib: 2048,
@@ -280,12 +393,66 @@ mod tests {
         );
         assert_eq!(plan.commands[0][0], "unsquashfs");
         assert_eq!(plan.commands.last().unwrap()[0], "mke2fs");
+        let session = plan.fakeroot_command();
+        assert_eq!(session[0], "fakeroot");
+        assert_eq!(session[1], "--");
+        assert_eq!(session[2], "sh");
+        assert_eq!(session[3], "-ec");
+        let script = plan.shell_script();
+        assert!(script.contains("unsquashfs"));
+        assert!(script.contains("mke2fs"));
+        for line in [
+            "#!/bin/sh",
+            "set -e",
+            "mount -t proc proc /proc",
+            "mount -t sysfs sysfs /sys",
+            "mount -t cgroup2 none /sys/fs/cgroup",
+            "/dev/fd",
+            "/dev/stdin",
+            "/dev/stdout",
+            "/dev/stderr",
+            "exec /usr/local/bin/castellan-init",
+            "--cgroup-root /sys/fs/cgroup/castellan",
+            "--require-exec-uid",
+        ] {
+            assert!(plan.init_script.contains(line), "missing {line:?}");
+        }
+        assert!(!plan.init_script.contains("devtmpfs"));
+        let installs: Vec<&Vec<String>> = plan
+            .commands
+            .iter()
+            .filter(|c| {
+                c.first().is_some_and(|x| x == "install") && c.get(1).is_some_and(|x| x == "-m")
+            })
+            .collect();
+        assert_eq!(installs.len(), 2);
+        for cmd in installs {
+            assert!(has_pair(cmd, "-o", "0"));
+            assert!(has_pair(cmd, "-g", "0"));
+        }
+        let workspace = plan
+            .commands
+            .iter()
+            .find(|c| c.iter().any(|a| a.ends_with(plan.workspace.as_str())))
+            .expect("workspace command");
+        assert!(has_pair(workspace, "-o", "1000"));
+        assert!(has_pair(workspace, "-g", "1000"));
+        let tmp = plan
+            .commands
+            .iter()
+            .find(|c| c.first().is_some_and(|x| x == "chmod"))
+            .expect("tmp chmod command");
+        assert_eq!(tmp[1], "1777");
+        assert_eq!(plan.installed_init, "/usr/local/bin/castellan-init");
+        assert_eq!(plan.installed_agent, "/usr/local/bin/castellan-agent");
+        assert_eq!(plan.workspace, "/workspace");
     }
 
     #[test]
     fn assembly_plan_refuses_relative_and_traversal_paths() {
         let bad = AssemblySpec {
             squashfs_path: PathBuf::from("relative/squashfs"),
+            guest_init_binary: PathBuf::from("/bin/gi"),
             guest_agent_binary: PathBuf::from("/bin/ga"),
             work_dir: PathBuf::from("/tmp/w"),
             output_ext4: PathBuf::from("/tmp/w/root.raw"),
@@ -294,8 +461,14 @@ mod tests {
         assert!(plan_rootfs_assembly(&bad).is_err());
         let bad2 = AssemblySpec {
             squashfs_path: PathBuf::from("/tmp/../etc/passwd"),
-            ..bad
+            ..bad.clone()
         };
         assert!(plan_rootfs_assembly(&bad2).is_err());
+        let bad3 = AssemblySpec {
+            squashfs_path: PathBuf::from("/tmp/sq"),
+            guest_init_binary: PathBuf::from("relative/init"),
+            ..bad
+        };
+        assert!(plan_rootfs_assembly(&bad3).is_err());
     }
 }

@@ -5,8 +5,9 @@ to it over one byte stream (AF_VSOCK on Linux; any `Read + Write` in tests). Con
 [`docs/concept.md`](../../docs/concept.md) §3 (object model), §4.2 (backend), §6 (adapters), §7.1
 (bounded exec), §8 row A0, §9 (hostile guest). Port inventory row S4 — bounded child I/O only.
 
-**This is the offline half.** No microVM is booted and no rootfs is assembled. What runs, on
-GitHub-hosted Linux, is the whole protocol, in one process, over a socketpair.
+The protocol tests run in one process, over a socketpair, on the hosted Linux gate. The derived
+image is booted under Firecracker by the hosted boot gate (L8h, ADR 0017) — see "Hosted boot"
+below.
 
 ## Layout
 
@@ -17,11 +18,11 @@ GitHub-hosted Linux, is the whole protocol, in one process, over a socketpair.
 | `src/file_child.rs` | Put/get transfer child: execs `castellan-agent --transfer put\|get`, drop in `pre_exec` (Linux). |
 | `src/server.rs` | Guest side: one request at a time, strict ids, refusals instead of guesses. |
 | `src/client.rs` | Node side: its own bounds, never the guest's. |
-| `src/vsock.rs` | `AF_VSOCK` listener. Linux only; compiled by the cross build, not yet executed. |
+| `src/vsock.rs` | `AF_VSOCK` listener. Linux only; executed by the hosted boot gate (a real connection from CID 2). |
 | `src/init.rs` | The minimal PID 1: subreaper, reaper, signal forwarder, final sweep (ADR 0015). |
 | `src/stop.rs` | The agent's orderly stop: `SIGTERM`/`SIGINT` handlers, self-pipe, watchdog (ADR 0016). |
 | `src/bin/castellan-agent.rs` | The binary the image ships. |
-| `src/bin/castellan-init.rs` | The init the image will run as PID 1 (no image does yet), with `castellan-agent` as its child. |
+| `src/bin/castellan-init.rs` | The init the image runs as PID 1, with `castellan-agent` as its child. |
 
 ## Wire format
 
@@ -36,6 +37,7 @@ frame = len:u32 (= 9 + payload.len(), big-endian) | id:u64 | kind:u8 | payload
 | `0x05` GET | node → guest | one file back |
 | `0x06` RESET_IDENTITY | node → guest | identity-reset hook |
 | `0x07` QUIESCE | node → guest | `1` freeze, `2` thaw |
+| `0x08` STOP | node → guest | stop request on the stop port (empty payload) |
 | `0x81` EXEC_CHUNK / `0x82` EXEC_EXIT | guest → node | streamed output, then the outcome |
 | `0x83` FILE_CHUNK / `0x84` OK / `0x85` ERROR | guest → node | file data, acknowledgement, refusal |
 
@@ -191,7 +193,7 @@ otherwise stay blocked mid-put with its temp file open.
   forwards signals, and `castellan-agent` is never PID 1. A reaper inside the agent would race
   the exec's own `waitid` on its direct child, and without a reaping PID 1 the zombies
   `cgroup.kill` leaves behind accumulate for the life of the machine. The init is `castellan-init`
-  in this crate; the image will run it as PID 1, and no image does yet.
+  in this crate; the derived image runs it as PID 1 (hosted boot gate, L8h).
 - If a child cannot be reaped inside the grace (uninterruptible sleep), `Group::reap` hands it to
   `exec::reap_in_background`, a background thread that `wait()`s for it, so it never becomes a
   zombie; the exec reports the failure. The handoff branch itself needs uninterruptible sleep and
@@ -205,8 +207,8 @@ otherwise stay blocked mid-put with its temp file open.
 
 ## PID 1
 
-`castellan-init ARGV...` is the minimal init the image will run as PID 1 (ADR 0015, decision 3); no
-image does yet. It runs `ARGV...` as its only planned child, becomes a child subreaper so every
+`castellan-init ARGV...` is the minimal init the image runs as PID 1 (ADR 0015, decision 3). It
+runs `ARGV...` as its only planned child, becomes a child subreaper so every
 orphan among its descendants reparents to it, and reaps every child with `waitpid(-1, WNOHANG)` in
 a self-pipe `poll` loop. `SIGTERM` and `SIGINT` are forwarded to the child; if it is still alive 5 s
 later its process group is `SIGKILL`ed, and its pid as well when it has left that group. When the
@@ -308,14 +310,51 @@ socketpair. It sets close-on-exec on that descriptor before it serves (no comman
 node's connection), serves that one connection, never accepts another, and exits when the
 connection ends (after a stop the watchdog ends it); no image uses it.
 
-**What stays unproven:** the real boot. The stop is proven offline with the real binary over a
-socketpair, with and without a cgroup root; that the init forwards the signal to the agent, that the
-agent's exit ends a booted microVM's init (sync and reboot) and that the guest's last writes are on
-the disk is L8, not this branch. Also unproven: the accept loop on a real AF_VSOCK listener (the
-gate has no vsock device; the fd seam has no accept loop at all), and the watchdog's 4 s bound
-against a child in uninterruptible sleep (the exec's own cleanup is bounded at about 5 s in the
-worst case, and the watchdog ends it at 4 s; the 4 s itself is proven with the main thread blocked
-in a write to a stalled node and the signal delivered to the watchdog thread).
+**What stays unproven:** the production node and the jailer. Still unproven after the hosted boot
+gate: the accept loop's timing against a stalled peer on the real AF_VSOCK listener (the fd seam
+has no accept loop at all), and the watchdog's 4 s bound against a child in uninterruptible sleep
+(the exec's own cleanup is bounded at about 5 s in the worst case, and the watchdog ends it at 4 s;
+the 4 s itself is proven with the main thread blocked in a write to a stalled node and the signal
+delivered to the watchdog thread).
+
+## Hosted boot (L8h, ADR 0017)
+
+Run [53168157276](https://github.com/NevrLabs/castellan/actions/runs/53168157276) booted the derived
+image under Firecracker v1.18.0 on GitHub-hosted `ubuntu-24.04` (`boot_proves_l8h`, 18.39 s):
+`castellan-init` is PID 1, the agent runs with `--require-cgroup` and `--require-exec-uid`, execs
+run as uid 1000 with no supplementary groups under `NO_NEW_PRIVS` in their own cgroup, a real vsock
+connection from CID 2 is accepted, put/get round-trips, the stop port ends a live exec with
+`EXEC_EXIT` signal 9 and `timed_out` false in under 10 s, the agent exits 0, the console shows
+`PID 1 exiting with code 0` and no `Kernel panic`, Firecracker exits 0, and the un-fsynced marker
+survives on the image after `e2fsck -fy` and `debugfs`. The four `[boot]` mutations (agent as PID 1,
+no uid flags, no `sync`, STOP without the signal) are each red at their named assertion; the console
+and Firecracker log of every boot are in the run's `boot-<sha>` artifact.
+
+What it does not prove: the jailer (L2), durability across a host power loss (the drive's default
+cache mode offers no guest flush), the production node and adapter stop deadline/escalation, and
+attestation or stalled-peer behaviour on the stop port.
+
+## Stop port (L8h, ADR 0017)
+
+The stop is a second **port** on the microVM's single vsock device, not a second vsock (Firecracker
+takes one vsock device per microVM, and the launch crate refuses a second). `castellan-agent`
+binds the stop port beside the channel (`--stop-port N`, default `1025`) with the same host-CID
+check and exits at startup if it cannot bind it or start its thread. The thread keeps accepting
+until one connection carries a valid bounded `STOP` frame (a broken connection never uses up the
+only orderly stop); it writes `OK` and then calls `kill(getpid(), SIGTERM)`. The signal, not a
+flag, so ADR 0016's 3 s write cap and watchdog behave as tested. `serve`, `drive`, `run_put` and
+`run_get` are unchanged. The node side is the free function `client::stop(uds, port, limits)`:
+it opens its own connection (Firecracker's hybrid-vsock `CONNECT <port>\n` handshake on the same
+Unix socket), sends one bounded `STOP` frame and reads its `OK`. It is not a method on `Client`,
+whose `exec` holds the client until the exec ends. A connection ending on the channel is not a
+stop.
+
+The fence attestation allows exactly one accepted connection per isolate, so **no attestation is
+captured while the stop connection is open**; the stop connection is opened only when stopping.
+The stop is confirmed when the Firecracker process has exited. The adapter's stop deadline is
+sized above the agent's 4 s, the init's 5 s sweep and an allowance for the `sync` (which has no
+bound); if the process has not exited by then, the node kills it (concept §9: kill the jailed
+process, quarantine the node from new leases, alert), and unsynced writes may be lost.
 
 ## Filesystem residuals
 
@@ -374,8 +413,9 @@ removes one guard at a time and shows the test that names it fail. Receipts: `re
 `receipts/red.log` (the original stub-first run) and `receipts/red-guards.log` (one mutation per
 guard) are from macOS; the workflow uploads the Linux logs as `guest-<sha>`.
 
-Thirty mutations are marked `[linux]` and six `[cgroup]`; both print as **skipped** on macOS,
-never as green. On Linux the red step refuses to run without `CASTELLAN_CGROUP_ROOT`, which the
+Thirty mutations are marked `[linux]`, six `[cgroup]`, and four `[boot]`; the first two print as
+**skipped** on macOS, never as green, and the `[boot]` ones are skipped by the guest gate and run by
+the hosted boot job (one boot each). On Linux the red step refuses to run without `CASTELLAN_CGROUP_ROOT`, which the
 hosted gate sets to a cgroup v2 directory delegated to the runner (see the workflow). One
 `[linux]` mutation removes
 `MSG_DONTWAIT` alone from the send, which only
@@ -404,13 +444,10 @@ keeps the panic; a hang or a crash fails the run.
 
 ## Not in this slice
 
-Live microVM boot and rootfs assembly (owner-approved live work for A0, not this branch); the
-AF_VSOCK path has never accepted a real connection, and the peer-CID refusal
-(`VMADDR_CID_HOST`) is unverified against Firecracker. No PTY; the cgroup per exec is built and
-proven on the hosted gate but no image mounts a cgroup root for the agent yet, and `castellan-init`
-is built and proven on the hosted gate but no image has run it as PID 1 yet (ADR 0015). The PID 1
-`reboot(RB_AUTOBOOT)` path is exercised as a namespace PID 1 on the hosted gate; the `sync` before
-it is not observable there, and a real Firecracker reset remains a live item for the image lane.
+Live microVM boot is L8h (the hosted boot gate, ADR 0017); the production node and jailer remain
+live work. No PTY; the image mounts a cgroup root for the agent and runs `castellan-init` as PID 1
+(ADR 0015). The PID 1 `reboot(RB_AUTOBOOT)` path is exercised as a namespace PID 1 on the hosted
+gate; the `sync` before it is proven by the hosted boot gate's marker read-back (L8h).
 The wake-pipe signal latch (a shutdown signal that finds the pipe full) has no test and no
 mutation because exercising it needs a full pipe, which is not worth building; it cannot produce a
 false pass because nothing claims it is proven. No

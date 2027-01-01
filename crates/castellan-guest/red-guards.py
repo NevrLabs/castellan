@@ -835,6 +835,38 @@ MUTATIONS = [
         [("stop", "a_stop_before_put_end_aborts_the_put")],
         90,
     ),
+    (
+        "[boot] the agent as PID 1 (no init)",
+        "../castellan-image/src/pins.rs",
+        "exec /usr/local/bin/castellan-init /usr/local/bin/castellan-agent",
+        "exec /usr/local/bin/castellan-agent",
+        [("boot", "boot_proves_l8h")],
+        240,
+    ),
+    (
+        "[boot] the agent started without all three uid flags",
+        "../castellan-image/src/pins.rs",
+        " --require-exec-uid --exec-uid 1000 --exec-gid 1000",
+        "",
+        [("boot", "boot_proves_l8h")],
+        240,
+    ),
+    (
+        "[boot] the sync removed from the init",
+        "src/init.rs",
+        "            libc::sync();",
+        "            // mutated: no sync",
+        [("boot", "boot_proves_l8h")],
+        240,
+    ),
+    (
+        "[boot] the STOP handler answers without raising the signal",
+        "src/bin/castellan-agent.rs",
+        "        unsafe {\n            libc::kill(libc::getpid(), libc::SIGTERM);\n        }",
+        "        unsafe {\n            let _ = libc::getpid();\n        }",
+        [("boot", "boot_proves_l8h")],
+        240,
+    ),
 ]
 
 
@@ -906,12 +938,20 @@ def panicked(out):
 
 
 def main():
+    global MUTATIONS
     if "--check" in sys.argv:
         sys.exit(check())
 
+    # The boot mutations need KVM and the assembled image; the hosted boot job applies them with
+    # its own driver. `--check` still verifies every one of their target strings.
+    boot = [m for m in MUTATIONS if m[0].startswith("[boot]")]
+    MUTATIONS = [m for m in MUTATIONS if not m[0].startswith("[boot]")]
+    if boot:
+        print("skipping %d [boot] mutations here (the hosted boot job applies them)" % len(boot),
+              flush=True)
+
     # A Linux-only or cgroup-only mutation names a test that does not exist or cannot fail on this
     # gate host; the hosted Linux gate runs it. Never report a false STILL GREEN.
-    global MUTATIONS
     if not sys.platform.startswith("linux"):
         skipped = [m for m in MUTATIONS if m[0].startswith(("[linux]", "[cgroup]"))]
         MUTATIONS = [m for m in MUTATIONS if not m[0].startswith(("[linux]", "[cgroup]"))]

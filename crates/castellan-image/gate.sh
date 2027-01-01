@@ -1,5 +1,6 @@
 #!/bin/bash
-# Gate for castellan-image (A2 offline). Runs on the MacBook under the shared verification lock:
+# Gate for castellan-image (A2 offline). Runs on the hosted Linux gate and on the MacBook under
+# the shared verification lock:
 #
 #   rsync -a --delete --exclude target --exclude 'run-*' --exclude receipts \
 #       crates/castellan-store/ macbook:castellan-work/castellan-store/
@@ -8,8 +9,8 @@
 #   ssh macbook 'bash -s -- gate' < crates/castellan-image/gate.sh \
 #       > crates/castellan-image/receipts/gate.log 2>&1
 #
-# Modes: gate (default) = fmt --check, clippy -D warnings, tests incl. SeaweedFS A2 isolation,
-#                         x86_64-unknown-linux-gnu cross-build. Changes no source.
+# Modes: gate (default) = fmt --check, clippy -D warnings, tests incl. SeaweedFS A2 isolation on
+#                         macOS (the loopback fixture is skipped on Linux), release build.
 #        prepare        = lockfile if missing, fmt, tests, clippy.
 #        fmt            = lockfile if missing, fmt.
 # Output ends with exit=<rc>.
@@ -19,9 +20,11 @@ MODE=${1:-gate} exec python3 - <<'EOF'
 import fcntl, json, os, secrets, signal, socket, subprocess, sys, tempfile, time
 
 MODE = os.environ["MODE"]
+IS_MAC = sys.platform == "darwin"
 W = os.environ.get("CASTELLAN_GATE_DIR") or os.path.expanduser("~/castellan-work/castellan-image")
 S = os.path.expanduser("~/castellan-storage-spike")
 TEST = "cargo test --locked --release --no-fail-fast -- --include-ignored --nocapture --test-threads=1"
+TEST_LINUX = "cargo test --locked --release --no-fail-fast -- --nocapture --test-threads=1"
 
 def sh(cmd, env=None, limit=3600):
     print("+ " + cmd, flush=True)
@@ -37,6 +40,9 @@ def sh(cmd, env=None, limit=3600):
     return rc
 
 def tests():
+    if not IS_MAC:
+        print("linux gate: the SeaweedFS A2 tests are ignored here; running the crate tests without the local fixture", flush=True)
+        return sh(TEST_LINUX)
     if subprocess.call(["pgrep", "-f", "weed server"], stdout=subprocess.DEVNULL) == 0:
         print("FAIL: another weed server is running; not starting a second one", flush=True)
         return 3
@@ -183,6 +189,7 @@ def tests():
             print("seaweedfs stopped; private run directory will be removed", flush=True)
 
 LOCK = "test -f Cargo.lock || { cp ../castellan-store/Cargo.lock . && cargo metadata --format-version 1 >/dev/null; }"
+RELEASE = "cargo build --locked --release" if not IS_MAC else "cargo zigbuild --locked --release --target x86_64-unknown-linux-gnu"
 STEPS = {
     "fmt": [LOCK, "cargo fmt"],
     "prepare": [LOCK, "cargo fmt", tests, "cargo clippy --locked --all-targets -- -D warnings"],
@@ -190,7 +197,7 @@ STEPS = {
         "cargo fmt --check",
         "cargo clippy --locked --all-targets -- -D warnings",
         tests,
-        "cargo zigbuild --locked --release --target x86_64-unknown-linux-gnu",
+        RELEASE,
     ],
 }[MODE]
 
@@ -201,11 +208,15 @@ with open(os.path.expanduser("~/.cache/hermes-verification.lock")) as lock:
     signal.alarm(0)
     print("mode=%s" % MODE, flush=True)
     try:
-        rc = sh("date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version")
+        if IS_MAC:
+            rc = sh("date -u && sw_vers -productVersion && uname -m && rustc -vV && cargo -V && cargo-zigbuild --version && zig version")
+        else:
+            rc = sh("date -u && uname -sm && rustc -vV && cargo -V")
         if not rc and MODE != "gate":
             rc = sh(LOCK)
         if not rc:
-            rc = sh("shasum -a 256 Cargo.toml Cargo.lock src/*.rs src/bin/*.rs tests/*.rs gate.sh ../castellan-store/Cargo.toml ../castellan-store/Cargo.lock ../castellan-store/src/lib.rs")
+            digest = "shasum -a 256" if IS_MAC else "sha256sum"
+            rc = sh(digest + " Cargo.toml Cargo.lock src/*.rs src/bin/*.rs tests/*.rs gate.sh ../castellan-store/Cargo.toml ../castellan-store/Cargo.lock ../castellan-store/src/lib.rs")
         for step in STEPS:
             if rc:
                 break

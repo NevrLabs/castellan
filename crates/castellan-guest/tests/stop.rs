@@ -7,10 +7,10 @@
 //! or hangs leaves no command running.
 #![cfg(target_os = "linux")]
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
@@ -19,7 +19,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use castellan_guest::client::{Client, ExecOutcome};
+use castellan_guest::client::{Client, ExecOutcome, Limits};
 use castellan_guest::proto::{self, ErrorMsg, ExecExit, ExecReq, ProtoError};
 
 const AGENT: &str = env!("CARGO_BIN_EXE_castellan-agent");
@@ -1029,5 +1029,44 @@ fn a_queued_request_after_a_stop_is_refused() {
     );
     assert_gone(leader_pid);
     leader_kill.disarm();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The node's stop free function (ADR 0017): it opens its own connection to the stop port,
+/// performs Firecracker's `CONNECT <port>\n` handshake, sends one bounded STOP frame, and reads
+/// the OK. Tested over a Unix listener standing in for Firecracker's hybrid-vsock socket.
+#[test]
+fn the_stop_function_opens_its_own_connection_and_sends_stop() {
+    let dir = tmpdir("stop-port");
+    let path = dir.join("vsock-iso-1.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let stop_port = proto::STOP_PORT;
+    let server = thread::spawn(move || {
+        let (mut conn, _) = listener.accept().unwrap();
+        let mut line = Vec::new();
+        let mut byte = [0u8; 1];
+        loop {
+            let n = conn.read(&mut byte).unwrap();
+            assert_eq!(n, 1);
+            line.push(byte[0]);
+            if byte[0] == b'\n' {
+                break;
+            }
+        }
+        assert_eq!(
+            String::from_utf8(line).unwrap(),
+            format!("CONNECT {stop_port}\n")
+        );
+        conn.write_all(b"OK 1073741824\n").unwrap();
+        let frame = proto::read_frame(&mut conn, proto::MAX_FRAME).unwrap();
+        assert_eq!(frame.kind, proto::STOP);
+        assert!(frame.payload.is_empty(), "STOP carries no payload");
+        let mut enc = proto::Enc::new();
+        enc.u64(0);
+        proto::write_frame(&mut conn, frame.id, proto::OK, &enc.finish()).unwrap();
+    });
+    let limits = Limits::default();
+    castellan_guest::client::stop(&path, stop_port, &limits).unwrap();
+    server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }

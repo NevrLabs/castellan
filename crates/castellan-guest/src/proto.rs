@@ -36,6 +36,12 @@ pub const PUT_END: u8 = 0x04;
 pub const GET: u8 = 0x05;
 pub const RESET_IDENTITY: u8 = 0x06;
 pub const QUIESCE: u8 = 0x07;
+pub const STOP: u8 = 0x08;
+
+/// The guest's stop port on the microVM's single vsock device (ADR 0017). A second port on the
+/// same device, not a second vsock: the node opens a second host connection to the same Unix
+/// socket and asks Firecracker for this port. The agent's `--stop-port` overrides it.
+pub const STOP_PORT: u32 = 1025;
 
 // Guest -> node.
 pub const EXEC_CHUNK: u8 = 0x81;

@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: [api, guest, microvm]
+        crate: [api, guest, microvm, image]
     defaults:
       run:
         shell: bash
@@ -75,4 +75,141 @@ jobs:
             ${{ runner.temp }}/red-a8.log
             ${{ runner.temp }}/red-guest.log
           if-no-files-found: error
+          retention-days: 14
+
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      boot: ${{ steps.paths.outputs.boot }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: paths
+        name: Paths the boot gate covers
+        run: |
+          base="${{ github.event.pull_request.base.sha }}"
+          git fetch --no-tags origin "$base"
+          files="$(git diff --name-only "$base"...HEAD)"
+          echo "$files"
+          if echo "$files" | grep -qE '^(\.github/workflows/offline\.yml|crates/castellan-guest/|crates/castellan-image/|crates/castellan-microvm/)'; then
+            echo "boot=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "boot=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  boot:
+    name: verify (boot)
+    needs: changes
+    if: ${{ always() && !cancelled() && needs.changes.outputs.boot != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Require the changes job to have succeeded
+        if: needs.changes.result != 'success'
+        run: |
+          echo "FAIL: the changes job did not succeed (result=${{ needs.changes.result }}); the boot gate must not be skipped"
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Make /dev/kvm writable
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle || true
+          for _ in $(seq 1 10); do
+            [ -w /dev/kvm ] && break
+            sleep 1
+          done
+          if [ ! -w /dev/kvm ]; then
+            echo "FAIL: /dev/kvm is missing or not writable"
+            ls -l /dev/kvm || true
+            id
+            (lsmod | grep kvm) || true
+            exit 1
+          fi
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq squashfs-tools e2fsprogs
+          command -v fakeroot
+      - name: Download pinned artefacts
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/boot"
+          mkdir -p "$d/pins" "$d/image-work"
+          curl -fsSL -o "$d/pins/ubuntu-24.04.squashfs" \
+            https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261118-6d7cfa9c6b53-0/x86_64/ubuntu-24.04.squashfs
+          curl -fsSL -o "$d/pins/vmlinux-6.1.188" \
+            https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261118-6d7cfa9c6b53-0/x86_64/vmlinux-6.1.188
+          curl -fsSL -o "$d/pins/firecracker-v1.18.0-x86_64.tgz" \
+            https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-x86_64.tgz
+          check() {
+            local got
+            got="$(sha256sum "$1" | awk '{print $1}')"
+            if [ "$got" != "$2" ]; then
+              echo "FAIL: digest mismatch for $1: $got != $2"
+              exit 1
+            fi
+          }
+          check "$d/pins/ubuntu-24.04.squashfs" 3b142d0a524a6f85c1c3ffad5fe03af2f05e9d12c058126a3336b9db5fb6578d
+          check "$d/pins/vmlinux-6.1.188" c7f899cbd24b856bca2a6db1736a48f90b4fe1f75cd3f53e775f36d8e8b00a40
+          check "$d/pins/firecracker-v1.18.0-x86_64.tgz" 1ac8eec866dd5eea14efecf6323e22b23eea24054545338a5b34bc5bca6623cd
+          test "$(stat -c%s "$d/pins/ubuntu-24.04.squashfs")" = 98885632
+          test "$(stat -c%s "$d/pins/vmlinux-6.1.188")" = 45188080
+          tar -xzf "$d/pins/firecracker-v1.18.0-x86_64.tgz" -C "$d/pins"
+          install -m 0755 "$d/pins/release-v1.18.0-x86_64/firecracker-v1.18.0-x86_64" "$d/firecracker"
+          "$d/firecracker" --version
+      - name: Build the guest binaries and assemble the image
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/boot"
+          rustup target add x86_64-unknown-linux-musl
+          (cd crates/castellan-guest && cargo build --locked --release --target x86_64-unknown-linux-musl)
+          (cd crates/castellan-image && cargo build --locked --release --bin castellan-assemble)
+          musl="$PWD/crates/castellan-guest/target/x86_64-unknown-linux-musl/release"
+          "$PWD/crates/castellan-image/target/release/castellan-assemble" \
+            --squashfs "$d/pins/ubuntu-24.04.squashfs" \
+            --init "$musl/castellan-init" \
+            --agent "$musl/castellan-agent" \
+            --work-dir "$d/image-work" \
+            --output "$d/root.raw" \
+            --size-mib 2048
+          ls -l "$d/root.raw"
+      - name: Boot the image and prove ADR 0017 decision 5
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/boot"
+          cd crates/castellan-microvm
+          CASTELLAN_BOOT=1 \
+          CASTELLAN_BOOT_IMAGE="$d/root.raw" \
+          CASTELLAN_BOOT_KERNEL="$d/pins/vmlinux-6.1.188" \
+          CASTELLAN_BOOT_FIRECRACKER="$d/firecracker" \
+          CASTELLAN_BOOT_WORK="$d/run" \
+          cargo test --locked --test boot -- --exact boot_proves_l8h --nocapture 2>&1 | tee "$d/boot-test.log"
+      - name: Boot mutations (one boot each)
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/boot"
+          CASTELLAN_BOOT_WORK="$d/run" \
+          CASTELLAN_BOOT_MUTATIONS="$d/mutations" \
+          CASTELLAN_BOOT_KERNEL="$d/pins/vmlinux-6.1.188" \
+          CASTELLAN_BOOT_FIRECRACKER="$d/firecracker" \
+          CASTELLAN_BOOT_SQUASHFS="$d/pins/ubuntu-24.04.squashfs" \
+          python3 -B crates/castellan-microvm/boot-mutations.py 2>&1 | tee "$d/boot-mutations.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: boot-${{ github.event.pull_request.head.sha }}
+          path: |
+            ${{ runner.temp }}/boot/*.log
+            ${{ runner.temp }}/boot/run/*.log
+            ${{ runner.temp }}/boot/mutations/*/*.log
+            ${{ runner.temp }}/boot/mutations/*/run/*.log
+          if-no-files-found: warn
           retention-days: 14
