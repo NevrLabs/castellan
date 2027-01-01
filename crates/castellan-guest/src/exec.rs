@@ -629,6 +629,14 @@ pub(crate) fn proc_ppids() -> io::Result<Vec<(i32, i32)>> {
     Ok(v)
 }
 
+/// Reap a child that could not be waited for inside the grace in the background, so it can never
+/// become a zombie; the exec still reports the failure.
+pub fn reap_in_background(mut child: Child) {
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+}
+
 /// Child plus its process-group id. The group id is disarmed before any reap, so a reused
 /// numeric id is never signalled.
 struct Group {
@@ -687,11 +695,9 @@ impl Group {
                 break;
             }
             if Instant::now() >= deadline {
-                if let Some(mut child) = self.child.take() {
+                if let Some(child) = self.child.take() {
                     self.pid = 0;
-                    std::thread::spawn(move || {
-                        let _ = child.wait();
-                    });
+                    reap_in_background(child);
                 }
                 return Err(io::Error::other(
                     "child not reapable; handed to a background reaper",

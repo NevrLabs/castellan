@@ -3,6 +3,7 @@
 
 use std::io::Write;
 use std::net::Shutdown;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -357,6 +358,54 @@ fn a_hook_refusal_reaches_the_node() {
     assert!(matches!(err, ProtoError::Remote { code, .. } if code == proto::code::IO));
     drop(c);
     srv.join().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+fn shrink_send_buffer(s: &UnixStream) {
+    let size: libc::c_int = 16 * 1024;
+    let rc = unsafe {
+        libc::setsockopt(
+            s.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            (&size as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    assert_eq!(rc, 0, "cannot shrink the send buffer");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stalled_node_ends_the_exec_within_deadline_plus_5s() {
+    let (mut peer, far) = UnixStream::pair().unwrap();
+    shrink_send_buffer(&far);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let srv = thread::spawn(move || {
+        let mut far = far;
+        let result = serve(&mut far, &Fake::default(), &Policy::default());
+        let _ = tx.send(result.is_err());
+    });
+    let deadline_ms = 1000;
+    let req = ExecReq {
+        argv: sh("head -c 4194304 /dev/zero"),
+        deadline_ms,
+        ..Default::default()
+    };
+    proto::write_frame(&mut peer, 1, proto::EXEC, &req.encode().unwrap()).unwrap();
+    // The node stops reading: the socket buffer fills and the agent's reply write must time out.
+    let bound = Duration::from_millis(u64::from(deadline_ms))
+        + Duration::from_secs(5)
+        + Duration::from_secs(2);
+    match rx.recv_timeout(bound) {
+        Ok(true) => {}
+        Ok(false) => panic!("the stalled exec ended without an error"),
+        Err(_) => panic!(
+            "the stalled exec did not end within {bound:?} (deadline {deadline_ms} ms plus 5 s)"
+        ),
+    }
+    srv.join().unwrap();
+    drop(peer);
 }
 
 #[test]

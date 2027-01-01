@@ -4,8 +4,9 @@ use std::ffi::OsString;
 use std::fs::{File, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::exec;
 use crate::proto::{
@@ -43,6 +44,39 @@ impl Policy {
     fn deadline(&self, ms: u32) -> Duration {
         Duration::from_millis(u64::from(ms.min(self.max_deadline_ms)))
     }
+}
+
+/// A stream whose reply writes can be bounded in wall-clock time.
+pub trait ReplyTimeout {
+    fn set_reply_timeout(&self, d: Option<Duration>) -> io::Result<()>;
+}
+
+impl ReplyTimeout for UnixStream {
+    fn set_reply_timeout(&self, d: Option<Duration>) -> io::Result<()> {
+        self.set_write_timeout(d)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl ReplyTimeout for crate::vsock::Stream {
+    fn set_reply_timeout(&self, d: Option<Duration>) -> io::Result<()> {
+        self.set_write_timeout(d)
+    }
+}
+
+/// Replies with no exec deadline (get, put, hooks, errors) get this named fixed bound: the guest
+/// does not know the node's per-operation budget at that point.
+const REPLY_WRITE_BOUND: Duration = Duration::from_secs(5);
+
+/// Bound the next write on `s` by `deadline`, or by [`REPLY_WRITE_BOUND`] when there is none.
+fn bound_reply<S: ReplyTimeout>(s: &S, deadline: Option<Instant>) -> io::Result<()> {
+    let bound = match deadline {
+        Some(deadline) => deadline
+            .saturating_duration_since(Instant::now())
+            .max(Duration::from_millis(1)),
+        None => REPLY_WRITE_BOUND,
+    };
+    s.set_reply_timeout(Some(bound))
 }
 
 /// A hook refusal: a wire code (so "not wired" is distinguishable from "failed") and a message.
@@ -177,11 +211,14 @@ impl GuestHooks for Unwired {
 ///
 /// Request ids must strictly increase. One request is in flight at a time, so a repeated id is
 /// either a replay or a bug, and both are refused without touching the host.
-pub fn serve<S: Read + Write, H: GuestHooks>(
+pub fn serve<S: Read + Write + ReplyTimeout, H: GuestHooks>(
     s: &mut S,
     hooks: &H,
     policy: &Policy,
 ) -> Result<(), ProtoError> {
+    // Every reply write is bounded: exec replies by the time left before the exec deadline,
+    // everything else by the named fixed bound. A failure to set it drops the connection.
+    bound_reply(s, None).map_err(ProtoError::Io)?;
     let mut last = 0u64;
     loop {
         let frame = match proto::read_frame(s, policy.max_frame) {
@@ -261,7 +298,12 @@ fn run_hook<S: Write>(s: &mut S, id: u64, result: Result<(), Refusal>) -> Result
     }
 }
 
-fn run_exec<S: Write>(s: &mut S, id: u64, req: ExecReq, policy: &Policy) -> Result<(), ProtoError> {
+fn run_exec<S: Write + ReplyTimeout>(
+    s: &mut S,
+    id: u64,
+    req: ExecReq,
+    policy: &Policy,
+) -> Result<(), ProtoError> {
     if req.argv.is_empty() || req.deadline_ms == 0 {
         return send_error(s, id, code::BAD_ARG, "exec needs argv and a deadline");
     }
@@ -281,8 +323,13 @@ fn run_exec<S: Write>(s: &mut S, id: u64, req: ExecReq, policy: &Policy) -> Resu
         stdout_cap: req.stdout_cap.min(policy.max_output) as usize,
         stderr_cap: req.stderr_cap.min(policy.max_output) as usize,
     };
+    let deadline = Instant::now() + spec.deadline;
     let mut peer_gone = false;
     let result = exec::run_in(&spec, policy.cgroup.as_ref(), |which: Out, data: &[u8]| {
+        bound_reply(s, Some(deadline)).map_err(|e| {
+            peer_gone = true;
+            std::io::Error::other(format!("cannot set write timeout: {e}"))
+        })?;
         let payload =
             proto::encode_chunk(which, data).map_err(|e| std::io::Error::other(e.to_string()))?;
         proto::write_frame(s, id, proto::EXEC_CHUNK, &payload).map_err(|_| {
@@ -290,6 +337,8 @@ fn run_exec<S: Write>(s: &mut S, id: u64, req: ExecReq, policy: &Policy) -> Resu
             std::io::Error::other("peer stopped reading")
         })
     });
+    // The exec is over: its EXIT/ERROR frame uses the fixed bound, not a spent deadline.
+    bound_reply(s, None).map_err(ProtoError::Io)?;
     match result {
         Ok(o) => {
             let exit = ExecExit {
