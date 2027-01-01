@@ -19,7 +19,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use castellan_guest::client::{Client, ExecOutcome};
-use castellan_guest::proto::{self, ExecExit, ExecReq, ProtoError};
+use castellan_guest::proto::{self, ErrorMsg, ExecExit, ExecReq, ProtoError};
 
 const AGENT: &str = env!("CARGO_BIN_EXE_castellan-agent");
 
@@ -538,6 +538,10 @@ fn a_stop_ends_a_live_exec_for_a_slow_reader_and_sends_its_frame() {
     first_rx
         .recv_timeout(Duration::from_secs(20))
         .expect("the slow node saw no output");
+    // Let the socket fill behind the slow reader: the stop must land while the agent is blocked
+    // in a reply write, not before the first chunk is out (or the check between chunks would end
+    // the exec and the per-chunk check would never run).
+    thread::sleep(Duration::from_millis(500));
     let stopped = Instant::now();
     unsafe {
         libc::kill(agent.pid, libc::SIGTERM);
@@ -708,5 +712,77 @@ fn a_stop_ends_an_agent_parked_in_a_request_read() {
         "an aborted put left its temporary file: {}",
         temp.display()
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_queued_request_after_a_stop_is_refused() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tmpdir("refuse");
+    let leader_file = dir.join("leader.pid");
+    let script = format!("echo $$ > {}; exec sleep 300", leader_file.display());
+    let (near, far) = UnixStream::pair().unwrap();
+    let mut agent = spawn_agent(far, None);
+    let mut node = &near;
+    let exec = ExecReq {
+        argv: sh(&script),
+        deadline_ms: 300_000,
+        ..Default::default()
+    };
+    proto::write_frame(&mut node, 1, proto::EXEC, &exec.encode().unwrap()).unwrap();
+    let leader_pid = wait_pidfile(&leader_file, Duration::from_secs(10));
+    let mut leader_kill = Kill::new(leader_pid);
+    // A second request while the exec runs: the agent is inside the exec, so the frame waits in
+    // the socket and `serve` reads it only after the stop has ended the exec.
+    let get = proto::GetReq {
+        path: "/nonexistent-castellan-stop-probe".into(),
+    };
+    proto::write_frame(&mut node, 2, proto::GET, &get.encode().unwrap()).unwrap();
+    let stopped = Instant::now();
+    unsafe {
+        libc::kill(agent.pid, libc::SIGTERM);
+    }
+    // The exec's final frame, then the refusal of the queued request, then the close.
+    let (mut exit, mut refusal) = (None, None);
+    loop {
+        let frame = proto::read_frame(&mut node, proto::MAX_FRAME).expect("a frame after a stop");
+        match frame.kind {
+            proto::EXEC_CHUNK => {}
+            proto::EXEC_EXIT => exit = Some(ExecExit::decode(&frame.payload).unwrap()),
+            proto::ERROR => {
+                let msg = ErrorMsg::decode(&frame.payload).unwrap();
+                refusal = Some((frame.id, msg));
+                break;
+            }
+            other => panic!("unexpected frame kind {other}"),
+        }
+    }
+    let exit = exit.expect("the exec's final frame never arrived");
+    assert_eq!(
+        exit.signal,
+        Some(libc::SIGKILL),
+        "the stop did not end the exec: {exit:?}"
+    );
+    let (id, msg) = refusal.expect("the queued request was not refused");
+    assert_eq!(id, 2, "the refusal is not for the queued request");
+    assert_eq!(msg.code, proto::code::IO, "unexpected refusal: {msg:?}");
+    assert!(
+        msg.message.contains("agent is stopping"),
+        "unexpected refusal message: {msg:?}"
+    );
+    assert!(
+        proto::read_frame(&mut node, proto::MAX_FRAME).is_err(),
+        "the connection stayed open after the refusal"
+    );
+    let status = wait_exit(&mut agent.child, GRACE)
+        .expect("the agent did not exit inside the grace after a stop");
+    assert_eq!(status.code(), Some(0), "the agent exited with {status:?}");
+    let elapsed = stopped.elapsed();
+    assert!(
+        elapsed < GRACE,
+        "the refusal took {elapsed:?} after the stop; the watchdog is not the exiter"
+    );
+    assert_gone(leader_pid);
+    leader_kill.disarm();
     let _ = std::fs::remove_dir_all(&dir);
 }

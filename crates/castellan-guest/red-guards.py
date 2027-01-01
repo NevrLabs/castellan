@@ -714,12 +714,28 @@ MUTATIONS = [
     (
         "[linux] L9 the stop watchdog exits the process",
         "src/stop.rs",
-        "            std::process::exit(0);",
-        "            std::thread::sleep(Duration::from_secs(3600));",
+        "                libc::_exit(0);",
+        "                std::thread::sleep(Duration::from_secs(3600));",
         [
             ("stop", "a_stop_with_no_live_exec_exits_promptly"),
             ("stop", "a_stop_exits_at_four_seconds_when_the_main_thread_cannot_progress"),
         ],
+        90,
+    ),
+    (
+        "[linux] L9 a request read wakes on the stop",
+        "src/stop.rs",
+        "        if fds[1].revents != 0 {\n            return Ok(true);\n        }",
+        "        if fds[1].revents != 0 {\n            return Ok(false);\n        }",
+        [("stop", "a_stop_ends_an_agent_parked_in_a_request_read")],
+        90,
+    ),
+    (
+        "[linux] L9 a stop refuses a queued request",
+        "src/server.rs",
+        "        if stop::stopped() {\n            // A stop refuses every request, not only an exec: the existing `IO` code, then close.",
+        "        if false && stop::stopped() {\n            // A stop refuses every request, not only an exec: the existing `IO` code, then close.",
+        [("stop", "a_queued_request_after_a_stop_is_refused")],
         90,
     ),
     (

@@ -209,8 +209,9 @@ and nothing else. The pipe is only ever polled, never drained, so no waiter can 
 from another; the state is the atomic the handler set. The handlers are installed without
 `SA_RESTART`, so a blocked write returns `EINTR` on the signal. Neither signal is blocked in the
 agent, so no exec inherits a blocked one (and the agent unblocks both itself, as the init does).
-A watchdog thread waits on the pipe and exits the process (`process::exit(0)`) as soon as no work
-is live (no exec, no put), or 4 s after the signal at the latest. The 4 s sits inside the init's
+A watchdog thread waits on the pipe and ends the process (`libc::_exit(0)`: the library `exit`
+runs clean-up handlers and can race another thread mid-frame) as soon as no work is live (no
+request, no exec, no put), or 4 s after the signal at the latest. The 4 s sits inside the init's
 5 s grace (`TERM_GRACE`), which SIGKILLs whatever is left after it, so the agent's exit — and the
 frames it sent — come first. A second signal changes nothing: the state is already set, the
 deadlines are armed on the first signal only, and the pipe is never drained. If the watchdog
@@ -237,9 +238,16 @@ watchdog is the 4 s backstop for whatever the main thread cannot finish.
   3 s, so the node gets the final `EXEC_EXIT` only if it drains what is already queued in the
   socket send buffer plus the chunk in hand inside that cap — the agent forwards 8 KiB per chunk
   (`READ_BUF`), the test's socket holds 16 KiB (32 KiB as the kernel reports it), so about 40 KiB,
-  roughly 14 KiB/s. A slower node sees the connection close at 4 s with no frame, which is the
-  ADR's node that is not reading. The slow-reader test reads at 64 KiB/s (16 KiB every 250 ms):
-  inside the promise, and still slow enough that a full pump pass of 512 KiB takes 8 s.
+  roughly 14 KiB/s. After the kill the agent keeps forwarding the output already in the pipe, and
+  those writes are what use the 3 s: a slower node sees the connection close soon after 3 s with
+  no frame, not at 4 s (the ADR's node that is not reading). If the clean-up itself takes between
+  3 and 4 s (a child that cannot be reaped inside its grace, a cgroup that will not empty), even
+  a node that reads promptly loses its frame: the write limit is already past when the frame is
+  ready, and the watchdog ends the process at 4 s. A signal landing in the few instructions
+  between the write path's read of the stop atomic and its `write` leaves that write on its old
+  limit until the watchdog; only a stalled node is hit, since a node that reads finishes the
+  write. The slow-reader test reads at 64 KiB/s (16 KiB every 250 ms): inside the promise, and
+  still slow enough that a full pump pass of 512 KiB takes 8 s.
 - **Every new request is refused**: a request read after a stop gets an `ERROR` frame with the
   existing code `IO` ("agent is stopping") and the connection closes; no new wire code. When the
   agent is idle the exit wins the race and the node just sees the connection close.
@@ -323,7 +331,7 @@ removes one guard at a time and shows the test that names it fail. Receipts: `re
 `receipts/red.log` (the original stub-first run) and `receipts/red-guards.log` (one mutation per
 guard) are from macOS; the workflow uploads the Linux logs as `guest-<sha>`.
 
-Twenty-one mutations are marked `[linux]` and six `[cgroup]`; both print as **skipped** on macOS,
+Twenty-three mutations are marked `[linux]` and six `[cgroup]`; both print as **skipped** on macOS,
 never as green. On Linux the red step refuses to run without `CASTELLAN_CGROUP_ROOT`, which the
 hosted gate sets to a cgroup v2 directory delegated to the runner (see the workflow). One
 `[linux]` mutation removes
@@ -334,12 +342,14 @@ break the init (the subreaper
 call, reaping, signal forwarding, the final kill, the 5 s SIGKILL escalation, the PID 1 reboot,
 the unblock of the handled signals, and the pid-targeted SIGKILL). Three more remove the reply
 write timeout, cut the exec reply limit to the deadline alone, and remove the background reaper's
-wait. Five break the agent's stop: the `SIGTERM`/`SIGINT` handler install, the 3 s stop write
+wait. Seven break the agent's stop: the `SIGTERM`/`SIGINT` handler install, the 3 s stop write
 limit (the blocked-write test exits inside signal + 3.6 s, so the watchdog's 4 s does not cover
 for it), the stop check between chunks in `drive`, the stop check after each forwarded chunk in
-the pump (the slow-reader test: a node reading 64 KiB/s), and the watchdog that exits the
-process (named to the idle test and to the 4 s test, where the main thread has nothing to finish).
-A stop during a put is proven by `m4` above. The `[cgroup]` mutations remove the
+the pump (the slow-reader test: a node reading 64 KiB/s), the request-read poll waking on the
+stop (the parked-agent test), the refusal of a queued request after a stop (the queued-request
+test), and the watchdog that ends the process (named to the idle test and to the 4 s test, where
+the main thread cannot end it: it has nothing to finish, or it is blocked in a write). A stop
+during a put is proven by `m4` above. The `[cgroup]` mutations remove the
 `cgroup.kill` write (also on the stop path), the child's move into the exec cgroup, the repeat kill
 of a waiting cgroup,
 the removal of a nested cgroup, and the startup probes of an unwritable and of an unlistable

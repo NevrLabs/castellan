@@ -4,13 +4,13 @@
 //! The handlers are the init's self-pipe pattern (`src/init.rs`): the handler sets the state
 //! (`STOPPED` and the reply write deadline) and writes one byte to the pipe, and nothing else.
 //! The pipe is only ever **polled, never drained**, so no waiter can hide the signal from another;
-//! the state is the atomic the handler set. A watchdog thread waits on the pipe and exits the
-//! process (`process::exit(0)`) as soon as no work is live, or 4 s after the signal at the latest,
+//! the state is the atomic the handler set. A watchdog thread waits on the pipe and ends the
+//! process (`libc::_exit(0)`) as soon as no work is live, or 4 s after the signal at the latest,
 //! so the bound holds even when the main thread is blocked in a write to a stalled node. The
 //! handlers are installed without `SA_RESTART`, so a blocked write returns `EINTR` on the signal
-//! and the main thread re-checks the stop at once. Every idle wait (accept, a request read, a
-//! reply write) polls the same pipe, so the main thread ends its live execs and sends their
-//! frames instead of being killed at the signal.
+//! and the main thread re-checks the stop at once. The accept loop and a request read poll the
+//! pipe beside their socket, and a reply write reads the stop atomic before each write, so the
+//! main thread ends its live execs and sends their frames instead of being killed at the signal.
 
 use std::io;
 use std::os::fd::RawFd;
@@ -136,14 +136,18 @@ pub fn start_watchdog() -> io::Result<()> {
     Ok(())
 }
 
-/// The stop watchdog: waits for the first stop signal, then exits the process as soon as no work
+/// The stop watchdog: waits for the first stop signal, then ends the process as soon as no work
 /// is live, or [`STOP_GRACE`] after the signal. The pipe is polled, never drained.
 fn watch() {
     wait_wakeup();
     let deadline = Instant::now() + STOP_GRACE;
     loop {
         if LIVE_WORK.load(Ordering::SeqCst) == 0 || Instant::now() >= deadline {
-            std::process::exit(0);
+            // `_exit`, not `exit`: the library `exit` runs clean-up handlers and can race another
+            // thread mid-frame (ADR 0016).
+            unsafe {
+                libc::_exit(0);
+            }
         }
         std::thread::sleep(Duration::from_millis(5));
     }

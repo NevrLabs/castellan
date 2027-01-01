@@ -314,6 +314,11 @@ pub fn serve<S: Read + Write + ReplyTimeout, H: GuestHooks>(
             continue;
         }
         last = frame.id;
+        // One live-work mark for the whole request, taken before the stop check: the watchdog does
+        // not end the process while a request is in flight, so the refusal or the exec's last
+        // frame still goes out, and a stop that lands between the two cannot slip past (ADR 0016,
+        // decision 1).
+        let _live = stop::live();
         if stop::stopped() {
             // A stop refuses every request, not only an exec: the existing `IO` code, then close.
             let _ = send_error(s, frame.id, code::IO, "agent is stopping");
@@ -382,10 +387,8 @@ fn run_exec<S: Write + ReplyTimeout>(
     req: ExecReq,
     policy: &Policy,
 ) -> Result<(), ProtoError> {
-    // An exec is live from before the stop check until its last frame is written: the watchdog
-    // does not exit the process in between (ADR 0016, decision 1). `serve` has already refused
-    // the request if a stop was seen.
-    let _exec = stop::live();
+    // The live-work mark is held by `serve` for the whole request, before its stop check: the
+    // watchdog does not end the process until this request's last frame is written.
     if req.argv.is_empty() || req.deadline_ms == 0 {
         return send_error(s, id, code::BAD_ARG, "exec needs argv and a deadline");
     }
@@ -540,9 +543,8 @@ fn run_put<S: Read + Write>(
     begin: PutBegin,
     policy: &Policy,
 ) -> Result<(), ProtoError> {
-    // A put in progress is live work: the watchdog waits for it, so a stop removes the temporary
-    // file before the process exits (ADR 0016, decision 1).
-    let _put = stop::live();
+    // The put is live work while `serve` holds the request's mark; on a stop the loop below
+    // returns and drops the temporary file before the process exits (ADR 0016, decision 1).
     let declared = begin.len;
     let target = Path::new(&begin.path);
     let mut failure: Option<(u32, String)> = None;
