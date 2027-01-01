@@ -287,17 +287,23 @@ fn boot_proves_l8h() {
 
     let out = sh(
         &mut client,
-        "touch /tmp/castellan-boot-tmp && touch /workspace/castellan-boot-ws && stat -c '%u:%g %a' /workspace /tmp",
+        "touch /tmp/castellan-boot-tmp && touch /workspace/castellan-boot-ws && stat -c '%n %u:%g %a' /workspace /tmp",
     );
     let out = ok_stdout(out, "writable /tmp and workspace");
+    let mut workspace_ok = false;
+    let mut tmp_ok = false;
+    for line in out.lines() {
+        match line {
+            "/workspace 1000:1000 755" => workspace_ok = true,
+            "/tmp 0:0 1777" => tmp_ok = true,
+            _ => {}
+        }
+    }
     assert!(
-        out.lines().any(|l| l.starts_with("1000:1000")),
-        "the workspace is owned by 1000:1000: {out:?}"
+        workspace_ok,
+        "the workspace is owned by 1000:1000 with mode 755: {out:?}"
     );
-    assert!(
-        out.lines().any(|l| l.ends_with("1777")),
-        "/tmp is 1777: {out:?}"
-    );
+    assert!(tmp_ok, "/tmp is owned by 0:0 with mode 1777: {out:?}");
 
     let payload = b"castellan-l8h-roundtrip\n";
     let written = client
