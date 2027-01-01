@@ -406,12 +406,29 @@ fn a_stop_during_a_put_removes_the_temporary_file() {
     }
     let status = wait_exit(&mut agent.child, GRACE)
         .expect("an agent in the middle of a put did not exit inside the grace");
-    assert_eq!(status.code(), Some(0), "the agent exited with {status:?} during a put");
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "the agent exited with {status:?} during a put"
+    );
     let elapsed = stopped.elapsed();
-    assert!(elapsed < GRACE, "the agent took {elapsed:?} to exit after the stop during a put");
-    assert!(!target.exists(), "an aborted put left a file at the final path");
-    assert!(!temp.exists(), "an aborted put left its temporary file: {}", temp.display());
+    assert!(
+        elapsed < GRACE,
+        "the agent took {elapsed:?} to exit after the stop during a put"
+    );
+    assert!(
+        !target.exists(),
+        "an aborted put left a file at the final path"
+    );
+    assert!(
+        !temp.exists(),
+        "an aborted put left its temporary file: {}",
+        temp.display()
+    );
     let left = temp_files(&dir);
-    assert!(left.is_empty(), "a stop during a put left temporary files: {left:?}");
+    assert!(
+        left.is_empty(),
+        "a stop during a put left temporary files: {left:?}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
