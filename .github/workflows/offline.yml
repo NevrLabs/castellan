@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: [api, guest, microvm]
+        crate: [api, guest, microvm, image]
     defaults:
       run:
         shell: bash
@@ -116,19 +116,28 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle || true
+          for _ in $(seq 1 10); do
+            [ -w /dev/kvm ] && break
+            sleep 1
+          done
           if [ ! -w /dev/kvm ]; then
             echo "FAIL: /dev/kvm is missing or not writable"
+            ls -l /dev/kvm || true
+            id
+            (lsmod | grep kvm) || true
             exit 1
           fi
       - name: Install tools
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq squashfs-tools e2fsprogs
+          command -v fakeroot
       - name: Download pinned artefacts
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/boot"
-          mkdir -p "$d/pins" "$d/tree"
+          mkdir -p "$d/pins" "$d/image-work"
           curl -fsSL -o "$d/pins/ubuntu-24.04.squashfs" \
             https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261118-6d7cfa9c6b53-0/x86_64/ubuntu-24.04.squashfs
           curl -fsSL -o "$d/pins/vmlinux-6.1.188" \
@@ -151,77 +160,51 @@ jobs:
           tar -xzf "$d/pins/firecracker-v1.18.0-x86_64.tgz" -C "$d/pins"
           install -m 0755 "$d/pins/release-v1.18.0-x86_64/firecracker-v1.18.0-x86_64" "$d/firecracker"
           "$d/firecracker" --version
-      - name: Assemble the unmodified base rootfs
+      - name: Build the guest binaries and assemble the image
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/boot"
-          fakeroot -- sh -ec "
-            unsquashfs -no-xattrs -d '$d/tree' '$d/pins/ubuntu-24.04.squashfs' >/dev/null
-            truncate -s 2048M '$d/root.raw'
-            mke2fs -q -t ext4 -d '$d/tree' -F '$d/root.raw'
-          "
+          rustup target add x86_64-unknown-linux-musl
+          (cd crates/castellan-guest && cargo build --locked --release --target x86_64-unknown-linux-musl)
+          (cd crates/castellan-image && cargo build --locked --release --bin castellan-assemble)
+          musl="crates/castellan-guest/target/x86_64-unknown-linux-musl/release"
+          crates/castellan-image/target/release/castellan-assemble \
+            --squashfs "$d/pins/ubuntu-24.04.squashfs" \
+            --init "$musl/castellan-init" \
+            --agent "$musl/castellan-agent" \
+            --work-dir "$d/image-work" \
+            --output "$d/root.raw" \
+            --size-mib 2048
           ls -l "$d/root.raw"
-      - name: Boot Firecracker inside the chroot
+      - name: Boot the image and prove ADR 0017 decision 5
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/boot"
-          root="$d/chroot/firecracker/iso-1/root"
-          mkdir -p "$root/dev"
-          cp "$d/pins/vmlinux-6.1.188" "$root/vmlinux"
-          cp "$d/root.raw" "$root/root.raw"
-          install -m 0755 "$d/firecracker" "$root/firecracker"
-          cat > "$root/config.json" <<'JSON'
-          {
-            "boot-source": {
-              "boot_args": "console=ttyS0 reboot=k panic=1",
-              "kernel_image_path": "/vmlinux"
-            },
-            "drives": [
-              {
-                "drive_id": "rootfs",
-                "is_read_only": false,
-                "is_root_device": true,
-                "path_on_host": "/root.raw"
-              }
-            ],
-            "machine-config": {
-              "mem_size_mib": 1024,
-              "vcpu_count": 2
-            },
-            "vsock": {
-              "guest_cid": 3,
-              "uds_path": "/vsock-iso-1.sock"
-            }
-          }
-          JSON
-          sudo mknod "$root/dev/kvm" c 10 232
-          sudo chmod 0666 "$root/dev/kvm"
-          sudo chroot "$root" /firecracker --no-api --config-file /config.json \
-            > "$d/console.log" 2> "$d/firecracker.log" &
-          fc=$!
-          ok=0
-          for _ in $(seq 1 90); do
-            if grep -q 'systemd\[1\]' "$d/console.log" 2>/dev/null; then ok=1; break; fi
-            if ! kill -0 "$fc" 2>/dev/null; then break; fi
-            sleep 1
-          done
-          sudo pkill -9 -x firecracker || true
-          kill "$fc" 2>/dev/null || true
-          wait "$fc" 2>/dev/null || true
-          echo "--- console tail ---"
-          tail -40 "$d/console.log" || true
-          echo "--- firecracker log tail ---"
-          tail -40 "$d/firecracker.log" || true
-          if [ "$ok" != 1 ]; then
-            echo "FAIL: the console never showed systemd[1]"
-            exit 1
-          fi
+          cd crates/castellan-microvm
+          CASTELLAN_BOOT=1 \
+          CASTELLAN_BOOT_IMAGE="$d/root.raw" \
+          CASTELLAN_BOOT_KERNEL="$d/pins/vmlinux-6.1.188" \
+          CASTELLAN_BOOT_FIRECRACKER="$d/firecracker" \
+          CASTELLAN_BOOT_WORK="$d/run" \
+          cargo test --locked --test boot -- --exact boot_proves_l8h --nocapture 2>&1 | tee "$d/boot-test.log"
+      - name: Boot mutations (one boot each)
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/boot"
+          CASTELLAN_BOOT_WORK="$d/run" \
+          CASTELLAN_BOOT_MUTATIONS="$d/mutations" \
+          CASTELLAN_BOOT_KERNEL="$d/pins/vmlinux-6.1.188" \
+          CASTELLAN_BOOT_FIRECRACKER="$d/firecracker" \
+          CASTELLAN_BOOT_SQUASHFS="$d/pins/ubuntu-24.04.squashfs" \
+          python3 -B crates/castellan-microvm/boot-mutations.py 2>&1 | tee "$d/boot-mutations.log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: boot-${{ github.event.pull_request.head.sha }}
           path: |
-            ${{ runner.temp }}/boot/console.log
-            ${{ runner.temp }}/boot/firecracker.log
+            ${{ runner.temp }}/boot/*.log
+            ${{ runner.temp }}/boot/run/*.log
+            ${{ runner.temp }}/boot/mutations/*/*.log
+            ${{ runner.temp }}/boot/mutations/*/run/*.log
           if-no-files-found: warn
           retention-days: 14

@@ -1,7 +1,7 @@
 //! The guest agent shipped inside every isolate.
 //!
 //! ```text
-//! castellan-agent [--port N] [--fd N]
+//! castellan-agent [--port N] [--stop-port N] [--fd N]
 //!                 [--machine-id-path PATH --agent-identity-path PATH]
 //!                 [--cgroup-root PATH] [--require-cgroup]
 //!                 [--exec-uid UID --exec-gid GID] [--require-exec-uid]
@@ -71,6 +71,7 @@ fn main() {
         .ok()
         .and_then(|p| p.parse::<u32>().ok())
         .unwrap_or(1024);
+    let mut stop_port = castellan_guest::proto::STOP_PORT;
     let mut machine_id_path = std::env::var_os("CASTELLAN_MACHINE_ID_PATH")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
@@ -92,6 +93,14 @@ fn main() {
                 Some(p) => port = p,
                 None => {
                     eprintln!("castellan-agent: --port needs a number");
+                    std::process::exit(2);
+                }
+            }
+        } else if arg == "--stop-port" {
+            match args.next().and_then(|p| p.parse::<u32>().ok()) {
+                Some(p) => stop_port = p,
+                None => {
+                    eprintln!("castellan-agent: --stop-port needs a number");
                     std::process::exit(2);
                 }
             }
@@ -153,6 +162,12 @@ fn main() {
         }
     }
 
+    if stop_port == 0 || stop_port == port {
+        eprintln!(
+            "castellan-agent: --stop-port must be a nonzero port distinct from --port {port}"
+        );
+        std::process::exit(2);
+    }
     if let Err(e) = stop::install() {
         eprintln!("castellan-agent: cannot install the stop signal handlers: {e}");
         std::process::exit(1);
@@ -345,7 +360,22 @@ fn main() {
             std::process::exit(1);
         }
     };
+    let stop_listener = match vsock::Listener::bind(stop_port) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("castellan-agent: cannot listen on vsock stop port {stop_port}: {e}");
+            std::process::exit(1);
+        }
+    };
+    if let Err(e) = std::thread::Builder::new()
+        .name("stop-port".to_owned())
+        .spawn(move || stop_port_loop(stop_listener))
+    {
+        eprintln!("castellan-agent: cannot start the stop-port thread: {e}");
+        std::process::exit(1);
+    }
     eprintln!("castellan-agent: listening on vsock port {port}");
+    eprintln!("castellan-agent: listening on stop port {stop_port}");
     loop {
         // The accept loop polls the stop pipe before each accept, so a stop while it waits is
         // seen. `accept` itself can still block (a connection taken between the poll and the
@@ -376,6 +406,49 @@ fn main() {
         if let Err(e) = serve(&mut conn, &hooks, &policy) {
             eprintln!("castellan-agent: connection ended: {e}");
         }
+    }
+}
+
+/// The stop-port thread (ADR 0017): a second port on the same vsock device. It keeps accepting
+/// until one connection carries a valid bounded `STOP` frame, so a broken connection never uses
+/// up the only orderly stop; it writes `OK` and then raises `SIGTERM` on the agent. The signal,
+/// not a flag: ADR 0016's write cap and watchdog depend on the real handler.
+#[cfg(target_os = "linux")]
+fn stop_port_loop(listener: vsock::Listener) {
+    use castellan_guest::proto;
+    loop {
+        let mut conn = match listener.accept() {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("castellan-agent: stop-port accept failed: {e}");
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                continue;
+            }
+        };
+        let _ = conn.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+        let _ = conn.set_write_timeout(Some(std::time::Duration::from_secs(5)));
+        let frame = match proto::read_frame(&mut conn, proto::MAX_FRAME) {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("castellan-agent: stop-port connection ended before a STOP frame: {e}");
+                continue;
+            }
+        };
+        if frame.kind != proto::STOP || !frame.payload.is_empty() {
+            eprintln!("castellan-agent: stop port refused a frame of kind 0x{:02x}", frame.kind);
+            continue;
+        }
+        let mut enc = proto::Enc::new();
+        enc.u64(0);
+        let ok = enc.finish();
+        if let Err(e) = proto::write_frame(&mut conn, frame.id, proto::OK, &ok) {
+            eprintln!("castellan-agent: stop-port reply failed: {e}");
+            continue;
+        }
+        unsafe {
+            libc::kill(libc::getpid(), libc::SIGTERM);
+        }
+        return;
     }
 }
 

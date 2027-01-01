@@ -18,8 +18,9 @@ use serde_json::{Value, json};
 use crate::Refusal;
 use crate::jailer::{MAX_ID_LEN, isolate_root};
 
-/// Boot arguments measured on the P2 path: `p2_fc.py:45`, `fc_config()`'s `boot_args`.
-pub const BOOT_ARGS: &str = "console=ttyS0 reboot=k panic=1";
+/// Boot arguments measured on the P2 path: `p2_fc.py:45`, `fc_config()`'s `boot_args`, plus
+/// `init=/init` (ADR 0017 decision 2) so the kernel runs the image's init, not `/sbin/init`.
+pub const BOOT_ARGS: &str = "console=ttyS0 reboot=k panic=1 init=/init";
 
 pub const MAX_VCPUS: u8 = 32;
 pub const MIN_MEM_MIB: u32 = 128;

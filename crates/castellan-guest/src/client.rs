@@ -12,6 +12,8 @@
 
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::proto::{
@@ -561,4 +563,57 @@ fn remote(payload: &[u8]) -> Result<ProtoError, ProtoError> {
         code: msg.code,
         message: msg.message,
     })
+}
+
+/// Open one host connection to a guest vsock port through Firecracker's hybrid-vsock Unix
+/// socket: connect to `uds`, send `CONNECT <port>\n`, and read the `OK <port>\n` acknowledgement.
+/// Firecracker gives a microVM one vsock device, so the channel and the stop port are two ports
+/// on the same device, reached through this same socket (ADR 0017).
+pub fn connect_port(uds: &Path, port: u32, limits: &Limits) -> Result<UnixStream, ProtoError> {
+    let mut stream = UnixStream::connect(uds).map_err(ProtoError::Io)?;
+    let deadline = Instant::now() + limits.io_budget;
+    let mut bounded = Bounded {
+        stream: &mut stream,
+        deadline,
+    };
+    let request = format!("CONNECT {port}\n");
+    bounded.write_all(request.as_bytes()).map_err(|e| deadline_error(ProtoError::Io(e)))?;
+    let mut reply = Vec::with_capacity(32);
+    while reply.len() < 64 {
+        let mut byte = [0u8; 1];
+        let n = bounded.read(&mut byte).map_err(|e| deadline_error(ProtoError::Io(e)))?;
+        if n == 0 {
+            return Err(ProtoError::Truncated);
+        }
+        reply.push(byte[0]);
+        if byte[0] == b'\n' {
+            break;
+        }
+    }
+    if !reply.starts_with(b"OK ") || !reply.ends_with(b"\n") {
+        return Err(ProtoError::BadFrame("vsock connect refused"));
+    }
+    Ok(stream)
+}
+
+/// Ask the guest to stop (ADR 0017): open a fresh connection to the stop port, send one bounded
+/// `STOP` frame, and read its `OK`. A free function, not a method on [`Client`], whose `exec`
+/// holds the client until the exec ends. The stop is confirmed by the microVM process exiting;
+/// the node's stop deadline and concept §9's escalation cover a guest that never exits.
+pub fn stop(uds: &Path, port: u32, limits: &Limits) -> Result<(), ProtoError> {
+    let mut stream = connect_port(uds, port, limits)?;
+    let deadline = Instant::now() + limits.io_budget;
+    let mut bounded = Bounded {
+        stream: &mut stream,
+        deadline,
+    };
+    proto::write_frame(&mut bounded, 1, proto::STOP, &[]).map_err(deadline_error)?;
+    let frame = proto::read_frame(&mut bounded, limits.max_frame).map_err(deadline_error)?;
+    if frame.id != 1 || frame.kind != proto::OK {
+        return Err(ProtoError::BadFrame("stop refused"));
+    }
+    let mut d = Dec::new(&frame.payload);
+    let _ = d.u64()?;
+    d.end()?;
+    Ok(())
 }
