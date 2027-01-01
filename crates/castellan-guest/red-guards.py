@@ -268,6 +268,7 @@ MUTATIONS = [
         [
             ("guards", "a_refused_put_never_touches_an_existing_file"),
             ("guards", "a_put_that_breaks_mid_stream_leaves_no_temp_file"),
+            ("stop", "a_stop_during_a_put_removes_the_temporary_file"),
         ],
         60,
     ),
@@ -308,7 +309,13 @@ MUTATIONS = [
         "src/exec.rs",
         "        None => group.sweep_descendants(),\n    }\n    group.kill();",
         "        None => (),\n    }\n    group.kill();",
-        [("escapes", "a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed")],
+        [
+            ("escapes", "a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed"),
+            (
+                "stop",
+                "a_stop_ends_a_live_exec_with_the_sweep_when_there_is_no_cgroup",
+            ),
+        ],
         60,
     ),
     (
@@ -491,6 +498,10 @@ MUTATIONS = [
         [
             ("escapes", "a_command_runs_in_its_own_cgroup_and_an_orphan_dies_with_it"),
             ("escapes", "a_nested_cgroup_left_by_the_command_is_removed_with_the_exec"),
+            (
+                "stop",
+                "a_stop_ends_a_live_exec_in_its_cgroup_and_sends_its_frame",
+            ),
         ],
         60,
     ),
@@ -677,6 +688,84 @@ MUTATIONS = [
         "    std::thread::spawn(move || {\n        let _ = &mut child;\n    });",
         [("escapes", "the_background_reaper_reaps_a_killed_child")],
         60,
+    ),
+    (
+        "[linux] L9 the agent installs the stop handlers (the frame never arrives without them)",
+        "src/stop.rs",
+        "        action.sa_sigaction = on_signal as *const () as libc::sighandler_t;",
+        "        action.sa_sigaction = libc::SIG_DFL;",
+        [
+            (
+                "stop",
+                "a_stop_ends_a_live_exec_in_its_cgroup_and_sends_its_frame",
+            ),
+            ("stop", "a_stop_with_no_live_exec_exits_promptly"),
+        ],
+        60,
+    ),
+    (
+        "[linux] L9 a stop cuts the reply write limit to the signal plus 3 s",
+        "src/server.rs",
+        "                Some(at) => base.min(at),",
+        "                Some(_) => base,",
+        [("stop", "a_stop_ends_a_blocked_write_and_exits_within_the_grace")],
+        60,
+    ),
+    (
+        "[linux] L9 the stop watchdog exits the process",
+        "src/stop.rs",
+        "                libc::_exit(0);",
+        "                std::thread::sleep(Duration::from_secs(3600));",
+        [
+            ("stop", "a_stop_with_no_live_exec_exits_promptly"),
+            ("stop", "a_stop_exits_at_four_seconds_when_the_main_thread_cannot_progress"),
+        ],
+        90,
+    ),
+    (
+        "[linux] L9 a request read wakes on the stop",
+        "src/stop.rs",
+        "        if fds[1].revents != 0 {\n            return Ok(true);\n        }",
+        "        if fds[1].revents != 0 {\n            return Ok(false);\n        }",
+        [("stop", "a_stop_ends_an_agent_parked_in_a_request_read")],
+        90,
+    ),
+    (
+        "[linux] L9 a stop refuses a queued request",
+        "src/server.rs",
+        "        if stop::stopped() {\n            // A stop refuses every request, not only an exec: the existing `IO` code, then close.",
+        "        if false && stop::stopped() {\n            // A stop refuses every request, not only an exec: the existing `IO` code, then close.",
+        [("stop", "a_queued_request_after_a_stop_is_refused")],
+        90,
+    ),
+    (
+        "[linux] L9 a stop ends the exec between chunks",
+        "src/exec.rs",
+        "        if stop::stopped() {\n            return Ok(false);\n        }\n        if out.eof && err.eof {",
+        "        if out.eof && err.eof {",
+        [
+            (
+                "stop",
+                "a_stop_ends_a_live_exec_in_its_cgroup_and_sends_its_frame",
+            ),
+            (
+                "stop",
+                "a_stop_ends_a_live_exec_with_the_sweep_when_there_is_no_cgroup",
+            ),
+        ],
+        90,
+    ),
+    (
+        "[linux] L9 a stop ends the exec after the chunk in hand",
+        "src/exec.rs",
+        "                        if stop::stopped() {\n"
+        "                            return Ok(());\n"
+        "                        }",
+        "                        if false && stop::stopped() {\n"
+        "                            return Ok(());\n"
+        "                        }",
+        [("stop", "a_stop_ends_a_live_exec_for_a_slow_reader_and_sends_its_frame")],
+        90,
     ),
 ]
 

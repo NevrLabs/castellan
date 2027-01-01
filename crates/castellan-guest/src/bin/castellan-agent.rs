@@ -1,7 +1,7 @@
 //! The guest agent shipped inside every isolate.
 //!
 //! ```text
-//! castellan-agent [--port N]
+//! castellan-agent [--port N] [--fd N]
 //!                 [--machine-id-path PATH --agent-identity-path PATH]
 //!                 [--cgroup-root PATH] [--require-cgroup]
 //! ```
@@ -9,10 +9,17 @@
 //! Environment equivalents: `CASTELLAN_GUEST_PORT` (default `1024`), `CASTELLAN_MACHINE_ID_PATH`,
 //! `CASTELLAN_AGENT_IDENTITY_PATH` and `CASTELLAN_CGROUP_ROOT`.
 //!
-//! Listens on AF_VSOCK and serves one node connection at a time. When both identity paths are
+//! Listens on AF_VSOCK and serves one node connection at a time. `--fd N` is the test seam: serve
+//! one connection on an inherited Unix stream instead of listening, so the hosted gate can run the
+//! real binary over a socketpair (it has no vsock device). When both identity paths are
 //! configured, `RESET_IDENTITY` uses [`castellan_guest::server::FileIdentityHooks`] (ADR 0011,
 //! O5); when omitted, hooks stay [`castellan_guest::server::Unwired`]. `QUIESCE` stays
 //! `UNIMPLEMENTED` until `fs-quiesced` exists.
+//!
+//! `SIGTERM` and `SIGINT` stop the agent in order (ADR 0016, decision 1): every live exec ends the
+//! way its deadline ends it so its frame still goes out, new requests are refused, and the process
+//! exits 0 as soon as no work is live, at the latest 4 s after the signal. See
+//! [`castellan_guest::stop`].
 //!
 //! With `--cgroup-root` every exec runs in a cgroup v2 of its own under that directory and is
 //! killed with `cgroup.kill` at the end (ADR 0015). The image must mount cgroup v2 above that
@@ -25,7 +32,9 @@
 fn main() {
     use castellan_guest::proto::QuiesceAction;
     use castellan_guest::server::{FileIdentityHooks, GuestHooks, Policy, Refusal, Unwired, serve};
+    use castellan_guest::stop;
     use castellan_guest::vsock;
+    use std::os::fd::{AsRawFd, FromRawFd};
     use std::path::PathBuf;
 
     enum AgentHooks {
@@ -63,6 +72,7 @@ fn main() {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
     let mut require_cgroup = false;
+    let mut conn_fd: Option<i32> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--port" {
@@ -97,12 +107,28 @@ fn main() {
                     std::process::exit(2);
                 }
             }
+        } else if arg == "--fd" {
+            match args.next().and_then(|p| p.parse::<i32>().ok()) {
+                Some(fd) if fd >= 0 => conn_fd = Some(fd),
+                _ => {
+                    eprintln!("castellan-agent: --fd needs a descriptor number");
+                    std::process::exit(2);
+                }
+            }
         } else if arg == "--require-cgroup" {
             require_cgroup = true;
         } else {
             eprintln!("castellan-agent: unknown argument {arg:?}");
             std::process::exit(2);
         }
+    }
+
+    if let Err(e) = stop::install() {
+        eprintln!("castellan-agent: cannot install the stop signal handlers: {e}");
+        std::process::exit(1);
+    }
+    if let Err(e) = stop::start_watchdog() {
+        eprintln!("castellan-agent: no stop watchdog ({e}); a stop will not end the process");
     }
 
     let hooks = match (machine_id_path, agent_identity_path) {
@@ -132,15 +158,6 @@ fn main() {
             std::process::exit(2);
         }
     };
-
-    let listener = match vsock::Listener::bind(port) {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("castellan-agent: cannot listen on vsock port {port}: {e}");
-            std::process::exit(1);
-        }
-    };
-    eprintln!("castellan-agent: listening on vsock port {port}");
 
     let mut policy = Policy {
         require_cgroup,
@@ -193,7 +210,51 @@ fn main() {
     } else {
         eprintln!("castellan-agent: no cgroup per exec; the /proc sweep is the fallback");
     }
+    if let Some(fd) = conn_fd {
+        // Test seam: one connection on an inherited Unix stream, no vsock. It serves that one
+        // connection and never accepts another: after a stop the watchdog ends the process, and
+        // when the connection ends without one the agent exits here.
+        //
+        // Close-on-exec first: the connection is the agent's own, and no command it runs may
+        // inherit it (a command would keep the node's connection open after the agent is gone).
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+            eprintln!(
+                "castellan-agent: cannot set close-on-exec on --fd {fd}: {}",
+                std::io::Error::last_os_error()
+            );
+            std::process::exit(1);
+        }
+        let mut conn = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) };
+        if let Err(e) = serve(&mut conn, &hooks, &policy) {
+            eprintln!("castellan-agent: connection ended: {e}");
+        }
+        if stop::stopped() {
+            wait_for_watchdog();
+        }
+        std::process::exit(0);
+    }
+    let listener = match vsock::Listener::bind(port) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("castellan-agent: cannot listen on vsock port {port}: {e}");
+            std::process::exit(1);
+        }
+    };
+    eprintln!("castellan-agent: listening on vsock port {port}");
     loop {
+        // The accept loop polls the stop pipe before each accept, so a stop while it waits is
+        // seen. `accept` itself can still block (a connection taken between the poll and the
+        // accept, or a foreign CID it closes and loops on): the watchdog is what ends the
+        // process then (ADR 0016).
+        match stop::wait_readable(listener.as_raw_fd()) {
+            Ok(false) => {}
+            Ok(true) => wait_for_watchdog(),
+            Err(e) => {
+                eprintln!("castellan-agent: poll failed: {e}");
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                continue;
+            }
+        }
         let mut conn = match listener.accept() {
             Ok(c) => c,
             Err(e) => {
@@ -210,6 +271,15 @@ fn main() {
         if let Err(e) = serve(&mut conn, &hooks, &policy) {
             eprintln!("castellan-agent: connection ended: {e}");
         }
+    }
+}
+
+/// After a stop the watchdog ends the process (`libc::_exit(0)`); the main thread only waits
+/// for it, so the exit path stays in one place.
+#[cfg(target_os = "linux")]
+fn wait_for_watchdog() -> ! {
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(60));
     }
 }
 

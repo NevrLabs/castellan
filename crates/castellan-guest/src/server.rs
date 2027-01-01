@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ use crate::proto::{
     self, Dec, Enc, ErrorMsg, ExecExit, ExecReq, GetReq, Out, ProtoError, PutBegin, QuiesceAction,
     code,
 };
+use crate::stop;
 
 /// What the guest will accept at all. Every field is a refusal point.
 #[derive(Debug, Clone)]
@@ -47,7 +49,7 @@ impl Policy {
 }
 
 /// A stream whose reply writes can be bounded in wall-clock time.
-pub trait ReplyTimeout {
+pub trait ReplyTimeout: AsRawFd {
     fn set_reply_timeout(&self, d: Option<Duration>) -> io::Result<()>;
 }
 
@@ -77,23 +79,55 @@ struct Reply<'a, S> {
     limit: Option<Instant>,
 }
 
+/// A send that ran out of time: the per-call bound (SO_SNDTIMEO) expired, not a broken stream.
+fn write_timed_out(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    )
+}
+
 impl<S: Write + ReplyTimeout> Write for Reply<'_, S> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let bound = match self.limit {
-            Some(limit) => {
-                let now = Instant::now();
-                if now >= limit {
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "reply deadline elapsed",
-                    ));
-                }
-                (limit - now).max(Duration::from_millis(1))
-            }
-            None => REPLY_WRITE_BOUND,
+        let base = match self.limit {
+            Some(limit) => limit,
+            None => Instant::now() + REPLY_WRITE_BOUND,
         };
-        self.stream.set_reply_timeout(Some(bound))?;
-        self.stream.write(buf)
+        loop {
+            // Order: read the stop atomic, set the socket timeout from it (the signal plus 3 s
+            // once stopped: enough for a slow but healthy node to drain the last frame), then
+            // write. A signal that arrives while the write is blocked interrupts it (`EINTR`;
+            // the handlers have no `SA_RESTART`) and the next pass reads the stop and the shorter
+            // limit. A signal landing in the few instructions between the read and the syscall is
+            // the watchdog's 4 s to bound.
+            let limit = match stop::write_deadline() {
+                Some(at) => base.min(at),
+                None => base,
+            };
+            let now = Instant::now();
+            if now >= limit {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "reply deadline elapsed",
+                ));
+            }
+            let bound = (limit - now).max(Duration::from_millis(1));
+            self.stream.set_reply_timeout(Some(bound))?;
+            match self.stream.write(buf) {
+                Ok(n) => return Ok(n),
+                Err(e) if write_timed_out(&e) || e.kind() == io::ErrorKind::Interrupted => {
+                    // A signal interrupted the wait (the handlers have no `SA_RESTART`) or the
+                    // bound expired: the next pass re-reads the stop and the limit.
+                    if Instant::now() >= limit {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "reply deadline elapsed",
+                        ));
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -101,8 +135,13 @@ impl<S: Write + ReplyTimeout> Write for Reply<'_, S> {
     }
 }
 
-impl<S: Read> Read for Reply<'_, S> {
+impl<S: Read + ReplyTimeout> Read for Reply<'_, S> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        // An idle read is a wait like any other: it polls the stop pipe too, so a stop ends it
+        // at once instead of leaving the agent blocked on a node that sends nothing (ADR 0016).
+        if stop::wait_readable(self.stream.as_raw_fd())? {
+            return Err(io::Error::other("agent is stopping"));
+        }
         self.stream.read(buf)
     }
 }
@@ -249,11 +288,21 @@ pub fn serve<S: Read + Write + ReplyTimeout, H: GuestHooks>(
         limit: None,
     };
     let s = &mut reply;
+    // One live-work mark for the whole connection, taken before any stop check: the watchdog does
+    // not end the process while a request is in flight, so a refusal or an exec's last frame still
+    // goes out, and a stop that lands between a request's read and its dispatch cannot slip past
+    // (ADR 0016, decision 1). An idle agent still exits at once: its read wakes on the stop and
+    // `serve` returns, which drops the mark.
+    let _live = stop::live();
     let mut last = 0u64;
     loop {
         let frame = match proto::read_frame(s, policy.max_frame) {
             Ok(f) => f,
             Err(e) => {
+                // A stop ends the wait for the next request: close the connection, no error.
+                if stop::stopped() {
+                    return Ok(());
+                }
                 // A frame that cannot be parsed cannot be resynchronised either: refuse and
                 // close, rather than guess where the next frame starts. Id 0 means "cannot be
                 // attributed": the fault may belong to no request at all.
@@ -271,6 +320,11 @@ pub fn serve<S: Read + Write + ReplyTimeout, H: GuestHooks>(
             continue;
         }
         last = frame.id;
+        if stop::stopped() {
+            // A stop refuses every request, not only an exec: the existing `IO` code, then close.
+            let _ = send_error(s, frame.id, code::IO, "agent is stopping");
+            return Err(ProtoError::Io(io::Error::other("agent is stopping")));
+        }
         match frame.kind {
             proto::EXEC => match ExecReq::decode(&frame.payload) {
                 Ok(req) => run_exec(s, frame.id, req, policy)?,
@@ -334,6 +388,8 @@ fn run_exec<S: Write + ReplyTimeout>(
     req: ExecReq,
     policy: &Policy,
 ) -> Result<(), ProtoError> {
+    // The live-work mark is held by `serve` for the whole request, before its stop check: the
+    // watchdog does not end the process until this request's last frame is written.
     if req.argv.is_empty() || req.deadline_ms == 0 {
         return send_error(s, id, code::BAD_ARG, "exec needs argv and a deadline");
     }
@@ -488,6 +544,8 @@ fn run_put<S: Read + Write>(
     begin: PutBegin,
     policy: &Policy,
 ) -> Result<(), ProtoError> {
+    // The put is live work while `serve` holds the request's mark; on a stop the loop below
+    // returns and drops the temporary file before the process exits (ADR 0016, decision 1).
     let declared = begin.len;
     let target = Path::new(&begin.path);
     let mut failure: Option<(u32, String)> = None;
@@ -510,6 +568,10 @@ fn run_put<S: Read + Write>(
     // nobody reads is a hang, and a hang is worse than an error.
     let (mut written, mut drained_bytes, mut drained_frames) = (0u64, 0u64, 0u64);
     loop {
+        // A stop ends the put: returning drops the temporary file, so it never reaches a snapshot.
+        if stop::stopped() {
+            return Err(ProtoError::Io(io::Error::other("agent is stopping")));
+        }
         let frame = proto::read_frame(s, policy.max_frame)?;
         if frame.id != id {
             // Remove the temp file before the refusal leaves: a caller that reads the error
@@ -598,6 +660,10 @@ fn run_get<S: Write>(s: &mut S, id: u64, get: GetReq) -> Result<(), ProtoError> 
     let mut buf = vec![0u8; proto::CHUNK];
     let mut total = 0u64;
     loop {
+        // A stop aborts the transfer between chunks, as it aborts a put (ADR 0016, decision 1).
+        if stop::stopped() {
+            return Err(ProtoError::Io(std::io::Error::other("agent is stopping")));
+        }
         let n = match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => n,

@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 
 pub use crate::proto::Out;
 
+use crate::stop;
+
 /// How long a kill may take to become a reap before the exec is called uncertain.
 const KILL_GRACE: Duration = Duration::from_secs(2);
 /// How long the drain may run after the kill before output is declared uncertain.
@@ -442,6 +444,12 @@ fn drive<P: Read + AsRawFd, Q: Read + AsRawFd>(
         if now >= deadline {
             return Ok(true);
         }
+        // A stop ends the exec the way the deadline does, so its frame still goes out
+        // (ADR 0016, decision 1). Checked between chunks: the poll below wakes at least every
+        // `POLL` and a stop signal interrupts it.
+        if stop::stopped() {
+            return Ok(false);
+        }
         if out.eof && err.eof {
             return Ok(false);
         }
@@ -506,6 +514,12 @@ impl<P: Read + AsRawFd> Pipe<P> {
                     if keep > 0 {
                         self.sent += keep;
                         sink(self.which, &buf[..keep])?;
+                        // A stop ends the exec after the chunk in hand, even mid-firehose: the
+                        // sink can block on a slow node, so a pass over `READ_BUDGET` chunks must
+                        // not delay the stop past the grace (ADR 0016, decision 1).
+                        if stop::stopped() {
+                            return Ok(());
+                        }
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),

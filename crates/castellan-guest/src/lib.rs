@@ -10,6 +10,7 @@ pub mod exec;
 pub mod init;
 pub mod proto;
 pub mod server;
+pub mod stop;
 
 #[cfg(target_os = "linux")]
 pub mod vsock;

@@ -18,6 +18,7 @@ GitHub-hosted Linux, is the whole protocol, in one process, over a socketpair.
 | `src/client.rs` | Node side: its own bounds, never the guest's. |
 | `src/vsock.rs` | `AF_VSOCK` listener. Linux only; compiled by the cross build, not yet executed. |
 | `src/init.rs` | The minimal PID 1: subreaper, reaper, signal forwarder, final sweep (ADR 0015). |
+| `src/stop.rs` | The agent's orderly stop: `SIGTERM`/`SIGINT` handlers, self-pipe, watchdog (ADR 0016). |
 | `src/bin/castellan-agent.rs` | The binary the image ships. |
 | `src/bin/castellan-init.rs` | The init the image will run as PID 1 (no image does yet), with `castellan-agent` as its child. |
 
@@ -191,15 +192,87 @@ As PID 1, every exit path ends the machine itself after the final sweep: it prin
 of exiting. The image's boot arguments keep `panic=1 reboot=k` as the backstop.
 
 The image's command must be the agent itself, or a script ending in `exec castellan-agent`, so that
-a forwarded `SIGTERM` reaches the agent. The agent handles no signal today: a `SIGTERM` ends it at
-once, and the init's final sweep ends its commands. Whether the agent should shut down in order
-is an image-lane question.
+a forwarded `SIGTERM` reaches the agent. The agent handles the stop signal itself: see **Stop**
+below.
 
 One test runs the init as PID 1 of a child PID namespace through `sudo unshare`. It needs
 passwordless `sudo`, `unshare` and `timeout` on the gate, and fails without them; it never skips.
 
 It does not mount filesystems, does not set up the network, and does not restart
 `castellan-agent` if the agent exits.
+
+## Stop (L9, ADR 0016 decision 1)
+
+`castellan-agent` installs `SIGTERM` and `SIGINT` handlers with the init's self-pipe pattern: the
+handler sets the state (`STOPPED`, and the reply write deadline) and writes one byte to the pipe,
+and nothing else. The pipe is only ever polled, never drained, so no waiter can hide the signal
+from another; the state is the atomic the handler set. The handlers are installed without
+`SA_RESTART`, so a blocked write returns `EINTR` on the signal. Neither signal is blocked in the
+agent, so no exec inherits a blocked one (and the agent unblocks both itself, as the init does).
+A watchdog thread waits on the pipe and ends the process (`libc::_exit(0)`: the library `exit`
+runs clean-up handlers and can race another thread mid-frame) as soon as no work is live (no
+request, no exec, no put), or 4 s after the signal at the latest. The 4 s sits inside the init's
+5 s grace (`TERM_GRACE`), which SIGKILLs whatever is left after it, so the agent's exit — and the
+frames it sent — come first. A second signal changes nothing: the state is already set, the
+deadlines are armed on the first signal only, and the pipe is never drained. If the watchdog
+thread cannot be started the agent says so on stderr and keeps serving without it: the handlers
+still end its execs, but nothing exits the process at the 4 s bound.
+
+Every idle wait checks the stop, so the main thread ends its work instead of being killed at the
+signal: the accept loop polls the pipe before each `accept` (an `accept` that blocks after that,
+on a connection taken between the poll and the call or on a foreign CID it closes, is the
+watchdog's to end); a request read polls the pipe beside the socket; a reply write reads the stop
+atomic, sets the socket timeout from it, then writes — a signal that arrives while the write is
+blocked interrupts it, and the next pass reads the stop and the shorter limit. On a stop the
+remaining reply write limit becomes at most the signal plus 3 s (`STOP_WRITE_GRACE`), enough for a
+slow but healthy node to drain the last frame; a write to a stalled node gives up then, and the
+watchdog is the 4 s backstop for whatever the main thread cannot finish.
+
+- **A live exec** is ended the way its own deadline ends it: `cgroup.kill` where there is a cgroup,
+  the process-group kill plus the `/proc` sweep where there is not, then the reap and the bounded
+  drain. The stop is checked between chunks and after every forwarded chunk, so a slow node (the
+  test reads at 64 KiB/s) cannot hold the exec past the grace. Its frame still goes out: the node
+  that is reading receives `EXEC_EXIT` with `signal: 9` (the child was `SIGKILL`ed), `code: null`,
+  `timed_out: false`. A stalled node gets nothing.
+- **A node must drain the last frame**: after the signal the reply write limit is the signal plus
+  3 s, so the node gets the final `EXEC_EXIT` only if it drains what is already queued in the
+  socket send buffer plus the chunk in hand inside that cap — the agent forwards 8 KiB per chunk
+  (`READ_BUF`), the test's socket holds 16 KiB (32 KiB as the kernel reports it), so about 40 KiB,
+  roughly 14 KiB/s. After the kill the agent keeps forwarding the output already in the pipe, and
+  those writes are what use the 3 s: a slower node sees the connection close soon after 3 s with
+  no frame, not at 4 s (the ADR's node that is not reading). If the clean-up itself takes between
+  3 and 4 s (a child that cannot be reaped inside its grace, a cgroup that will not empty), even
+  a node that reads promptly loses its frame: the write limit is already past when the frame is
+  ready, and the watchdog ends the process at 4 s. A signal landing in the few instructions
+  between the write path's read of the stop atomic and its `write` leaves that write on its old
+  limit until the watchdog; only a stalled node is hit, since a node that reads finishes the
+  write. The slow-reader test reads at 64 KiB/s (16 KiB every 250 ms): inside the promise, and
+  still slow enough that a full pump pass of 512 KiB takes 8 s.
+- **Every new request is refused**: a request read after a stop gets an `ERROR` frame with the
+  existing code `IO` ("agent is stopping") and the connection closes; no new wire code. When the
+  agent is idle the exit wins the race and the node just sees the connection close.
+- **A put in progress** counts as live work: the watchdog waits for it inside the 4 s, and the put
+  removes its temporary file when its byte stream ends before the final frame, so a stop leaves
+  **no file at the final path and no `.castellan-tmp-*` file** behind. A stop that arrives after
+  the rename but before the reply leaves the new file in place, unacknowledged: the node never
+  gets its `put_ok` and must treat the file as present-but-unconfirmed. A `get` is aborted between
+  chunks (the node sees the connection close, not the rest of the file); a running hook finishes.
+- **The agent exits with status 0** after a stop.
+
+`castellan-agent --fd N` is the test seam: it serves one connection on an inherited Unix stream
+instead of listening on AF_VSOCK, so the hosted gate (no vsock device) runs the real binary over a
+socketpair. It sets close-on-exec on that descriptor before it serves (no command inherits the
+node's connection), serves that one connection, never accepts another, and exits when the
+connection ends (after a stop the watchdog ends it); no image uses it.
+
+**What stays unproven:** the real boot. The stop is proven offline with the real binary over a
+socketpair, with and without a cgroup root; that the init forwards the signal to the agent, that the
+agent's exit ends a booted microVM's init (sync and reboot) and that the guest's last writes are on
+the disk is L8, not this branch. Also unproven: the accept loop on a real AF_VSOCK listener (the
+gate has no vsock device; the fd seam has no accept loop at all), and the watchdog's 4 s bound
+against a child in uninterruptible sleep (the exec's own cleanup is bounded at about 5 s in the
+worst case, and the watchdog ends it at 4 s; the 4 s itself is proven with the main thread blocked
+in a write to a stalled node and the signal delivered to the watchdog thread).
 
 ## Filesystem residuals
 
@@ -258,18 +331,27 @@ removes one guard at a time and shows the test that names it fail. Receipts: `re
 `receipts/red.log` (the original stub-first run) and `receipts/red-guards.log` (one mutation per
 guard) are from macOS; the workflow uploads the Linux logs as `guest-<sha>`.
 
-Sixteen mutations are marked `[linux]` and six `[cgroup]`; both print as **skipped** on macOS,
+Twenty-three mutations are marked `[linux]` and six `[cgroup]`; both print as **skipped** on macOS,
 never as green. On Linux the red step refuses to run without `CASTELLAN_CGROUP_ROOT`, which the
 hosted gate sets to a cgroup v2 directory delegated to the runner (see the workflow). One
 `[linux]` mutation removes
 `MSG_DONTWAIT` alone from the send, which only
 `a_send_after_the_flag_is_cleared_still_holds_the_deadline` can prove. The others need `/proc`:
-three break the descendant sweep, one leaks a thread, and eight break the init (the subreaper
+three break the descendant sweep (one of them also on the stop path), one leaks a thread, and eight
+break the init (the subreaper
 call, reaping, signal forwarding, the final kill, the 5 s SIGKILL escalation, the PID 1 reboot,
 the unblock of the handled signals, and the pid-targeted SIGKILL). Three more remove the reply
 write timeout, cut the exec reply limit to the deadline alone, and remove the background reaper's
-wait. The `[cgroup]` mutations remove the
-`cgroup.kill` write, the child's move into the exec cgroup, the repeat kill of a waiting cgroup,
+wait. Seven break the agent's stop: the `SIGTERM`/`SIGINT` handler install, the 3 s stop write
+limit (the blocked-write test exits inside signal + 3.6 s, so the watchdog's 4 s does not cover
+for it), the stop check between chunks in `drive`, the stop check after each forwarded chunk in
+the pump (the slow-reader test: a node reading 64 KiB/s), the request-read poll waking on the
+stop (the parked-agent test), the refusal of a queued request after a stop (the queued-request
+test), and the watchdog that ends the process (named to the idle test and to the 4 s test, where
+the main thread cannot end it: it has nothing to finish, or it is blocked in a write). A stop
+during a put is proven by `m4` above. The `[cgroup]` mutations remove the
+`cgroup.kill` write (also on the stop path), the child's move into the exec cgroup, the repeat kill
+of a waiting cgroup,
 the removal of a nested cgroup, and the startup probes of an unwritable and of an unlistable
 base. A mutation counts as caught only when the named test panics, and the log keeps the panic;
 a hang or a crash fails the run.
