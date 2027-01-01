@@ -464,13 +464,13 @@ fn a_slow_live_node_still_gets_the_timed_out_outcome() {
         }
     };
     assert!(timed_out, "the slow live node did not receive timed_out");
+    drop(peer);
     match rx.recv_timeout(bound) {
         Ok(true) => {}
-        Ok(false) => panic!("serve returned an error instead of the outcome"),
+        Ok(false) => panic!("serve returned Ok after the node closed"),
         Err(_) => panic!("serve did not finish within deadline {deadline_ms} ms + 5 s + 2 s"),
     }
     srv.join().unwrap();
-    drop(peer);
 }
 
 #[test]
