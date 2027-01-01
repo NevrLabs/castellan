@@ -423,6 +423,15 @@ fn start_put_as(
     with_data: bool,
     uid: Option<(u32, u32)>,
 ) -> (Agent, UnixStream, PathBuf, PathBuf) {
+    let data: &[u8] = if with_data { b"0123456789" } else { &[] };
+    start_put_data(dir, uid, data)
+}
+
+fn start_put_data(
+    dir: &Path,
+    uid: Option<(u32, u32)>,
+    data: &[u8],
+) -> (Agent, UnixStream, PathBuf, PathBuf) {
     let target = dir.join("payload.bin");
     let (near, far) = UnixStream::pair().unwrap();
     let agent = match uid {
@@ -445,9 +454,9 @@ fn start_put_as(
     };
     let mut node = &near;
     proto::write_frame(&mut node, 1, proto::PUT_BEGIN, &begin.encode().unwrap()).unwrap();
-    if with_data {
+    if !data.is_empty() {
         let mut chunk = proto::Enc::new();
-        chunk.bytes(b"0123456789", 64).unwrap();
+        chunk.bytes(data, 64).unwrap();
         proto::write_frame(&mut node, 1, proto::PUT_DATA, &chunk.finish()).unwrap();
     }
     let temp = wait_temp(dir, Duration::from_secs(10));
@@ -771,6 +780,11 @@ fn stop_uid_helper() {
             let _ = std::fs::remove_dir_all(&dir);
         }
         "owner" => stop_put_owner_check(),
+        "gap" => {
+            let dir = tmpdir("gap-uid");
+            stop_before_put_end(&dir, Some((EXEC_UID, EXEC_GID)));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
         other => panic!("unknown stop uid helper mode {other}"),
     }
 }
@@ -782,6 +796,52 @@ fn a_stop_during_a_put_removes_the_temporary_file() {
     stop_during_put(&dir, None);
     let _ = std::fs::remove_dir_all(&dir);
     run_stop_uid_helper("put");
+}
+
+#[test]
+fn a_stop_before_put_end_aborts_the_put() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tmpdir("gap");
+    stop_before_put_end(&dir, None);
+    let _ = std::fs::remove_dir_all(&dir);
+    run_stop_uid_helper("gap");
+}
+
+fn stop_before_put_end(dir: &Path, uid: Option<(u32, u32)>) {
+    let (mut agent, mut near, target, temp) = start_put_data(dir, uid, &[b'x'; 64]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let len = std::fs::metadata(&temp).map(|m| m.len()).unwrap_or(0);
+        if len == 64 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the temp file never received all 64 bytes"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    unsafe {
+        libc::kill(agent.pid, libc::SIGTERM);
+    }
+    proto::write_frame(&mut near, 1, proto::PUT_END, &[]).expect("send PUT_END after SIGTERM");
+    let status = wait_exit(&mut agent.child, GRACE)
+        .expect("an agent in the middle of a put did not exit inside the grace");
+    assert_eq!(status.code(), Some(0), "the agent exited with {status:?}");
+    assert!(
+        !target.exists(),
+        "a stop before PUT_END let the put commit the final file"
+    );
+    assert!(
+        !temp.exists(),
+        "a stop before PUT_END left the temp file: {}",
+        temp.display()
+    );
+    let left = temp_files(dir);
+    assert!(
+        left.is_empty(),
+        "a stop before PUT_END left temporary files: {left:?}"
+    );
 }
 
 fn stop_put_owner_check() {
