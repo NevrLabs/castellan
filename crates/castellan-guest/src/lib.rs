@@ -7,6 +7,8 @@
 
 pub mod client;
 pub mod exec;
+#[cfg(target_os = "linux")]
+pub mod file_child;
 pub mod init;
 pub mod proto;
 pub mod server;

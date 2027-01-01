@@ -27,6 +27,13 @@ pub struct Policy {
     pub cgroup: Option<exec::CgroupBase>,
     /// Refuse EXEC rather than run it without a cgroup.
     pub require_cgroup: bool,
+    /// Dedicated unprivileged uid/gid for execs (O6b, ADR 0016). Both or neither.
+    pub exec_uid: Option<u32>,
+    pub exec_gid: Option<u32>,
+    /// The exec uid's passwd home (set as HOME for every exec and transfer).
+    pub exec_home: Option<String>,
+    /// Test override for the agent binary used by `--transfer`; `None` uses the current exe.
+    pub transfer_bin: Option<PathBuf>,
 }
 
 impl Default for Policy {
@@ -38,6 +45,10 @@ impl Default for Policy {
             max_put: proto::MAX_PUT,
             cgroup: None,
             require_cgroup: false,
+            exec_uid: None,
+            exec_gid: None,
+            exec_home: None,
+            transfer_bin: None,
         }
     }
 }
@@ -335,7 +346,7 @@ pub fn serve<S: Read + Write + ReplyTimeout, H: GuestHooks>(
                 Err(e) => send_error(s, frame.id, e.code(), &e.to_string())?,
             },
             proto::GET => match GetReq::decode(&frame.payload) {
-                Ok(g) => run_get(s, frame.id, g)?,
+                Ok(g) => run_get(s, frame.id, g, policy)?,
                 Err(e) => send_error(s, frame.id, e.code(), &e.to_string())?,
             },
             proto::RESET_IDENTITY => {
@@ -401,6 +412,9 @@ fn run_exec<S: Write + ReplyTimeout>(
             "exec refused: no cgroup per exec (--require-cgroup)",
         );
     }
+    if let Err(message) = policy_creds(policy) {
+        return send_error(s, id, code::BAD_ARG, message);
+    }
     let spec = exec::Spec {
         argv: req.argv,
         env: req.env,
@@ -408,6 +422,9 @@ fn run_exec<S: Write + ReplyTimeout>(
         deadline: policy.deadline(req.deadline_ms),
         stdout_cap: req.stdout_cap.min(policy.max_output) as usize,
         stderr_cap: req.stderr_cap.min(policy.max_output) as usize,
+        uid: policy.exec_uid,
+        gid: policy.exec_gid,
+        home: policy.exec_home.clone(),
     };
     // One absolute limit for every exec reply write, including the EXIT/ERROR frame: the node's
     // client waits the exec deadline plus its grace, so the guest must not cut off the drain.
@@ -538,6 +555,28 @@ fn temp_name_too_long(target: &Path, id: u64) -> bool {
         .is_some_and(|n| n.as_encoded_bytes().len() > NAME_MAX_255)
 }
 
+fn policy_creds(policy: &Policy) -> Result<Option<(u32, u32)>, &'static str> {
+    match (policy.exec_uid, policy.exec_gid) {
+        (Some(uid), Some(gid)) => {
+            if policy.exec_home.is_none() {
+                Err("exec uid configured without HOME")
+            } else {
+                Ok(Some((uid, gid)))
+            }
+        }
+        (None, None) => Ok(None),
+        _ => Err("exec uid and gid must be set together"),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn transfer_bin(policy: &Policy) -> io::Result<PathBuf> {
+    match &policy.transfer_bin {
+        Some(path) => Ok(path.clone()),
+        None => std::env::current_exe(),
+    }
+}
+
 fn run_put<S: Read + Write>(
     s: &mut S,
     id: u64,
@@ -546,10 +585,16 @@ fn run_put<S: Read + Write>(
 ) -> Result<(), ProtoError> {
     // The put is live work while `serve` holds the request's mark; on a stop the loop below
     // returns and drops the temporary file before the process exits (ADR 0016, decision 1).
+    enum Sink {
+        Temp(TempFile),
+        #[cfg(target_os = "linux")]
+        Child(crate::file_child::PutChild),
+    }
+
     let declared = begin.len;
     let target = Path::new(&begin.path);
     let mut failure: Option<(u32, String)> = None;
-    let mut temp: Option<TempFile> = None;
+    let mut sink: Option<Sink> = None;
     if begin.path.is_empty() || declared > policy.max_put || target.file_name().is_none() {
         failure = Some((code::BAD_ARG, "unusable path or size".to_owned()));
     } else if temp_name_too_long(target, id) {
@@ -558,9 +603,37 @@ fn run_put<S: Read + Write>(
             "target name leaves no room for a temp file".to_owned(),
         ));
     } else {
-        match TempFile::create(target, id, begin.mode) {
-            Ok(t) => temp = Some(t),
-            Err(e) => failure = Some((code::IO, format!("{}: {e}", begin.path))),
+        match policy_creds(policy) {
+            Err(message) => failure = Some((code::BAD_ARG, message.to_owned())),
+            Ok(creds) => {
+                #[cfg(target_os = "linux")]
+                let started = match creds {
+                    Some((uid, gid)) => {
+                        let path = temp_path(target, id);
+                        let home = policy.exec_home.as_deref();
+                        transfer_bin(policy)
+                            .and_then(|bin| {
+                                crate::file_child::PutChild::spawn(
+                                    &bin, target, &path, begin.mode, declared, uid, gid, home,
+                                )
+                            })
+                            .map(Sink::Child)
+                    }
+                    None => TempFile::create(target, id, begin.mode).map(Sink::Temp),
+                };
+                #[cfg(not(target_os = "linux"))]
+                let started: Result<Sink, io::Error> = match creds {
+                    Some(_) => Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "exec uid/gid is Linux only",
+                    )),
+                    None => TempFile::create(target, id, begin.mode).map(Sink::Temp),
+                };
+                match started {
+                    Ok(s) => sink = Some(s),
+                    Err(e) => failure = Some((code::IO, format!("{}: {e}", begin.path))),
+                }
+            }
         }
     }
 
@@ -576,7 +649,7 @@ fn run_put<S: Read + Write>(
         if frame.id != id {
             // Remove the temp file before the refusal leaves: a caller that reads the error
             // must never find a leftover.
-            temp.take();
+            sink.take();
             let _ = send_error(
                 s,
                 frame.id,
@@ -593,22 +666,45 @@ fn run_put<S: Read + Write>(
                     drained_bytes = drained_bytes.saturating_add(len);
                     drained_frames += 1;
                     if drained_bytes > declared || drained_frames > declared.saturating_add(2) {
-                        temp.take();
+                        sink.take();
                         let _ = send_error(s, id, *c, m);
                         return Err(ProtoError::BadFrame("put kept streaming past its refusal"));
                     }
                 } else if written.saturating_add(len) > declared {
                     failure = Some((code::TOO_LARGE, "more bytes than declared".to_owned()));
-                } else if let Some(f) = temp.as_mut().and_then(|t| t.file_mut()) {
-                    match f.write_all(data) {
-                        Ok(()) => written += len,
-                        Err(e) => failure = Some((code::IO, e.to_string())),
+                    sink.take();
+                } else {
+                    match sink.as_mut() {
+                        Some(Sink::Temp(t)) => {
+                            if let Some(f) = t.file_mut() {
+                                match f.write_all(data) {
+                                    Ok(()) => written += len,
+                                    Err(e) => failure = Some((code::IO, e.to_string())),
+                                }
+                            }
+                        }
+                        #[cfg(target_os = "linux")]
+                        Some(Sink::Child(c)) => match c.write(data) {
+                            Ok(()) => written += len,
+                            Err(e) => {
+                                let message = if e.kind() == io::ErrorKind::TimedOut {
+                                    e.to_string()
+                                } else {
+                                    match c.failed() {
+                                        Err(real) => real.to_string(),
+                                        Ok(()) => e.to_string(),
+                                    }
+                                };
+                                failure = Some((code::IO, message));
+                            }
+                        },
+                        None => {}
                     }
                 }
             }
             proto::PUT_END => break,
             _ => {
-                temp.take();
+                sink.take();
                 let _ = send_error(s, id, code::BAD_FRAME, "unexpected frame during put");
                 return Err(ProtoError::BadFrame("unexpected frame during put"));
             }
@@ -616,11 +712,11 @@ fn run_put<S: Read + Write>(
     }
     if let Some((c, m)) = failure {
         // Removed before the refusal, as on every other exit path.
-        temp.take();
+        sink.take();
         return send_error(s, id, c, &m);
     }
     if written != declared {
-        temp.take();
+        sink.take();
         return send_error(
             s,
             id,
@@ -628,15 +724,43 @@ fn run_put<S: Read + Write>(
             &format!("short put: {written} of {declared} bytes"),
         );
     }
-    if let Some(t) = temp {
-        if let Err(e) = t.commit(target) {
-            return send_error(s, id, code::IO, &e.to_string());
+    match sink {
+        Some(Sink::Temp(t)) => {
+            if let Err(e) = t.commit(target) {
+                return send_error(s, id, code::IO, &e.to_string());
+            }
         }
+        #[cfg(target_os = "linux")]
+        Some(Sink::Child(c)) => {
+            if let Err(e) = c.finish() {
+                return send_error(s, id, code::IO, &format!("{}: {e}", begin.path));
+            }
+        }
+        None => {}
     }
     send_ok(s, id, written)
 }
 
-fn run_get<S: Write>(s: &mut S, id: u64, get: GetReq) -> Result<(), ProtoError> {
+fn run_get<S: Write>(s: &mut S, id: u64, get: GetReq, policy: &Policy) -> Result<(), ProtoError> {
+    match policy_creds(policy) {
+        Err(message) => return send_error(s, id, code::BAD_ARG, message),
+        Ok(Some((uid, gid))) => {
+            #[cfg(target_os = "linux")]
+            {
+                let bin = match transfer_bin(policy) {
+                    Ok(bin) => bin,
+                    Err(e) => return send_error(s, id, code::IO, &e.to_string()),
+                };
+                return run_get_as_uid(s, id, get, &bin, policy.exec_home.as_deref(), uid, gid);
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (uid, gid);
+                return send_error(s, id, code::IO, "exec uid/gid is Linux only");
+            }
+        }
+        Ok(None) => {}
+    }
     let path = Path::new(&get.path);
     // Open first, stat the descriptor: a check-then-open follows the path twice, and a guest
     // workload can swap in a FIFO (which blocks `open` forever) or a growing file.
@@ -676,6 +800,73 @@ fn run_get<S: Write>(s: &mut S, id: u64, get: GetReq) -> Result<(), ProtoError> 
                 "peer stopped reading",
             )));
         }
+    }
+    send_ok(s, id, total)
+}
+
+#[cfg(target_os = "linux")]
+fn run_get_as_uid<S: Write>(
+    s: &mut S,
+    id: u64,
+    get: GetReq,
+    bin: &Path,
+    home: Option<&str>,
+    uid: u32,
+    gid: u32,
+) -> Result<(), ProtoError> {
+    let path = Path::new(&get.path);
+    let mut child = match crate::file_child::GetChild::spawn(bin, path, uid, gid, home) {
+        Ok(c) => c,
+        Err(e) => return send_error(s, id, code::IO, &format!("{}: {e}", get.path)),
+    };
+    let header = match child.header() {
+        Ok(h) => h,
+        Err(e) => return send_error(s, id, code::IO, &format!("{}: {e}", get.path)),
+    };
+    match header.kind {
+        0 => {}
+        2 => return send_error(s, id, code::BAD_ARG, "not a regular file"),
+        _ => {
+            let e = io::Error::from_raw_os_error(header.errno);
+            return send_error(s, id, code::IO, &format!("{}: {e}", get.path));
+        }
+    }
+    let mut left = header.len;
+    let mut total = 0u64;
+    let mut buf = vec![0u8; proto::CHUNK];
+    while left > 0 {
+        // A stop aborts the transfer between chunks; dropping the child closes its pipe.
+        if stop::stopped() {
+            return Err(ProtoError::Io(io::Error::other("agent is stopping")));
+        }
+        let want = left.min(buf.len() as u64) as usize;
+        // Fill each frame before sending it: the transfer child writes 8 KiB pieces, and one
+        // frame per pipe read would spend the node's 65,536-frame limit at about 512 MiB.
+        let mut got = 0usize;
+        while got < want {
+            match child.read_data(&mut buf[got..want]) {
+                Ok(0) => break,
+                Ok(n) => got += n,
+                Err(e) => return send_error(s, id, code::IO, &format!("{}: {e}", get.path)),
+            }
+        }
+        if got == 0 {
+            break;
+        }
+        total += got as u64;
+        left -= got as u64;
+        let payload = proto::encode_file_chunk(&buf[..got])?;
+        if proto::write_frame(s, id, proto::FILE_CHUNK, &payload).is_err() {
+            return Err(ProtoError::Io(io::Error::other("peer stopped reading")));
+        }
+    }
+    let status = match child.finish() {
+        Ok(status) => status,
+        Err(e) => return send_error(s, id, code::IO, &format!("{}: {e}", get.path)),
+    };
+    if status != 0 {
+        let e = io::Error::from_raw_os_error(status);
+        return send_error(s, id, code::IO, &format!("{}: {e}", get.path));
     }
     send_ok(s, id, total)
 }

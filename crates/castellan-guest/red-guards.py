@@ -174,7 +174,7 @@ MUTATIONS = [
         "M4 put refuses an unexpected frame kind",
         "src/server.rs",
         "            _ => {\n"
-        "                temp.take();\n"
+        "                sink.take();\n"
         '                let _ = send_error(s, id, code::BAD_FRAME, "unexpected frame during put");\n'
         '                return Err(ProtoError::BadFrame("unexpected frame during put"));\n'
         "            }",
@@ -765,6 +765,66 @@ MUTATIONS = [
         "                            return Ok(());\n"
         "                        }",
         [("stop", "a_stop_ends_a_live_exec_for_a_slow_reader_and_sends_its_frame")],
+        90,
+    ),
+    (
+        "[linux] O6b the exec child drops to the exec uid (setuid)",
+        "src/exec.rs",
+        "    let rc = unsafe { libc::setuid(uid) };",
+        "    let rc = 0;\n    let _ = uid;",
+        [("exec_uid", "exec_uid_cannot_write_cgroup_procs")],
+        90,
+    ),
+    (
+        "[linux] O6b the exec child clears supplementary groups (setgroups)",
+        "src/exec.rs",
+        "    let rc = unsafe { libc::setgroups(0, std::ptr::null()) };",
+        "    let rc = 0;",
+        [("exec_uid", "exec_uid_clears_supplementary_groups")],
+        90,
+    ),
+    (
+        "[linux] O6b the exec child sets PR_SET_NO_NEW_PRIVS",
+        "src/exec.rs",
+        "    let rc = unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) };",
+        "    let rc = 0;",
+        [("exec_uid", "setuid_root_binary_does_not_regain_root")],
+        90,
+    ),
+    (
+        "[linux] O6b --require-exec-uid refuses startup without the flags",
+        "src/bin/castellan-agent.rs",
+        "    if require_exec_uid && exec_uid.is_none() {",
+        "    if false && require_exec_uid && exec_uid.is_none() {",
+        [(
+            "exec_uid",
+            "agent_reports_exec_uid_fallback_and_require_refuses_without_flags",
+        )],
+        60,
+    ),
+    (
+        "[linux] O6b the transfer child drops to the exec uid",
+        "src/file_child.rs",
+        "        cmd.pre_exec(move || crate::exec::drop_exec_uid(uid, gid));",
+        "        cmd.pre_exec(move || {\n            let _ = (uid, gid);\n            Ok(())\n        });",
+        [
+            ("exec_uid", "put_and_get_run_as_the_exec_uid"),
+            ("exec_uid", "get_refuses_a_root_only_file"),
+        ],
+        90,
+    ),
+    (
+        "[linux] O6b the transfer child removes its temp file when aborted",
+        "src/file_child.rs",
+        "    if result.is_err() {\n        let _ = std::fs::remove_file(temp);\n    }",
+        "    if result.is_err() {\n        let _ = temp;\n    }",
+        [
+            (
+                "exec_uid",
+                "a_stop_during_a_put_under_exec_uid_leaves_no_temp_and_owner_is_exec_uid",
+            ),
+            ("stop", "a_stop_during_a_put_removes_the_temporary_file"),
+        ],
         90,
     ),
 ]

@@ -9,6 +9,7 @@
 
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -22,6 +23,8 @@ use castellan_guest::client::{Client, ExecOutcome};
 use castellan_guest::proto::{self, ErrorMsg, ExecExit, ExecReq, ProtoError};
 
 const AGENT: &str = env!("CARGO_BIN_EXE_castellan-agent");
+const EXEC_UID: u32 = 65534;
+const EXEC_GID: u32 = 65534;
 
 /// The init's grace: the agent must be gone inside it (`src/init.rs` `TERM_GRACE`).
 const GRACE: Duration = Duration::from_secs(5);
@@ -135,19 +138,46 @@ fn sh(script: &str) -> Vec<String> {
 
 /// Spawn the real agent serving one connection on `far`, a socketpair end passed as `--fd`.
 fn spawn_agent(far: UnixStream, cgroup_root: Option<&Path>) -> Agent {
+    spawn_agent_as(far, cgroup_root, None)
+}
+
+/// Spawn the agent, optionally as root with `--exec-uid/--exec-gid` using the copied binary at
+/// `bin` (the exec uid must be able to reach and execute it). The uid cases run under
+/// `stop_uid_helper`, which the parent test starts with `sudo -n`.
+fn spawn_agent_as(
+    far: UnixStream,
+    cgroup_root: Option<&Path>,
+    uid: Option<(u32, u32, &Path)>,
+) -> Agent {
     let fd = far.as_raw_fd();
     assert_eq!(
         unsafe { libc::fcntl(fd, libc::F_SETFD, 0) },
         0,
         "cannot clear CLOEXEC on the agent's end of the socketpair"
     );
-    let mut command = Command::new(AGENT);
-    command.arg("--fd").arg(fd.to_string());
-    // The gate exports CASTELLAN_CGROUP_ROOT: only a test that asks for a cgroup uses it.
-    command.env_remove("CASTELLAN_CGROUP_ROOT");
-    if let Some(root) = cgroup_root {
-        command.arg("--cgroup-root").arg(root);
-    }
+    let mut command = match uid {
+        Some((uid, gid, bin)) => {
+            let mut c = Command::new(bin);
+            c.arg("--fd")
+                .arg(fd.to_string())
+                .arg("--exec-uid")
+                .arg(uid.to_string())
+                .arg("--exec-gid")
+                .arg(gid.to_string());
+            c.env_remove("CASTELLAN_CGROUP_ROOT");
+            c
+        }
+        None => {
+            let mut c = Command::new(AGENT);
+            c.arg("--fd").arg(fd.to_string());
+            // The gate exports CASTELLAN_CGROUP_ROOT: only a test that asks for a cgroup uses it.
+            c.env_remove("CASTELLAN_CGROUP_ROOT");
+            if let Some(root) = cgroup_root {
+                c.arg("--cgroup-root").arg(root);
+            }
+            c
+        }
+    };
     // Its own process group: the guard can kill the agent and everything still in that group.
     command.process_group(0);
     let child = command.spawn().expect("spawn castellan-agent");
@@ -388,10 +418,26 @@ fn stop_a_long_exec(cgroup_root: Option<&Path>, dir: &Path) -> (Agent, PathBuf) 
 
 /// Start a put in `dir` and wait for its temporary file. The put is live work: the agent is
 /// parked in the put's request read.
-fn start_put(dir: &Path, with_data: bool) -> (Agent, UnixStream, PathBuf, PathBuf) {
+fn start_put_as(
+    dir: &Path,
+    with_data: bool,
+    uid: Option<(u32, u32)>,
+) -> (Agent, UnixStream, PathBuf, PathBuf) {
     let target = dir.join("payload.bin");
     let (near, far) = UnixStream::pair().unwrap();
-    let agent = spawn_agent(far, None);
+    let agent = match uid {
+        Some((uid, gid)) => {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+            let bin_dir = dir.join("bin");
+            std::fs::create_dir(&bin_dir).unwrap();
+            std::fs::set_permissions(&bin_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let bin = bin_dir.join("castellan-agent");
+            std::fs::copy(AGENT, &bin).expect("copy agent for the exec uid");
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            spawn_agent_as(far, None, Some((uid, gid, &bin)))
+        }
+        None => spawn_agent(far, None),
+    };
     let begin = proto::PutBegin {
         path: target.to_str().unwrap().into(),
         mode: 0o644,
@@ -643,13 +689,10 @@ fn watchdog_tid(pid: i32) -> i32 {
     tids[0]
 }
 
-#[test]
-fn a_stop_during_a_put_removes_the_temporary_file() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = tmpdir("put");
+fn stop_during_put(dir: &Path, uid: Option<(u32, u32)>) {
     // PUT_BEGIN and one PUT_DATA, no PUT_END: the put is in progress, its temporary file is on
     // disk, and the agent waits for the rest of the byte stream.
-    let (mut agent, _near, target, temp) = start_put(&dir, true);
+    let (mut agent, _near, target, temp) = start_put_as(dir, true, uid);
     let stopped = Instant::now();
     unsafe {
         libc::kill(agent.pid, libc::SIGTERM);
@@ -675,6 +718,100 @@ fn a_stop_during_a_put_removes_the_temporary_file() {
         "an aborted put left its temporary file: {}",
         temp.display()
     );
+    let left = temp_files(dir);
+    assert!(
+        left.is_empty(),
+        "a stop during a put left temporary files: {left:?}"
+    );
+}
+
+fn run_stop_uid_helper(mode: &str) {
+    let exe = std::env::current_exe().expect("current test exe");
+    let mut command = Command::new("sudo");
+    command
+        .arg("-n")
+        .arg("/usr/bin/env")
+        .arg(format!("CASTELLAN_STOP_UID_HELPER={mode}"))
+        .arg(exe.to_str().expect("test exe path is UTF-8"))
+        .arg("--exact")
+        .arg("stop_uid_helper")
+        .arg("--nocapture");
+    let mut child = command
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn sudo stop uid helper");
+    let status = wait_exit(&mut child, Duration::from_secs(30))
+        .expect("the uid stop helper did not finish inside 30 s");
+    let mut err = String::new();
+    if let Some(mut stderr) = child.stderr.take() {
+        let _ = stderr.read_to_string(&mut err);
+    }
+    assert!(
+        status.success(),
+        "uid stop helper {mode} failed: {status:?}: {err}"
+    );
+}
+
+#[test]
+fn stop_uid_helper() {
+    let Ok(mode) = std::env::var("CASTELLAN_STOP_UID_HELPER") else {
+        return;
+    };
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    match mode.as_str() {
+        "put" => {
+            let dir = tmpdir("put-uid");
+            stop_during_put(&dir, Some((EXEC_UID, EXEC_GID)));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        "parked" => {
+            let dir = tmpdir("parked-uid");
+            stop_parked_in_request_read(&dir, Some((EXEC_UID, EXEC_GID)));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        "owner" => stop_put_owner_check(),
+        other => panic!("unknown stop uid helper mode {other}"),
+    }
+}
+
+#[test]
+fn a_stop_during_a_put_removes_the_temporary_file() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tmpdir("put");
+    stop_during_put(&dir, None);
+    let _ = std::fs::remove_dir_all(&dir);
+    run_stop_uid_helper("put");
+}
+
+fn stop_put_owner_check() {
+    let dir = tmpdir("put-uid-owner");
+    let (mut agent, _near, target, temp) = start_put_as(&dir, true, Some((EXEC_UID, EXEC_GID)));
+    let meta = std::fs::metadata(&temp).expect("stat the temp file");
+    assert_eq!(
+        meta.uid(),
+        EXEC_UID,
+        "the temp file must be owned by the exec uid"
+    );
+    assert_eq!(
+        meta.gid(),
+        EXEC_GID,
+        "the temp file must be owned by the exec gid"
+    );
+    let stopped = Instant::now();
+    unsafe {
+        libc::kill(agent.pid, libc::SIGTERM);
+    }
+    let status = wait_exit(&mut agent.child, GRACE)
+        .expect("an agent in the middle of a put did not exit inside the grace");
+    assert_eq!(status.code(), Some(0), "the agent exited with {status:?}");
+    assert!(
+        stopped.elapsed() < GRACE,
+        "the agent took {:?} to exit after the stop during a put",
+        stopped.elapsed()
+    );
+    assert!(!target.exists(), "an aborted put left the final file");
+    assert!(!temp.exists(), "an aborted put left its temp file");
     let left = temp_files(&dir);
     assert!(
         left.is_empty(),
@@ -684,12 +821,15 @@ fn a_stop_during_a_put_removes_the_temporary_file() {
 }
 
 #[test]
-fn a_stop_ends_an_agent_parked_in_a_request_read() {
+fn a_stop_during_a_put_under_exec_uid_leaves_no_temp_and_owner_is_exec_uid() {
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = tmpdir("parked");
+    run_stop_uid_helper("owner");
+}
+
+fn stop_parked_in_request_read(dir: &Path, uid: Option<(u32, u32)>) {
     // PUT_BEGIN and nothing more: the put is live and the agent is parked in its request read, so
     // the watchdog is waiting for the put rather than exiting on its own.
-    let (mut agent, _near, target, temp) = start_put(&dir, false);
+    let (mut agent, _near, target, temp) = start_put_as(dir, false, uid);
     let stopped = Instant::now();
     unsafe {
         libc::kill(agent.pid, libc::SIGTERM);
@@ -712,7 +852,15 @@ fn a_stop_ends_an_agent_parked_in_a_request_read() {
         "an aborted put left its temporary file: {}",
         temp.display()
     );
+}
+
+#[test]
+fn a_stop_ends_an_agent_parked_in_a_request_read() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tmpdir("parked");
+    stop_parked_in_request_read(&dir, None);
     let _ = std::fs::remove_dir_all(&dir);
+    run_stop_uid_helper("parked");
 }
 
 #[test]
