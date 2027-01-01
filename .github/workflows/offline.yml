@@ -76,3 +76,152 @@ jobs:
             ${{ runner.temp }}/red-guest.log
           if-no-files-found: error
           retention-days: 14
+
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      boot: ${{ steps.paths.outputs.boot }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: paths
+        name: Paths the boot gate covers
+        run: |
+          base="${{ github.event.pull_request.base.sha }}"
+          git fetch --no-tags origin "$base"
+          files="$(git diff --name-only "$base"...HEAD)"
+          echo "$files"
+          if echo "$files" | grep -qE '^(\.github/workflows/offline\.yml|crates/castellan-guest/|crates/castellan-image/|crates/castellan-microvm/)'; then
+            echo "boot=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "boot=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  boot:
+    name: verify (boot)
+    needs: changes
+    if: needs.changes.outputs.boot == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Make /dev/kvm writable
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          if [ ! -w /dev/kvm ]; then
+            echo "FAIL: /dev/kvm is missing or not writable"
+            exit 1
+          fi
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq squashfs-tools e2fsprogs
+      - name: Download pinned artefacts
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/boot"
+          mkdir -p "$d/pins" "$d/tree"
+          curl -fsSL -o "$d/pins/ubuntu-24.04.squashfs" \
+            https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261118-6d7cfa9c6b53-0/x86_64/ubuntu-24.04.squashfs
+          curl -fsSL -o "$d/pins/vmlinux-6.1.188" \
+            https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261118-6d7cfa9c6b53-0/x86_64/vmlinux-6.1.188
+          curl -fsSL -o "$d/pins/firecracker-v1.18.0-x86_64.tgz" \
+            https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-x86_64.tgz
+          check() {
+            local got
+            got="$(sha256sum "$1" | awk '{print $1}')"
+            if [ "$got" != "$2" ]; then
+              echo "FAIL: digest mismatch for $1: $got != $2"
+              exit 1
+            fi
+          }
+          check "$d/pins/ubuntu-24.04.squashfs" 3b142d0a524a6f85c1c3ffad5fe03af2f05e9d12c058126a3336b9db5fb6578d
+          check "$d/pins/vmlinux-6.1.188" c7f899cbd24b856bca2a6db1736a48f90b4fe1f75cd3f53e775f36d8e8b00a40
+          check "$d/pins/firecracker-v1.18.0-x86_64.tgz" 1ac8eec866dd5eea14efecf6323e22b23eea24054545338a5b34bc5bca6623cd
+          test "$(stat -c%s "$d/pins/ubuntu-24.04.squashfs")" = 98885632
+          test "$(stat -c%s "$d/pins/vmlinux-6.1.188")" = 45188080
+          tar -xzf "$d/pins/firecracker-v1.18.0-x86_64.tgz" -C "$d/pins"
+          install -m 0755 "$d/pins/release-v1.18.0-x86_64/firecracker-v1.18.0-x86_64" "$d/firecracker"
+          "$d/firecracker" --version
+      - name: Assemble the unmodified base rootfs
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/boot"
+          fakeroot -- sh -ec "
+            unsquashfs -no-xattrs -d '$d/tree' '$d/pins/ubuntu-24.04.squashfs' >/dev/null
+            truncate -s 2048M '$d/root.raw'
+            mke2fs -q -t ext4 -d '$d/tree' -F '$d/root.raw'
+          "
+          ls -l "$d/root.raw"
+      - name: Boot Firecracker inside the chroot
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/boot"
+          root="$d/chroot/firecracker/iso-1/root"
+          mkdir -p "$root/dev"
+          cp "$d/pins/vmlinux-6.1.188" "$root/vmlinux"
+          cp "$d/root.raw" "$root/root.raw"
+          install -m 0755 "$d/firecracker" "$root/firecracker"
+          cat > "$root/config.json" <<'JSON'
+          {
+            "boot-source": {
+              "boot_args": "console=ttyS0 reboot=k panic=1",
+              "kernel_image_path": "/vmlinux"
+            },
+            "drives": [
+              {
+                "drive_id": "rootfs",
+                "is_read_only": false,
+                "is_root_device": true,
+                "path_on_host": "/root.raw"
+              }
+            ],
+            "machine-config": {
+              "mem_size_mib": 1024,
+              "vcpu_count": 2
+            },
+            "vsock": {
+              "guest_cid": 3,
+              "uds_path": "/vsock-iso-1.sock"
+            }
+          }
+          JSON
+          sudo mknod "$root/dev/kvm" c 10 232
+          sudo chmod 0666 "$root/dev/kvm"
+          sudo chroot "$root" /firecracker --no-api --config-file /config.json \
+            > "$d/console.log" 2> "$d/firecracker.log" &
+          fc=$!
+          ok=0
+          for _ in $(seq 1 90); do
+            if grep -q 'systemd\[1\]' "$d/console.log" 2>/dev/null; then ok=1; break; fi
+            if ! kill -0 "$fc" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          sudo pkill -9 -x firecracker || true
+          kill "$fc" 2>/dev/null || true
+          wait "$fc" 2>/dev/null || true
+          echo "--- console tail ---"
+          tail -40 "$d/console.log" || true
+          echo "--- firecracker log tail ---"
+          tail -40 "$d/firecracker.log" || true
+          if [ "$ok" != 1 ]; then
+            echo "FAIL: the console never showed systemd[1]"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: boot-${{ github.event.pull_request.head.sha }}
+          path: |
+            ${{ runner.temp }}/boot/console.log
+            ${{ runner.temp }}/boot/firecracker.log
+          if-no-files-found: warn
+          retention-days: 14
