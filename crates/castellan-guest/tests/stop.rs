@@ -807,24 +807,22 @@ fn a_stop_before_put_end_aborts_the_put() {
     run_stop_uid_helper("gap");
 }
 
-fn agent_is_stopped(pid: i32) -> bool {
-    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-        return false;
-    };
+fn agent_state(pid: i32) -> Option<char> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     stat.rsplit_once(')')
         .and_then(|(_, rest)| rest.split_whitespace().next())
-        == Some("T")
+        .and_then(|state| state.chars().next())
 }
 
-fn wait_stopped(pid: i32) {
+fn wait_agent_state(pid: i32, state: char, what: &str) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        if agent_is_stopped(pid) {
+        if agent_state(pid) == Some(state) {
             return;
         }
         assert!(
             Instant::now() < deadline,
-            "agent pid {pid} did not enter the stopped state"
+            "agent pid {pid} did not enter the {what} state"
         );
         thread::sleep(Duration::from_millis(5));
     }
@@ -832,6 +830,8 @@ fn wait_stopped(pid: i32) {
 
 fn stop_before_put_end(dir: &Path, uid: Option<(u32, u32)>) {
     let (mut agent, mut near, target, temp) = start_put_data(dir, uid, &[b'x'; 64]);
+    // The temp file at its full declared size proves the agent has forwarded every PUT_DATA
+    // frame and is parked in its request read.
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let len = std::fs::metadata(&temp).map(|m| m.len()).unwrap_or(0);
@@ -844,16 +844,23 @@ fn stop_before_put_end(dir: &Path, uid: Option<(u32, u32)>) {
         );
         thread::sleep(Duration::from_millis(10));
     }
-    // Let the agent finish the last frame and park in its request read; then hold it there while
-    // the stop and PUT_END arrive, so the recheck after the loop is always the one that runs.
-    thread::sleep(Duration::from_millis(200));
+    // Force the order: wait until the agent is sleeping in its request read, then freeze it,
+    // queue SIGTERM on the main thread and the whole PUT_END frame, and only then resume it.
+    // The main thread's tid equals the pid; the handler runs on it before any of its user code,
+    // so the stop flag is set before the PUT_END read and the post-loop recheck is what decides
+    // between abort and commit.
+    wait_agent_state(agent.pid, 'S', "sleeping");
     unsafe {
         libc::kill(agent.pid, libc::SIGSTOP);
     }
-    wait_stopped(agent.pid);
-    unsafe {
-        libc::kill(agent.pid, libc::SIGTERM);
-    }
+    wait_agent_state(agent.pid, 'T', "stopped");
+    let rc = unsafe { libc::tgkill(agent.pid, agent.pid, libc::SIGTERM) };
+    assert_eq!(
+        rc,
+        0,
+        "tgkill SIGTERM to the main thread: {}",
+        io::Error::last_os_error()
+    );
     proto::write_frame(&mut near, 1, proto::PUT_END, &[]).expect("send PUT_END after SIGTERM");
     unsafe {
         libc::kill(agent.pid, libc::SIGCONT);
