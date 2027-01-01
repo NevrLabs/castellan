@@ -274,7 +274,7 @@ fn main() {
     }
 }
 
-/// After a stop the watchdog ends the process (`process::exit(0)`); the main thread only waits
+/// After a stop the watchdog ends the process (`libc::_exit(0)`); the main thread only waits
 /// for it, so the exit path stays in one place.
 #[cfg(target_os = "linux")]
 fn wait_for_watchdog() -> ! {

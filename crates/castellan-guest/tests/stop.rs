@@ -722,6 +722,8 @@ fn a_queued_request_after_a_stop_is_refused() {
     let leader_file = dir.join("leader.pid");
     let script = format!("echo $$ > {}; exec sleep 300", leader_file.display());
     let (near, far) = UnixStream::pair().unwrap();
+    // Bound every read on the node: a broken watchdog fails the test instead of hanging it.
+    near.set_read_timeout(Some(GRACE)).unwrap();
     let mut agent = spawn_agent(far, None);
     let mut node = &near;
     let exec = ExecReq {

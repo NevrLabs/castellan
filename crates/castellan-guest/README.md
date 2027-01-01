@@ -255,8 +255,8 @@ watchdog is the 4 s backstop for whatever the main thread cannot finish.
   removes its temporary file when its byte stream ends before the final frame, so a stop leaves
   **no file at the final path and no `.castellan-tmp-*` file** behind. A stop that arrives after
   the rename but before the reply leaves the new file in place, unacknowledged: the node never
-  gets its `put_ok` and must treat the file as present-but-unconfirmed. `get` and the hooks stop
-  mid-reply.
+  gets its `put_ok` and must treat the file as present-but-unconfirmed. A `get` is aborted between
+  chunks (the node sees the connection close, not the rest of the file); a running hook finishes.
 - **The agent exits with status 0** after a stop.
 
 `castellan-agent --fd N` is the test seam: it serves one connection on an inherited Unix stream

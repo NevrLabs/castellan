@@ -288,6 +288,12 @@ pub fn serve<S: Read + Write + ReplyTimeout, H: GuestHooks>(
         limit: None,
     };
     let s = &mut reply;
+    // One live-work mark for the whole connection, taken before any stop check: the watchdog does
+    // not end the process while a request is in flight, so a refusal or an exec's last frame still
+    // goes out, and a stop that lands between a request's read and its dispatch cannot slip past
+    // (ADR 0016, decision 1). An idle agent still exits at once: its read wakes on the stop and
+    // `serve` returns, which drops the mark.
+    let _live = stop::live();
     let mut last = 0u64;
     loop {
         let frame = match proto::read_frame(s, policy.max_frame) {
@@ -314,11 +320,6 @@ pub fn serve<S: Read + Write + ReplyTimeout, H: GuestHooks>(
             continue;
         }
         last = frame.id;
-        // One live-work mark for the whole request, taken before the stop check: the watchdog does
-        // not end the process while a request is in flight, so the refusal or the exec's last
-        // frame still goes out, and a stop that lands between the two cannot slip past (ADR 0016,
-        // decision 1).
-        let _live = stop::live();
         if stop::stopped() {
             // A stop refuses every request, not only an exec: the existing `IO` code, then close.
             let _ = send_error(s, frame.id, code::IO, "agent is stopping");
@@ -659,6 +660,10 @@ fn run_get<S: Write>(s: &mut S, id: u64, get: GetReq) -> Result<(), ProtoError> 
     let mut buf = vec![0u8; proto::CHUNK];
     let mut total = 0u64;
     loop {
+        // A stop aborts the transfer between chunks, as it aborts a put (ADR 0016, decision 1).
+        if stop::stopped() {
+            return Err(ProtoError::Io(std::io::Error::other("agent is stopping")));
+        }
         let n = match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => n,
