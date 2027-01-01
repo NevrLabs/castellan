@@ -38,8 +38,8 @@ Two gaps block that boot today:
 
 ## Decision
 
-Supervisor decisions, taken under the owner's standing delegation of 2027-01-01 ("stop asking for
-my decisions unless it's actually blocking"); the owner has not ruled on them.
+Supervisor decisions, taken under the owner's standing delegation of 2027-01-01; the owner has not
+ruled on them.
 
 1. **A boot gate runs on the hosted runner, as a required check on every PR that touches the guest,
    the image or the microVM crate.** It runs on `ubuntu-24.04` (x64 only; the ARM labels have no
