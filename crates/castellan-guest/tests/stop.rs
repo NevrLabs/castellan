@@ -846,16 +846,21 @@ fn stop_before_put_end(dir: &Path, uid: Option<(u32, u32)>) {
         );
         thread::sleep(Duration::from_millis(10));
     }
-    // Force the order: hold the agent stopped while SIGTERM is queued, resume it so the stop is
-    // taken first, and only then send PUT_END. The agent cannot read PUT_END before the stop is
-    // set, so the post-loop recheck is what decides between abort and commit.
+    // Force the order: hold the agent stopped while SIGTERM is queued on the main thread, resume
+    // it so the stop is taken first, and only then send PUT_END. The main thread's tid equals the
+    // pid; the handler runs on it before any of its user code, so the stop flag is set before the
+    // PUT_END read and the post-loop recheck is what decides between abort and commit.
     unsafe {
         libc::kill(agent.pid, libc::SIGSTOP);
     }
     wait_stopped(agent.pid);
-    unsafe {
-        libc::kill(agent.pid, libc::SIGTERM);
-    }
+    let rc = unsafe { libc::tgkill(agent.pid, agent.pid, libc::SIGTERM) };
+    assert_eq!(
+        rc,
+        0,
+        "tgkill SIGTERM to the main thread: {}",
+        io::Error::last_os_error()
+    );
     unsafe {
         libc::kill(agent.pid, libc::SIGCONT);
     }
