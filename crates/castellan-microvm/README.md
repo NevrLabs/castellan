@@ -303,7 +303,7 @@ shared again or a foreign pair is treated as this isolate's.
 
 ## Hosted boot (L8h, ADR 0017)
 
-Run [53168157276](https://github.com/NevrLabs/castellan/actions/runs/53168157276) fed the config
+Run [53171333225](https://github.com/NevrLabs/castellan/actions/runs/53171333225) fed the config
 this crate generates to `firecracker --config-file` inside the chroot `launch::LaunchSpec` names,
 on GitHub-hosted `ubuntu-24.04` with KVM. The derived image booted with `init=/init` (pinned kernel
 `6.1.188+`), `castellan-init` was PID 1, execs ran as uid 1000 in their own cgroup, a real vsock
@@ -318,9 +318,9 @@ attestation or stalled-peer behaviour on the stop port.
 
 ## What is *not* proven here
 
-- **Nothing has run on Linux.** A1's "one full Linux test run" is still open (BUILD-MAP L1); the
-  gate host is macOS, so every `cfg(target_os = "linux")` test — including the guest crate's
-  `MSG_DONTWAIT` deadline test and its mutation — has never executed.
+- **No run on the live host.** The crate's Linux tests run on the hosted gate, and the hosted
+  boot (L8h) boots the shipped musl binaries; A1's "one full test run" on the live host is still
+  open (BUILD-MAP L1).
 - **No real jailer.** The argv is built, checked against the v1.18 parser and refused-on, never
   executed (L2).
 - **No real Firecracker in this crate's own gate.** The hosted boot gate feeds the generated config
