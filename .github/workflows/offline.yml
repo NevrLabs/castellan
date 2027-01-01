@@ -167,8 +167,8 @@ jobs:
           rustup target add x86_64-unknown-linux-musl
           (cd crates/castellan-guest && cargo build --locked --release --target x86_64-unknown-linux-musl)
           (cd crates/castellan-image && cargo build --locked --release --bin castellan-assemble)
-          musl="crates/castellan-guest/target/x86_64-unknown-linux-musl/release"
-          crates/castellan-image/target/release/castellan-assemble \
+          musl="$PWD/crates/castellan-guest/target/x86_64-unknown-linux-musl/release"
+          "$PWD/crates/castellan-image/target/release/castellan-assemble" \
             --squashfs "$d/pins/ubuntu-24.04.squashfs" \
             --init "$musl/castellan-init" \
             --agent "$musl/castellan-agent" \
