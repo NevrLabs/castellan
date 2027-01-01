@@ -229,10 +229,17 @@ watchdog is the 4 s backstop for whatever the main thread cannot finish.
 
 - **A live exec** is ended the way its own deadline ends it: `cgroup.kill` where there is a cgroup,
   the process-group kill plus the `/proc` sweep where there is not, then the reap and the bounded
-  drain. The stop is checked between chunks and after every forwarded chunk, so a node reading a
-  few KiB/s cannot hold the exec past the grace. Its frame still goes out: the node that is
-  reading receives `EXEC_EXIT` with `signal: 9` (the child was `SIGKILL`ed), `code: null`,
+  drain. The stop is checked between chunks and after every forwarded chunk, so a slow node (the
+  test reads at 64 KiB/s) cannot hold the exec past the grace. Its frame still goes out: the node
+  that is reading receives `EXEC_EXIT` with `signal: 9` (the child was `SIGKILL`ed), `code: null`,
   `timed_out: false`. A stalled node gets nothing.
+- **A node must drain the last frame**: after the signal the reply write limit is the signal plus
+  3 s, so the node gets the final `EXEC_EXIT` only if it drains what is already queued in the
+  socket send buffer plus the chunk in hand inside that cap — the agent forwards 8 KiB per chunk
+  (`READ_BUF`), the test's socket holds 16 KiB (32 KiB as the kernel reports it), so about 40 KiB,
+  roughly 14 KiB/s. A slower node sees the connection close at 4 s with no frame, which is the
+  ADR's node that is not reading. The slow-reader test reads at 64 KiB/s (16 KiB every 250 ms):
+  inside the promise, and still slow enough that a full pump pass of 512 KiB takes 8 s.
 - **Every new request is refused**: a request read after a stop gets an `ERROR` frame with the
   existing code `IO` ("agent is stopping") and the connection closes; no new wire code. When the
   agent is idle the exit wins the race and the node just sees the connection close.
@@ -330,7 +337,7 @@ write timeout, cut the exec reply limit to the deadline alone, and remove the ba
 wait. Five break the agent's stop: the `SIGTERM`/`SIGINT` handler install, the 3 s stop write
 limit (the blocked-write test exits inside signal + 3.6 s, so the watchdog's 4 s does not cover
 for it), the stop check between chunks in `drive`, the stop check after each forwarded chunk in
-the pump (the slow-reader test: a node reading a few KiB/s), and the watchdog that exits the
+the pump (the slow-reader test: a node reading 64 KiB/s), and the watchdog that exits the
 process (named to the idle test and to the 4 s test, where the main thread has nothing to finish).
 A stop during a put is proven by `m4` above. The `[cgroup]` mutations remove the
 `cgroup.kill` write (also on the stop path), the child's move into the exec cgroup, the repeat kill

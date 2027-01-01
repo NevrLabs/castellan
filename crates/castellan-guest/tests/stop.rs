@@ -257,19 +257,28 @@ fn shrink_send_buffer(s: &UnixStream) {
     assert_eq!(rc, 0, "cannot shrink the send buffer");
 }
 
-/// A node that reads slowly: at most `chunk` bytes per `every`, so the agent's reply writes block
-/// on a full socket while the exec is still running.
+/// A node that reads at `chunk` bytes per `every`, charged by the bytes read so a 4-byte frame
+/// header costs almost nothing: slow against the exec's firehose, so the agent's reply writes
+/// block on a full socket, and fast enough to drain the last frame inside the stop's 3 s write
+/// cap (16 KiB per 250 ms is 64 KiB/s; the pending buffer plus the chunk in hand is about 40 KiB).
 struct Slow {
     inner: UnixStream,
     every: Duration,
     chunk: usize,
+    due: Instant,
 }
 
 impl Read for Slow {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        thread::sleep(self.every);
+        let now = Instant::now();
+        if now < self.due {
+            thread::sleep(self.due - now);
+        }
         let n = buf.len().min(self.chunk);
-        self.inner.read(&mut buf[..n])
+        let got = self.inner.read(&mut buf[..n])?;
+        let share = self.every * got as u32 / self.chunk as u32;
+        self.due = Instant::now() + share;
+        Ok(got)
     }
 }
 
@@ -279,7 +288,8 @@ fn slow_exec(near: UnixStream, first: mpsc::Sender<()>) -> Result<ExecExit, Stri
     let mut slow = Slow {
         inner: near,
         every: Duration::from_millis(250),
-        chunk: 4096,
+        chunk: 16 * 1024,
+        due: Instant::now(),
     };
     let mut saw = false;
     loop {
@@ -507,6 +517,10 @@ fn a_stop_ends_a_live_exec_for_a_slow_reader_and_sends_its_frame() {
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tmpdir("slow-reader");
     let (near, far) = UnixStream::pair().unwrap();
+    // A 16 KiB send buffer (32 KiB as the kernel reports it): the firehose fills it at once and
+    // the agent blocks in a reply write. The node reads at 64 KiB/s (`Slow`), so the buffer plus
+    // the 8 KiB chunk in hand (about 40 KiB) drains well inside the stop's 3 s write cap, while a
+    // full pump pass of 512 KiB would take 8 s, past the 4 s bound.
     shrink_send_buffer(&far);
     let mut agent = spawn_agent(far, None);
     let req = ExecReq {
