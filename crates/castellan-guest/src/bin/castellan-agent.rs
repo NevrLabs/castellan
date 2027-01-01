@@ -4,6 +4,7 @@
 //! castellan-agent [--port N] [--fd N]
 //!                 [--machine-id-path PATH --agent-identity-path PATH]
 //!                 [--cgroup-root PATH] [--require-cgroup]
+//!                 [--exec-uid UID --exec-gid GID] [--require-exec-uid]
 //! ```
 //!
 //! Environment equivalents: `CASTELLAN_GUEST_PORT` (default `1024`), `CASTELLAN_MACHINE_ID_PATH`,
@@ -27,9 +28,17 @@
 //! below the mount, never the mount itself, which has no `cgroup.kill`. With `--require-cgroup`
 //! a root that fails the startup checks stops the agent instead of falling back to the `/proc`
 //! sweep.
+//!
+//! With `--exec-uid UID --exec-gid GID` every exec drops to that uid and gid before `exec`
+//! (ADR 0016); `--require-exec-uid` stops the agent (exit 2) at startup without them. Without the
+//! flags execs run as the agent and startup says so.
 
 #[cfg(target_os = "linux")]
 fn main() {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv.first().map(String::as_str) == Some("--transfer") {
+        std::process::exit(castellan_guest::file_child::transfer_main(&argv[1..]));
+    }
     use castellan_guest::proto::QuiesceAction;
     use castellan_guest::server::{FileIdentityHooks, GuestHooks, Policy, Refusal, Unwired, serve};
     use castellan_guest::stop;
@@ -73,7 +82,10 @@ fn main() {
         .map(PathBuf::from);
     let mut require_cgroup = false;
     let mut conn_fd: Option<i32> = None;
-    let mut args = std::env::args().skip(1);
+    let mut exec_uid: Option<u32> = None;
+    let mut exec_gid: Option<u32> = None;
+    let mut require_exec_uid = false;
+    let mut args = argv.into_iter();
     while let Some(arg) = args.next() {
         if arg == "--port" {
             match args.next().and_then(|p| p.parse::<u32>().ok()) {
@@ -117,6 +129,24 @@ fn main() {
             }
         } else if arg == "--require-cgroup" {
             require_cgroup = true;
+        } else if arg == "--exec-uid" {
+            match args.next().and_then(|v| v.parse::<u32>().ok()) {
+                Some(uid) => exec_uid = Some(uid),
+                None => {
+                    eprintln!("castellan-agent: --exec-uid needs a numeric uid");
+                    std::process::exit(2);
+                }
+            }
+        } else if arg == "--exec-gid" {
+            match args.next().and_then(|v| v.parse::<u32>().ok()) {
+                Some(gid) => exec_gid = Some(gid),
+                None => {
+                    eprintln!("castellan-agent: --exec-gid needs a numeric gid");
+                    std::process::exit(2);
+                }
+            }
+        } else if arg == "--require-exec-uid" {
+            require_exec_uid = true;
         } else {
             eprintln!("castellan-agent: unknown argument {arg:?}");
             std::process::exit(2);
@@ -129,6 +159,78 @@ fn main() {
     }
     if let Err(e) = stop::start_watchdog() {
         eprintln!("castellan-agent: no stop watchdog ({e}); a stop will not end the process");
+    }
+
+    if exec_uid.is_some() != exec_gid.is_some() {
+        eprintln!("castellan-agent: --exec-uid and --exec-gid must be set together");
+        std::process::exit(2);
+    }
+    if exec_uid == Some(0) || exec_gid == Some(0) {
+        eprintln!("castellan-agent: --exec-uid and --exec-gid must not be 0");
+        std::process::exit(2);
+    }
+    let agent_uid = unsafe { libc::getuid() };
+    let agent_gid = unsafe { libc::getgid() };
+    let agent_euid = unsafe { libc::geteuid() };
+    if let Some(uid) = exec_uid {
+        if uid == agent_uid {
+            eprintln!(
+                "castellan-agent: --exec-uid must differ from the agent's own uid {agent_uid}"
+            );
+            std::process::exit(2);
+        }
+    }
+    if let Some(gid) = exec_gid {
+        if gid == agent_gid {
+            eprintln!(
+                "castellan-agent: --exec-gid must differ from the agent's own gid {agent_gid}"
+            );
+            std::process::exit(2);
+        }
+    }
+    if exec_uid.is_some() && agent_euid != 0 {
+        eprintln!(
+            "castellan-agent: --exec-uid/--exec-gid need the agent to run as uid 0 (effective uid {agent_euid})"
+        );
+        std::process::exit(1);
+    }
+    if require_exec_uid && exec_uid.is_none() {
+        eprintln!("castellan-agent: --require-exec-uid needs --exec-uid and --exec-gid");
+        std::process::exit(2);
+    }
+    let mut exec_home: Option<String> = None;
+    if let (Some(uid), Some(gid)) = (exec_uid, exec_gid) {
+        match castellan_guest::exec::exec_home(uid) {
+            Ok(home) => exec_home = Some(home),
+            Err(e) => {
+                eprintln!("castellan-agent: exec uid {uid} has no passwd entry or empty home: {e}");
+                std::process::exit(1);
+            }
+        }
+        if let Err(e) = castellan_guest::exec::check_exec_uid(uid, gid) {
+            eprintln!("castellan-agent: exec uid/gid {uid}:{gid} cannot be used: {e}");
+            std::process::exit(1);
+        }
+        let exe = match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(e) => {
+                eprintln!("castellan-agent: cannot resolve own binary for the transfer probe: {e}");
+                std::process::exit(1);
+            }
+        };
+        if let Err(e) = castellan_guest::exec::check_transfer_bin(&exe, uid, gid) {
+            eprintln!(
+                "castellan-agent: exec uid {uid} cannot run transfer binary {}: {e}",
+                exe.display()
+            );
+            std::process::exit(1);
+        }
+        eprintln!(
+            "castellan-agent: execs run as uid {uid} gid {gid} home {}",
+            exec_home.as_deref().unwrap_or("")
+        );
+    } else {
+        eprintln!("castellan-agent: no exec uid/gid; execs run as the agent");
     }
 
     let hooks = match (machine_id_path, agent_identity_path) {
@@ -161,6 +263,9 @@ fn main() {
 
     let mut policy = Policy {
         require_cgroup,
+        exec_uid,
+        exec_gid,
+        exec_home,
         ..Policy::default()
     };
     if let Some(root) = cgroup_root {

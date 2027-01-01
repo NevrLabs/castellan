@@ -49,6 +49,11 @@ pub struct Spec {
     pub deadline: Duration,
     pub stdout_cap: usize,
     pub stderr_cap: usize,
+    /// Dedicated unprivileged uid/gid for the child (O6b, ADR 0016). Both or neither.
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
+    /// The exec uid's passwd home; with an exec uid configured the agent sets HOME to it.
+    pub home: Option<String>,
 }
 
 /// What the child did.
@@ -274,6 +279,16 @@ where
     if spec.argv.is_empty() || spec.argv[0].is_empty() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty argv"));
     }
+    let creds = match (spec.uid, spec.gid) {
+        (Some(uid), Some(gid)) => Some((uid, gid)),
+        (None, None) => None,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "exec uid and gid must be set together",
+            ));
+        }
+    };
     let mut cmd = Command::new(&spec.argv[0]);
     cmd.args(&spec.argv[1..]);
     // A guest exec gets the environment it asked for, not whatever the agent inherited.
@@ -287,43 +302,72 @@ where
     for (k, v) in &spec.env {
         cmd.env(k, v);
     }
-    if let Some(dir) = &spec.cwd {
-        cmd.current_dir(dir);
+    if let Some(home) = &spec.home {
+        cmd.env("HOME", home);
     }
+    let cwd = match &spec.cwd {
+        Some(dir) => Some(
+            CString::new(dir.as_bytes())
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "cwd contains NUL"))?,
+        ),
+        None => None,
+    };
     // Created before the fork and removed on every exit path, including a failed spawn.
     let exec_cgroup = match cgroup {
         Some(base) => Some(base.exec_dir()?),
         None => None,
     };
-    if let Some(cg) = &exec_cgroup {
-        let procs = cg.procs()?;
-        // The child joins the exec cgroup itself, before `exec`. No untrusted code runs between
-        // the move and `exec`, so every descendant inherits the cgroup. `cgroup.procs` takes a
-        // numeric pid only (`self` is EINVAL). Only `open`, `getpid`, `write` and `close` after
-        // the fork, with a stack buffer and nothing allocated: async-signal-safe.
+    let procs = match &exec_cgroup {
+        Some(cg) => Some(cg.procs()?),
+        None => None,
+    };
+    if procs.is_some() || creds.is_some() || cwd.is_some() {
+        // The child joins the exec cgroup first, while it still has the agent's privileges, then
+        // drops: clear supplementary groups, setgid, setuid, enters its working directory as the
+        // exec uid, then NO_NEW_PRIVS so a setuid binary in the guest cannot regain privilege.
+        // Only async-signal-safe calls after the fork; any failure fails the spawn, so nothing
+        // runs.
         unsafe {
             cmd.pre_exec(move || {
-                let fd = libc::open(procs.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
-                if fd < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                let mut buf = [0u8; 12];
-                let mut end = buf.len();
-                let mut pid = libc::getpid() as u32;
-                loop {
-                    end -= 1;
-                    buf[end] = b'0' + (pid % 10) as u8;
-                    pid /= 10;
-                    if pid == 0 {
-                        break;
+                if let Some(procs) = &procs {
+                    let fd = libc::open(procs.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+                    if fd < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    let mut buf = [0u8; 12];
+                    let mut end = buf.len();
+                    let mut pid = libc::getpid() as u32;
+                    loop {
+                        end -= 1;
+                        buf[end] = b'0' + (pid % 10) as u8;
+                        pid /= 10;
+                        if pid == 0 {
+                            break;
+                        }
+                    }
+                    let (ptr, len) = (buf[end..].as_ptr(), buf.len() - end);
+                    let rc = libc::write(fd, ptr.cast::<libc::c_void>(), len);
+                    let err = io::Error::last_os_error();
+                    libc::close(fd);
+                    if rc < 0 {
+                        return Err(err);
                     }
                 }
-                let (ptr, len) = (buf[end..].as_ptr(), buf.len() - end);
-                let rc = libc::write(fd, ptr.cast::<libc::c_void>(), len);
-                let err = io::Error::last_os_error();
-                libc::close(fd);
-                if rc < 0 {
-                    return Err(err);
+                if let Some((uid, gid)) = creds {
+                    // The output pipes are created by root with mode 0600; hand fds 1 and 2 to the
+                    // exec uid so `echo x > /dev/stdout` and `/dev/stderr` work after the drop.
+                    if libc::fchown(1, uid, gid) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if libc::fchown(2, uid, gid) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    drop_exec_uid_at(uid, gid, cwd.as_deref())?;
+                } else if let Some(cwd) = &cwd {
+                    let rc = libc::chdir(cwd.as_ptr());
+                    if rc != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
                 }
                 Ok(())
             });
@@ -531,7 +575,7 @@ impl<P: Read + AsRawFd> Pipe<P> {
     }
 }
 
-fn set_nonblocking(fd: RawFd) -> io::Result<()> {
+pub(crate) fn set_nonblocking(fd: RawFd) -> io::Result<()> {
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     if flags < 0 {
         return Err(io::Error::last_os_error());
@@ -540,6 +584,189 @@ fn set_nonblocking(fd: RawFd) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// Drop the child to its exec uid/gid (O6b, ADR 0016). Called in the `pre_exec` hook and in the
+/// transfer children, so only async-signal-safe libc calls: no allocation.
+/// `setgroups` and `setgid` both precede `setuid`; the working directory is entered as the exec
+/// uid; `NO_NEW_PRIVS` follows so a setuid binary cannot regain root. Any failure fails the
+/// operation and nothing runs.
+#[cfg(target_os = "linux")]
+pub(crate) fn drop_exec_uid_raw(uid: u32, gid: u32) -> libc::c_int {
+    drop_exec_uid_raw_at(uid, gid, None)
+}
+
+#[cfg(target_os = "linux")]
+fn drop_exec_uid_raw_at(uid: u32, gid: u32, cwd: Option<&std::ffi::CStr>) -> libc::c_int {
+    let rc = unsafe { libc::setgroups(0, std::ptr::null()) };
+    if rc != 0 {
+        return errno();
+    }
+    let rc = unsafe { libc::setgid(gid) };
+    if rc != 0 {
+        return errno();
+    }
+    let rc = unsafe { libc::setuid(uid) };
+    if rc != 0 {
+        return errno();
+    }
+    if let Some(cwd) = cwd {
+        let rc = unsafe { libc::chdir(cwd.as_ptr()) };
+        if rc != 0 {
+            return errno();
+        }
+    }
+    let rc = unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) };
+    if rc != 0 {
+        return errno();
+    }
+    0
+}
+
+#[cfg(target_os = "linux")]
+fn errno() -> libc::c_int {
+    unsafe { *libc::__errno_location() }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn drop_exec_uid(uid: u32, gid: u32) -> io::Result<()> {
+    let rc = drop_exec_uid_raw(uid, gid);
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(rc))
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn drop_exec_uid_at(uid: u32, gid: u32, cwd: Option<&std::ffi::CStr>) -> io::Result<()> {
+    let rc = drop_exec_uid_raw_at(uid, gid, cwd);
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(rc))
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn drop_exec_uid_at(_uid: u32, _gid: u32, _cwd: Option<&std::ffi::CStr>) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "exec uid/gid is Linux only",
+    ))
+}
+
+/// Probe that the exec uid can reach and run the agent binary in its transfer mode (no
+/// arguments, which exits 2 and touches no file); the agent refuses startup when it cannot.
+#[cfg(target_os = "linux")]
+pub fn check_transfer_bin(bin: &Path, uid: u32, gid: u32) -> io::Result<()> {
+    let mut cmd = Command::new(bin);
+    cmd.arg("--transfer");
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    unsafe {
+        cmd.pre_exec(move || drop_exec_uid(uid, gid));
+    }
+    let mut child = cmd.spawn()?;
+    let status = child.wait()?;
+    if status.code() == Some(2) {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "transfer probe exited with {status}"
+        )))
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn check_transfer_bin(_bin: &Path, _uid: u32, _gid: u32) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "exec uid/gid is Linux only",
+    ))
+}
+
+/// The exec uid's home directory from the passwd entry (O6b, ADR 0016). The agent refuses to
+/// start when the configured uid has no passwd entry or no home.
+#[cfg(target_os = "linux")]
+pub fn exec_home(uid: u32) -> io::Result<String> {
+    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut buf = vec![0 as libc::c_char; 4096];
+    let mut result: *mut libc::passwd = std::ptr::null_mut();
+    let rc = unsafe { libc::getpwuid_r(uid, &mut pwd, buf.as_mut_ptr(), buf.len(), &mut result) };
+    if rc != 0 {
+        return Err(io::Error::from_raw_os_error(rc));
+    }
+    if result.is_null() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "no passwd entry for uid",
+        ));
+    }
+    if pwd.pw_dir.is_null() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "passwd entry has no home directory",
+        ));
+    }
+    let home = unsafe { std::ffi::CStr::from_ptr(pwd.pw_dir) }
+        .to_str()
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "passwd home is not UTF-8"))?;
+    if home.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "passwd entry has an empty home directory",
+        ));
+    }
+    Ok(home.to_owned())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn exec_home(_uid: u32) -> io::Result<String> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "exec uid/gid is Linux only",
+    ))
+}
+
+/// Prove once at agent startup that the drop works (a child drops and exits), so a bad uid fails
+/// then, not at the first exec.
+#[cfg(target_os = "linux")]
+pub fn check_exec_uid(uid: u32, gid: u32) -> io::Result<()> {
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if pid == 0 {
+        let code = drop_exec_uid_raw(uid, gid);
+        unsafe { libc::_exit(if code == 0 { 0 } else { 1 }) };
+    }
+    loop {
+        let mut status = 0;
+        let rc = unsafe { libc::waitpid(pid, &mut status, 0) };
+        if rc < 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(e);
+        }
+        if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0 {
+            return Ok(());
+        }
+        return Err(io::Error::other(format!(
+            "child drop probe for uid {uid} gid {gid} failed (status {status})"
+        )));
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn check_exec_uid(_uid: u32, _gid: u32) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "exec uid/gid is Linux only",
+    ))
 }
 
 /// Wait until either descriptor is readable (or hung up) or `timeout` elapses.

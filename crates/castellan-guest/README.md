@@ -14,6 +14,7 @@ GitHub-hosted Linux, is the whole protocol, in one process, over a socketpair.
 |---|---|
 | `src/proto.rs` | Frame codec and message types. Every length checked before it is used. |
 | `src/exec.rs` | Bounded child I/O: one process group, one deadline, capped streams, kill then reap. |
+| `src/file_child.rs` | Put/get transfer child: execs `castellan-agent --transfer put\|get`, drop in `pre_exec` (Linux). |
 | `src/server.rs` | Guest side: one request at a time, strict ids, refusals instead of guesses. |
 | `src/client.rs` | Node side: its own bounds, never the guest's. |
 | `src/vsock.rs` | `AF_VSOCK` listener. Linux only; compiled by the cross build, not yet executed. |
@@ -140,13 +141,52 @@ otherwise stay blocked mid-put with its temp file open.
   the escape from leaking an agent descriptor or thread.
   `a_command_runs_in_its_own_cgroup_and_an_orphan_dies_with_it` shows the same orphan dying
   under a cgroup.
-- **What the cgroup does not close:** the exec runs as the same uid as the agent, so a root
-  command can move itself out of the exec cgroup (write its pid to another cgroup's
-  `cgroup.procs`) or remount cgroupfs. A sub-cgroup under its own buys it nothing: the kill and
-  the removal cover it. Against a hostile root in the guest the boundary is the microVM, not the
-  cgroup. Closing this needs exec under a uid that cannot write cgroupfs, which changes the exec
-  contract (concept §7.1) and is an owner decision; it is open item O6b in
-  `docs/plan/BUILD-MAP.md`.
+- **What the cgroup does not close:** without `--exec-uid`, the exec runs as the same uid as the
+  agent, so a root command can move itself out of the exec cgroup (write its pid to another
+  cgroup's `cgroup.procs`) or remount cgroupfs. A sub-cgroup under its own buys it nothing: the
+  kill and the removal cover it. Against a hostile root in the guest the boundary is the microVM,
+  not the cgroup. With `--exec-uid/--exec-gid` (below) an exec can no longer write another
+  cgroup's `cgroup.procs`; a root agent still can, and the microVM remains the boundary.
+- **Exec uid and gid (O6b, [ADR 0016](../../docs/adr/0016-exec-uid-and-orderly-stop.md)).**
+  `--exec-uid UID` and `--exec-gid GID` (both together) make every exec and every put/get file
+  side run under that dedicated unprivileged uid and gid. In the child before `exec`, in this
+  order: join the exec cgroup, `setgroups(0, NULL)` to clear supplementary groups, `setgid`,
+  `setuid`, `chdir` into the requested working directory as the exec uid (not the standard
+  library's `current_dir`, which runs before the hook as root), then
+  `prctl(PR_SET_NO_NEW_PRIVS, 1)`. The order is forced: cgroup membership must be written while
+  the child still has the agent's privileges, supplementary groups and `setgid` must both happen
+  before `setuid`, and `NO_NEW_PRIVS` follows so a setuid binary in the guest cannot regain
+  privilege; the working directory is entered as the exec uid. Any failure fails the exec (or
+  put/get) and nothing runs. Put and get
+  run their file side by exec'ing the agent's own binary in a hidden `--transfer put|get` mode
+  with the same drop hook in `pre_exec` (no cgroup join), streaming bytes over pipes; the transfer
+  child runs single-threaded Rust from the start (safe when the agent has other threads) and the
+  agent never opens the workspace as root. What the drop guarantees is narrow: a transfer cannot
+  reach anything the exec uid cannot reach; it does not keep a transfer inside the workspace. A
+  transfer child that stops (for example `SIGSTOP`) or does not finish is killed after 30 s (the
+  node's transfer budget; a stop's watchdog still ends the agent at 4 s); the node sees an IO
+  error for that put or get instead of a hang, and a killed put child leaves its temporary file
+  behind, including a transfer child stuck past the stop's 4 s. Transfers join no cgroup, so that
+  bound is their only one.
+  With an exec uid configured the agent reads the uid's home from its passwd entry, refuses to
+  start if the uid has no passwd entry or an empty home, and sets `HOME` to that home for every
+  exec and transfer (overriding any `HOME` in the request environment).
+  The agent must run as uid 0 to drop: ambient capabilities survive a uid change between non-root
+  users and `NO_NEW_PRIVS` does not remove them, so the flags are refused (exit 1) unless the
+  agent runs as uid 0; without root the drop is refused, never skipped. Bad flags are refused at
+  startup (exit 2): uid or gid 0, the agent's own uid or gid, or one flag without the other; a
+  missing flag under `--require-exec-uid` also exits 2. A valid pair is tried once at startup
+  with a child that drops and exits, and the exec uid is probed once by running the agent binary
+  in its transfer mode (no arguments, exits 2, touches no file), so a bad uid or an unreachable
+  agent binary fails then, not at the first exec. Without the
+  flags execs run as the agent and startup says so (`no exec uid/gid; execs run as the agent`),
+  like the cgroup fallback. The image must provide a passwd entry for the uid with a home
+  directory (the agent sets `HOME` to it), a workspace owned by that uid, a writable `/tmp`, and
+  an agent binary the exec uid can reach and execute (the startup transfer probe requires it).
+  Because execs set `NO_NEW_PRIVS`, `sudo` inside the guest and installing system packages during
+  a session stop working; this is the cost of the drop. What stays open: the agent itself may
+  still be root and is the parent of every exec; de-privileging the agent to non-root with only
+  `CAP_SETUID` and `CAP_SETGID` is an image-lane question.
 - **PID 1 (decided, ADR 0015):** the image will run a minimal init as PID 1 that reaps orphans and
   forwards signals, and `castellan-agent` is never PID 1. A reaper inside the agent would race
   the exec's own `waitid` on its direct child, and without a reaping PID 1 the zombies
@@ -331,7 +371,7 @@ removes one guard at a time and shows the test that names it fail. Receipts: `re
 `receipts/red.log` (the original stub-first run) and `receipts/red-guards.log` (one mutation per
 guard) are from macOS; the workflow uploads the Linux logs as `guest-<sha>`.
 
-Twenty-three mutations are marked `[linux]` and six `[cgroup]`; both print as **skipped** on macOS,
+Twenty-nine mutations are marked `[linux]` and six `[cgroup]`; both print as **skipped** on macOS,
 never as green. On Linux the red step refuses to run without `CASTELLAN_CGROUP_ROOT`, which the
 hosted gate sets to a cgroup v2 directory delegated to the runner (see the workflow). One
 `[linux]` mutation removes
@@ -349,12 +389,14 @@ the pump (the slow-reader test: a node reading 64 KiB/s), the request-read poll 
 stop (the parked-agent test), the refusal of a queued request after a stop (the queued-request
 test), and the watchdog that ends the process (named to the idle test and to the 4 s test, where
 the main thread cannot end it: it has nothing to finish, or it is blocked in a write). A stop
-during a put is proven by `m4` above. The `[cgroup]` mutations remove the
+during a put is proven by `m4` above and, with `--exec-uid`, by the transfer child's temp-file
+cleanup mutation. Five more break the exec uid drop: remove the `setuid`, remove the `setgroups`
+clear, remove `PR_SET_NO_NEW_PRIVS`, remove the `--require-exec-uid` startup refusal, and remove
+the transfer child's drop. The `[cgroup]` mutations remove the
 `cgroup.kill` write (also on the stop path), the child's move into the exec cgroup, the repeat kill
-of a waiting cgroup,
-the removal of a nested cgroup, and the startup probes of an unwritable and of an unlistable
-base. A mutation counts as caught only when the named test panics, and the log keeps the panic;
-a hang or a crash fails the run.
+of a waiting cgroup, the removal of a nested cgroup, and the startup probes of an unwritable and
+of an unlistable base. A mutation counts as caught only when the named test panics, and the log
+keeps the panic; a hang or a crash fails the run.
 
 ## Not in this slice
 
