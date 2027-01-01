@@ -832,6 +832,8 @@ fn wait_stopped(pid: i32) {
 
 fn stop_before_put_end(dir: &Path, uid: Option<(u32, u32)>) {
     let (mut agent, mut near, target, temp) = start_put_data(dir, uid, &[b'x'; 64]);
+    // The temp file at its full declared size proves the agent has forwarded every PUT_DATA
+    // frame and is parked in its request read.
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let len = std::fs::metadata(&temp).map(|m| m.len()).unwrap_or(0);
@@ -844,9 +846,9 @@ fn stop_before_put_end(dir: &Path, uid: Option<(u32, u32)>) {
         );
         thread::sleep(Duration::from_millis(10));
     }
-    // Let the agent finish the last frame and park in its request read; then hold it there while
-    // the stop and PUT_END arrive, so the recheck after the loop is always the one that runs.
-    thread::sleep(Duration::from_millis(200));
+    // Force the order: hold the agent stopped while SIGTERM is queued, resume it so the stop is
+    // taken first, and only then send PUT_END. The agent cannot read PUT_END before the stop is
+    // set, so the post-loop recheck is what decides between abort and commit.
     unsafe {
         libc::kill(agent.pid, libc::SIGSTOP);
     }
@@ -854,10 +856,10 @@ fn stop_before_put_end(dir: &Path, uid: Option<(u32, u32)>) {
     unsafe {
         libc::kill(agent.pid, libc::SIGTERM);
     }
-    proto::write_frame(&mut near, 1, proto::PUT_END, &[]).expect("send PUT_END after SIGTERM");
     unsafe {
         libc::kill(agent.pid, libc::SIGCONT);
     }
+    proto::write_frame(&mut near, 1, proto::PUT_END, &[]).expect("send PUT_END after SIGTERM");
     let status = wait_exit(&mut agent.child, GRACE)
         .expect("an agent in the middle of a put did not exit inside the grace");
     assert_eq!(status.code(), Some(0), "the agent exited with {status:?}");
