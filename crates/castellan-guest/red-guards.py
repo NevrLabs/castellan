@@ -820,7 +820,7 @@ MUTATIONS = [
         "    if result.is_err() {\n        let _ = temp;\n    }",
         [
             (
-                "exec_uid",
+                "stop",
                 "a_stop_during_a_put_under_exec_uid_leaves_no_temp_and_owner_is_exec_uid",
             ),
             ("stop", "a_stop_during_a_put_removes_the_temporary_file"),
