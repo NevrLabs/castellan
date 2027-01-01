@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed (2027-01-01; revised the same day after its design review) |
+| Status | Accepted (2027-01-01; revised the same day after its design review, and once more after the build). Built and merged in PR #32 (`0d4e066`): the hosted boot job, the stop port, the image assembly and the boot test. Closes row L8h of `docs/plan/BUILD-MAP.md` on the hosted runner; the production host's half (row L8) stays open |
 | Date | 2027-01-01 |
 | Slice | L8 (a booted microVM) on GitHub's hosted runner; the node-to-guest stop carrier (concept §7.1 "Stop is orderly", §9 "Fail closed", ADR 0015 decision 3, ADR 0016 decision 1) |
 | Supersedes | nothing; narrows nothing the owner decided |
@@ -55,9 +55,9 @@ ruled on them.
    time. The job runs for every PR through a job-level condition on the paths it covers, never a
    workflow-level `paths:` filter (a required check skipped that way stays pending for ever); it
    becomes a required check only when `main` gets branch protection. The serial console and
-   Firecracker's log are uploaded as the job's artifact on every outcome. The image crate has
-   never run on this gate; the plan it emits is run by a small binary from that crate, and its cost
-   is unmeasured until the first run.
+   Firecracker's log are uploaded as the job's artifact on every outcome. The image crate had
+   never run on this gate; the plan it emits is run by a small binary from that crate, whose
+   dependency build is about 3 min of the job (measured; see Consequences).
 2. **The image gets what the boot needs, and the init stays minimal.** The assembly runs in one
    `fakeroot` session (unpack, `chown`, `chmod`, `mke2fs -d`) so the owners in the image are the
    real ones. It installs `/usr/local/bin/castellan-init` and `/usr/local/bin/castellan-agent`
@@ -76,7 +76,10 @@ ruled on them.
    does not change for it. The agent binds the stop port beside the channel (same host-CID check)
    and exits at startup if it cannot bind it or start its thread; the thread keeps accepting until
    it reads one valid bounded `STOP` frame (a broken connection uses nothing up), writes `OK`, and
-   calls `kill(getpid(), SIGTERM)`. The signal, not a flag: the 3 s write cap
+   calls `kill(getpid(), SIGTERM)`. Linux offers a process-directed signal to the main thread
+   first, so it interrupts a write blocked there; if another thread takes it, the main thread sees
+   the stop at its next check (within 20 ms in the exec loop), and the 4 s watchdog bounds the rest.
+   The signal, not a flag: the 3 s write cap
    depends on it interrupting a blocked write with `EINTR`, and every ADR 0016 proof stays valid
    and literally inside the owner's "handle SIGTERM". `serve`, `drive`, `run_put` and `run_get`
    do not change. The node side is a free function that opens its own connection, not a method on
@@ -97,7 +100,7 @@ ruled on them.
    - the machine boots and PID 1 is `castellan-init` (`/proc/1/comm` over an exec), and the agent
      binary is owned by `0:0`;
    - an exec runs as uid 1000 with no supplementary groups, in its own cgroup, under
-     `NO_NEW_PRIVS`, on the pinned kernel (`uname -r`), and can write `/tmp` and the workspace;
+     `NO_NEW_PRIVS`, on the pinned kernel (`uname -r` reports `6.1.188+`), and can write `/tmp` and the workspace;
    - a put then a get round-trips, and the file is owned by `1000:1000`;
    - one exec writes the marker **without an `fsync`**, prints `ready`, then sleeps: the agent
      serves one request at a time, so this is the long silent exec that is live when the stop
@@ -138,8 +141,10 @@ ruled on them.
 
 ## Consequences
 
-- Every PR covering the guest, image or microVM crate pays a boot job; its cost is unmeasured
-  until it runs.
+- Every PR covering the guest, image or microVM crate pays a boot job. Measured on the hosted
+  runner on 2027-01-01 (run 53171333225): 6 min 01 s for the boot job, of which about 3 min is
+  the image crate's dependency build for the assembly tool; the green boot test 19.7 s; the four
+  mutation boots 14 s to 71 s each.
 - The protocol gains a second port on the vsock device, the node a `stop` function, and concept §9 one sentence; the launch config is unchanged.
 - The image's assembly needs `fakeroot` (preinstalled on `ubuntu-24.04`); `squashfs-tools` is
   installed by the job.
@@ -156,10 +161,14 @@ ruled on them.
 - Durability of the guest's writes across a host power loss.
 - A persistent guest's resume after a node restart (A7), which the stop port leaves alone.
 
-## Proofs the build must show
+## Proofs shown
 
-Hosted run on the PR's exact head with the boot job green; the four boot mutations red at their
-named tests with the serial console in the artifact; the `debugfs` read-back of the un-fsynced
-marker after the journal replay; the guest-side owner assertions. A probe job runs first: the udev
-step, the pinned downloads, and one boot of the assembled image to a console line, so the premise
-is measured before anything is built on it.
+Hosted run 53171333225 on PR #32's merged head `ebc155d`: the boot job green (`boot_proves_l8h`,
+19.7 s); the four boot mutations red at their named assertions (PID 1, uid 1000, the marker gone
+without the `sync`, `timed_out` true without the signal); the `debugfs` read-back of the un-fsynced
+marker after `e2fsck -fy`; the owners and `/tmp` mode compared as exact stat records; the stop
+bounded under 10 s; one dropped and one wrong stop-port connection before the real `STOP`. The
+probe (run 53162665955) first booted the unmodified base image to a console line under systemd.
+
+Still open after the merge: the adapter's stop deadline has no number yet (A1's adapter, not this
+slice), and `main` has no branch protection, so the boot job is not yet a required check.

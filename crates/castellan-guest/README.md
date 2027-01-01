@@ -319,8 +319,8 @@ delivered to the watchdog thread).
 
 ## Hosted boot (L8h, ADR 0017)
 
-Run [53168157276](https://github.com/NevrLabs/castellan/actions/runs/53168157276) booted the derived
-image under Firecracker v1.18.0 on GitHub-hosted `ubuntu-24.04` (`boot_proves_l8h`, 18.39 s):
+Run [53171333225](https://github.com/NevrLabs/castellan/actions/runs/53171333225) booted the derived
+image under Firecracker v1.18.0 on GitHub-hosted `ubuntu-24.04` (`boot_proves_l8h`, 19.66 s):
 `castellan-init` is PID 1, the agent runs with `--require-cgroup` and `--require-exec-uid`, execs
 run as uid 1000 with no supplementary groups under `NO_NEW_PRIVS` in their own cgroup, a real vsock
 connection from CID 2 is accepted, put/get round-trips, the stop port ends a live exec with
