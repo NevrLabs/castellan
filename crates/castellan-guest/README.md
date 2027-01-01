@@ -18,6 +18,7 @@ GitHub-hosted Linux, is the whole protocol, in one process, over a socketpair.
 | `src/client.rs` | Node side: its own bounds, never the guest's. |
 | `src/vsock.rs` | `AF_VSOCK` listener. Linux only; compiled by the cross build, not yet executed. |
 | `src/init.rs` | The minimal PID 1: subreaper, reaper, signal forwarder, final sweep (ADR 0015). |
+| `src/stop.rs` | The agent's orderly stop: `SIGTERM`/`SIGINT` handlers, self-pipe, watchdog (ADR 0016). |
 | `src/bin/castellan-agent.rs` | The binary the image ships. |
 | `src/bin/castellan-init.rs` | The init the image will run as PID 1 (no image does yet), with `castellan-agent` as its child. |
 
@@ -191,15 +192,53 @@ As PID 1, every exit path ends the machine itself after the final sweep: it prin
 of exiting. The image's boot arguments keep `panic=1 reboot=k` as the backstop.
 
 The image's command must be the agent itself, or a script ending in `exec castellan-agent`, so that
-a forwarded `SIGTERM` reaches the agent. The agent handles no signal today: a `SIGTERM` ends it at
-once, and the init's final sweep ends its commands. Whether the agent should shut down in order
-is an image-lane question.
+a forwarded `SIGTERM` reaches the agent. The agent handles the stop signal itself: see **Stop**
+below.
 
 One test runs the init as PID 1 of a child PID namespace through `sudo unshare`. It needs
 passwordless `sudo`, `unshare` and `timeout` on the gate, and fails without them; it never skips.
 
 It does not mount filesystems, does not set up the network, and does not restart
 `castellan-agent` if the agent exits.
+
+## Stop (L9, ADR 0016 decision 1)
+
+`castellan-agent` installs `SIGTERM` and `SIGINT` handlers with the init's self-pipe pattern: the
+handler writes one byte and does nothing else. Neither signal is blocked in the agent, so no exec
+inherits a blocked one (and the agent unblocks both itself, as the init does). A watchdog thread
+waits on the pipe and exits the process (`process::exit(0)`) as soon as no exec is live, or 4 s
+after the signal at the latest. The 4 s sits inside the init's 5 s grace (`TERM_GRACE`), which
+SIGKILLs whatever is left after it, so the agent's exit — and the frames it sent — come first. A
+second signal changes nothing: the grace is armed on the first one and the pipe is never drained.
+
+Every idle wait polls the same pipe, so the main thread ends its work instead of being killed at
+the signal: the accept, a request read (`Reply::read`) and a reply write (in 1 s slices, so a write
+blocked on a stalled node returns within about 1 s instead of the remaining limit, up to an hour
+for a long exec). The watchdog is the exit path whatever the main thread is doing, so the 4 s holds
+even when a write is stuck.
+
+- **A live exec** is ended the way its own deadline ends it: `cgroup.kill` where there is a cgroup,
+  the process-group kill plus the `/proc` sweep where there is not, then the reap and the bounded
+  drain. Its frame still goes out: the node that is reading receives `EXEC_EXIT` with `signal: 9`
+  (the child was `SIGKILL`ed), `code: null`, `timed_out: false`. A stalled node gets nothing.
+- **New execs are refused**: an `EXEC` read after a stop gets an `ERROR` frame with the existing
+  code `IO` ("exec refused: the agent is stopping") and the connection closes; no new wire code.
+  When the agent is idle the exit wins the race and the node just sees the connection close.
+- **A put in progress** is aborted the same way. `put` writes a temporary file and renames it only
+  at the end, so an aborted put leaves **no file at the final path**; the temporary file may remain
+  when the process exits before its drop runs. `get` and the hooks stop mid-reply.
+- **The agent exits with status 0** after a stop.
+
+`castellan-agent --fd N` is the test seam: it serves one connection on an inherited Unix stream
+instead of listening on AF_VSOCK, so the hosted gate (no vsock device) runs the real binary over a
+socketpair. It serves that one connection and then waits for the watchdog; no image uses it.
+
+**What stays unproven:** the real boot. The stop is proven offline with the real binary over a
+socketpair, with and without a cgroup root; that the init forwards the signal to the agent, that the
+agent's exit ends a booted microVM's init (sync and reboot) and that the guest's last writes are on
+the disk is L8, not this branch. Also unproven: the watchdog's 4 s bound against a child in
+uninterruptible sleep (the exec's own cleanup is bounded at about 5 s in the worst case, and the
+watchdog ends it at 4 s).
 
 ## Filesystem residuals
 
@@ -258,18 +297,22 @@ removes one guard at a time and shows the test that names it fail. Receipts: `re
 `receipts/red.log` (the original stub-first run) and `receipts/red-guards.log` (one mutation per
 guard) are from macOS; the workflow uploads the Linux logs as `guest-<sha>`.
 
-Sixteen mutations are marked `[linux]` and six `[cgroup]`; both print as **skipped** on macOS,
+Nineteen mutations are marked `[linux]` and six `[cgroup]`; both print as **skipped** on macOS,
 never as green. On Linux the red step refuses to run without `CASTELLAN_CGROUP_ROOT`, which the
 hosted gate sets to a cgroup v2 directory delegated to the runner (see the workflow). One
 `[linux]` mutation removes
 `MSG_DONTWAIT` alone from the send, which only
 `a_send_after_the_flag_is_cleared_still_holds_the_deadline` can prove. The others need `/proc`:
-three break the descendant sweep, one leaks a thread, and eight break the init (the subreaper
+three break the descendant sweep (one of them also on the stop path), one leaks a thread, and eight
+break the init (the subreaper
 call, reaping, signal forwarding, the final kill, the 5 s SIGKILL escalation, the PID 1 reboot,
 the unblock of the handled signals, and the pid-targeted SIGKILL). Three more remove the reply
 write timeout, cut the exec reply limit to the deadline alone, and remove the background reaper's
-wait. The `[cgroup]` mutations remove the
-`cgroup.kill` write, the child's move into the exec cgroup, the repeat kill of a waiting cgroup,
+wait. Three break the agent's stop: the `SIGTERM`/`SIGINT` handler install, the 1 s slice that
+shortens a stalled reply write, and the watchdog that exits the process. The `[cgroup]` mutations
+remove the
+`cgroup.kill` write (also on the stop path), the child's move into the exec cgroup, the repeat kill
+of a waiting cgroup,
 the removal of a nested cgroup, and the startup probes of an unwritable and of an unlistable
 base. A mutation counts as caught only when the named test panics, and the log keeps the panic;
 a hang or a crash fails the run.

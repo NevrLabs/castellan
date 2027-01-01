@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 
 pub use crate::proto::Out;
 
+use crate::stop;
+
 /// How long a kill may take to become a reap before the exec is called uncertain.
 const KILL_GRACE: Duration = Duration::from_secs(2);
 /// How long the drain may run after the kill before output is declared uncertain.
@@ -441,6 +443,12 @@ fn drive<P: Read + AsRawFd, Q: Read + AsRawFd>(
         let now = Instant::now();
         if now >= deadline {
             return Ok(true);
+        }
+        // A stop ends the exec the way the deadline does, so its frame still goes out
+        // (ADR 0016, decision 1). Checked between chunks: the poll below wakes at least every
+        // `POLL` and a stop signal interrupts it.
+        if stop::stopped() {
+            return Ok(false);
         }
         if out.eof && err.eof {
             return Ok(false);

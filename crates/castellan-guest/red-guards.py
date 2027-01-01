@@ -308,7 +308,13 @@ MUTATIONS = [
         "src/exec.rs",
         "        None => group.sweep_descendants(),\n    }\n    group.kill();",
         "        None => (),\n    }\n    group.kill();",
-        [("escapes", "a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed")],
+        [
+            ("escapes", "a_setsid_grandchild_holding_a_pipe_is_bounded_and_closed"),
+            (
+                "stop",
+                "a_stop_ends_a_live_exec_with_the_sweep_when_there_is_no_cgroup",
+            ),
+        ],
         60,
     ),
     (
@@ -491,6 +497,10 @@ MUTATIONS = [
         [
             ("escapes", "a_command_runs_in_its_own_cgroup_and_an_orphan_dies_with_it"),
             ("escapes", "a_nested_cgroup_left_by_the_command_is_removed_with_the_exec"),
+            (
+                "stop",
+                "a_stop_ends_a_live_exec_in_its_cgroup_and_sends_its_frame",
+            ),
         ],
         60,
     ),
@@ -676,6 +686,39 @@ MUTATIONS = [
         "    std::thread::spawn(move || {\n        let _ = child.wait();\n    });",
         "    std::thread::spawn(move || {\n        let _ = &mut child;\n    });",
         [("escapes", "the_background_reaper_reaps_a_killed_child")],
+        60,
+    ),
+    (
+        "[linux] L9 the agent installs the stop handlers (the frame never arrives without them)",
+        "src/stop.rs",
+        "        action.sa_sigaction = on_signal as *const () as libc::sighandler_t;",
+        "        action.sa_sigaction = libc::SIG_DFL;",
+        [
+            (
+                "stop",
+                "a_stop_ends_a_live_exec_in_its_cgroup_and_sends_its_frame",
+            ),
+            ("stop", "a_stop_with_no_live_exec_exits_promptly"),
+        ],
+        60,
+    ),
+    (
+        "[linux] L9 a stop shortens the reply write limit to 1 s",
+        "src/server.rs",
+        "            let bound = left.min(STOP_WRITE_BOUND);",
+        "            let bound = left;",
+        [("stop", "a_stop_ends_a_blocked_write_and_exits_within_the_grace")],
+        60,
+    ),
+    (
+        "[linux] L9 the stop watchdog exits the process",
+        "src/stop.rs",
+        "            std::process::exit(0);",
+        "            std::thread::sleep(Duration::from_secs(3600));",
+        [
+            ("stop", "a_stop_with_no_live_exec_exits_promptly"),
+            ("stop", "a_stop_ends_a_blocked_write_and_exits_within_the_grace"),
+        ],
         60,
     ),
 ]

@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ use crate::proto::{
     self, Dec, Enc, ErrorMsg, ExecExit, ExecReq, GetReq, Out, ProtoError, PutBegin, QuiesceAction,
     code,
 };
+use crate::stop;
 
 /// What the guest will accept at all. Every field is a refusal point.
 #[derive(Debug, Clone)]
@@ -47,7 +49,7 @@ impl Policy {
 }
 
 /// A stream whose reply writes can be bounded in wall-clock time.
-pub trait ReplyTimeout {
+pub trait ReplyTimeout: AsRawFd {
     fn set_reply_timeout(&self, d: Option<Duration>) -> io::Result<()>;
 }
 
@@ -69,6 +71,11 @@ impl ReplyTimeout for crate::vsock::Stream {
 /// after its deadline, so it must stay at least as long as the node's `exec_grace`.
 const REPLY_WRITE_BOUND: Duration = Duration::from_secs(5);
 
+/// Longest one reply write call blocks before it re-checks the stop signal. A stop cuts the write
+/// limit to this, so a write blocked on a stalled node returns within about 1 s instead of the
+/// remaining limit (ADR 0016, decision 1).
+const STOP_WRITE_BOUND: Duration = Duration::from_secs(1);
+
 /// A reply stream whose every write call is bounded. With an absolute limit (an exec reply), the
 /// remaining time is recomputed before each write call; without one, each write gets the fixed
 /// bound.
@@ -77,23 +84,41 @@ struct Reply<'a, S> {
     limit: Option<Instant>,
 }
 
+/// A send that ran out of time: the per-call bound (SO_SNDTIMEO) expired, not a broken stream.
+fn write_timed_out(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
+}
+
 impl<S: Write + ReplyTimeout> Write for Reply<'_, S> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let bound = match self.limit {
-            Some(limit) => {
-                let now = Instant::now();
-                if now >= limit {
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "reply deadline elapsed",
-                    ));
-                }
-                (limit - now).max(Duration::from_millis(1))
-            }
-            None => REPLY_WRITE_BOUND,
+        let limit = match self.limit {
+            Some(limit) => limit,
+            None => Instant::now() + REPLY_WRITE_BOUND,
         };
-        self.stream.set_reply_timeout(Some(bound))?;
-        self.stream.write(buf)
+        loop {
+            let now = Instant::now();
+            if now >= limit {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "reply deadline elapsed",
+                ));
+            }
+            // A stop cuts the wait to one slice (ADR 0016, decision 1).
+            let left = (limit - now).max(Duration::from_millis(1));
+            let bound = left.min(STOP_WRITE_BOUND);
+            self.stream.set_reply_timeout(Some(bound))?;
+            match self.stream.write(buf) {
+                Ok(n) => return Ok(n),
+                Err(e) if write_timed_out(&e) => {
+                    // The slice ended: a stop ends the write now, else retry until the limit.
+                    if stop::stopped() || Instant::now() >= limit {
+                        return Err(e);
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -101,8 +126,13 @@ impl<S: Write + ReplyTimeout> Write for Reply<'_, S> {
     }
 }
 
-impl<S: Read> Read for Reply<'_, S> {
+impl<S: Read + ReplyTimeout> Read for Reply<'_, S> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        // An idle read is a wait like any other: it polls the stop pipe too, so a stop ends it
+        // at once instead of leaving the agent blocked on a node that sends nothing (ADR 0016).
+        if stop::wait_readable(self.stream.as_raw_fd())? {
+            return Err(io::Error::other("agent is stopping"));
+        }
         self.stream.read(buf)
     }
 }
@@ -254,6 +284,10 @@ pub fn serve<S: Read + Write + ReplyTimeout, H: GuestHooks>(
         let frame = match proto::read_frame(s, policy.max_frame) {
             Ok(f) => f,
             Err(e) => {
+                // A stop ends the wait for the next request: close the connection, no error.
+                if stop::stopped() {
+                    return Ok(());
+                }
                 // A frame that cannot be parsed cannot be resynchronised either: refuse and
                 // close, rather than guess where the next frame starts. Id 0 means "cannot be
                 // attributed": the fault may belong to no request at all.
@@ -334,6 +368,13 @@ fn run_exec<S: Write + ReplyTimeout>(
     req: ExecReq,
     policy: &Policy,
 ) -> Result<(), ProtoError> {
+    // An exec is live from before the stop check until its last frame is written: the watchdog
+    // does not exit the process in between (ADR 0016, decision 1).
+    let _live = stop::live_exec();
+    if stop::stopped() {
+        let _ = send_error(s, id, code::IO, "exec refused: the agent is stopping");
+        return Err(ProtoError::Io(io::Error::other("agent is stopping")));
+    }
     if req.argv.is_empty() || req.deadline_ms == 0 {
         return send_error(s, id, code::BAD_ARG, "exec needs argv and a deadline");
     }
