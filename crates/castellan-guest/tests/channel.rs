@@ -430,7 +430,7 @@ fn a_slow_live_node_still_gets_the_timed_out_outcome() {
     let srv = thread::spawn(move || {
         let mut far = far;
         let result = serve(&mut far, &Fake::default(), &Policy::default());
-        let _ = tx.send(result.is_ok());
+        let _ = tx.send(result.is_err());
     });
     let deadline_ms = 300;
     let req = ExecReq {
@@ -467,7 +467,7 @@ fn a_slow_live_node_still_gets_the_timed_out_outcome() {
     drop(peer);
     match rx.recv_timeout(bound) {
         Ok(true) => {}
-        Ok(false) => panic!("serve returned Ok after the node closed"),
+        Ok(false) => panic!("serve ended without an error after the node closed"),
         Err(_) => panic!("serve did not finish within deadline {deadline_ms} ms + 5 s + 2 s"),
     }
     srv.join().unwrap();
