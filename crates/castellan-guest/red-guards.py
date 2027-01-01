@@ -863,7 +863,7 @@ MUTATIONS = [
         "[boot] the STOP handler answers without raising the signal",
         "src/bin/castellan-agent.rs",
         "        unsafe {\n            libc::kill(libc::getpid(), libc::SIGTERM);\n        }",
-        "        let _ = libc::getpid();",
+        "        unsafe {\n            let _ = libc::getpid();\n        }",
         [("boot", "boot_proves_l8h")],
         240,
     ),
