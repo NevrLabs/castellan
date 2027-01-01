@@ -65,7 +65,8 @@ impl ReplyTimeout for crate::vsock::Stream {
 }
 
 /// Replies with no exec deadline (get, put, hooks, errors) get this named fixed bound: the guest
-/// does not know the node's per-operation budget at that point.
+/// does not know the node's per-operation budget at that point. It is also the exec's grace
+/// after its deadline, so it must stay at least as long as the node's `exec_grace`.
 const REPLY_WRITE_BOUND: Duration = Duration::from_secs(5);
 
 /// A reply stream whose every write call is bounded. With an absolute limit (an exec reply), the

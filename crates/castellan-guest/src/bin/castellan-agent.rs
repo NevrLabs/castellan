@@ -204,8 +204,9 @@ fn main() {
             }
         };
         // A node that stops reading must not keep a child alive past its deadline: `serve` bounds
-        // every reply write (exec replies by the exec deadline, the rest by a fixed bound) and
-        // drops the connection when a write times out.
+        // every reply write (exec replies by the exec deadline plus the 5 s write bound, during
+        // which the child may still be alive; the rest by that fixed bound) and drops the
+        // connection when a write times out.
         if let Err(e) = serve(&mut conn, &hooks, &policy) {
             eprintln!("castellan-agent: connection ended: {e}");
         }

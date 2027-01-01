@@ -215,8 +215,9 @@ It does not mount filesystems, does not set up the network, and does not restart
   to the mux/transport layer (A1). Exec reply writes use one absolute limit, the exec start plus
   the exec deadline plus the fixed 5 s write bound, recomputed before each write call, so a stalled
   node ends the exec within about deadline + 5 s (up to about an hour for a long exec, as the
-  build-map row asks). vsock throughput is unmeasured and the 30 s client put/get budget is not
-  sized against it, which remains open item O1 for A1.
+  build-map row asks). The bound is per write: a node that reads very slowly can therefore still
+  stretch a single get or put reply, which has no overall limit. vsock throughput is unmeasured
+  and the 30 s client put/get budget is not sized against it, which remains open item O1 for A1.
 
 
 ## Hooks
