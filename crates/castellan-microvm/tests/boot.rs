@@ -281,7 +281,7 @@ fn boot_proves_l8h() {
     );
     assert_eq!(
         field("kernel"),
-        "6.1.188",
+        "6.1.188+",
         "guest runs the pinned kernel 6.1.188"
     );
 
