@@ -3,7 +3,6 @@
 
 use std::io::Write;
 use std::net::Shutdown;
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -362,6 +361,8 @@ fn a_hook_refusal_reaches_the_node() {
 
 #[cfg(target_os = "linux")]
 fn shrink_send_buffer(s: &UnixStream) {
+    use std::os::fd::AsRawFd;
+
     let size: libc::c_int = 16 * 1024;
     let rc = unsafe {
         libc::setsockopt(
@@ -392,8 +393,11 @@ fn a_stalled_node_ends_the_exec_within_deadline_plus_5s() {
         deadline_ms,
         ..Default::default()
     };
+    let started = Instant::now();
     proto::write_frame(&mut peer, 1, proto::EXEC, &req.encode().unwrap()).unwrap();
     // The node stops reading: the socket buffer fills and the agent's reply write must time out.
+    // Window: at least the 1000 ms deadline (an immediate give-up fails) and at most deadline +
+    // 5 s + 2 s margin.
     let bound = Duration::from_millis(u64::from(deadline_ms))
         + Duration::from_secs(5)
         + Duration::from_secs(2);
@@ -403,6 +407,69 @@ fn a_stalled_node_ends_the_exec_within_deadline_plus_5s() {
         Err(_) => panic!(
             "the stalled exec did not end within {bound:?} (deadline {deadline_ms} ms plus 5 s)"
         ),
+    }
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(u64::from(deadline_ms)),
+        "the stalled exec gave up before its deadline: {elapsed:?}"
+    );
+    assert!(
+        elapsed <= bound,
+        "the stalled exec ended after {elapsed:?}, past the {bound:?} bound"
+    );
+    srv.join().unwrap();
+    drop(peer);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_slow_live_node_still_gets_the_timed_out_outcome() {
+    let (mut peer, far) = UnixStream::pair().unwrap();
+    shrink_send_buffer(&far);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let srv = thread::spawn(move || {
+        let mut far = far;
+        let result = serve(&mut far, &Fake::default(), &Policy::default());
+        let _ = tx.send(result.is_ok());
+    });
+    let deadline_ms = 300;
+    let req = ExecReq {
+        argv: sh("head -c 4194304 /dev/zero"),
+        deadline_ms,
+        ..Default::default()
+    };
+    proto::write_frame(&mut peer, 1, proto::EXEC, &req.encode().unwrap()).unwrap();
+    let bound = Duration::from_millis(u64::from(deadline_ms))
+        + Duration::from_secs(5)
+        + Duration::from_secs(2);
+    peer.set_read_timeout(Some(bound)).unwrap();
+    let started = Instant::now();
+    let mut timed_out = false;
+    loop {
+        assert!(
+            started.elapsed() < bound,
+            "the slow live node did not get an outcome within {bound:?} (deadline {deadline_ms} ms plus 5 s)"
+        );
+        thread::sleep(Duration::from_millis(5));
+        let frame = match proto::read_frame(&mut peer, proto::MAX_FRAME) {
+            Ok(frame) => frame,
+            Err(e) => panic!("the slow live node lost the outcome: {e}"),
+        };
+        match frame.kind {
+            proto::EXEC_CHUNK => {}
+            proto::EXEC_EXIT => {
+                let exit = ExecExit::decode(&frame.payload).unwrap();
+                timed_out = exit.timed_out;
+                break;
+            }
+            other => panic!("unexpected frame 0x{other:02x}"),
+        }
+    }
+    assert!(timed_out, "the slow live node did not receive timed_out");
+    match rx.recv_timeout(bound) {
+        Ok(true) => {}
+        Ok(false) => panic!("serve returned an error instead of the outcome"),
+        Err(_) => panic!("serve did not finish within deadline {deadline_ms} ms + 5 s + 2 s"),
     }
     srv.join().unwrap();
     drop(peer);

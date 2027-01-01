@@ -155,9 +155,12 @@ otherwise stay blocked mid-put with its temp file open.
   `exec::reap_in_background`, a background thread that `wait()`s for it, so it never becomes a
   zombie; the exec reports the failure. The handoff branch itself needs uninterruptible sleep and
   stays proven by reading; `reap_in_background` is tested directly.
-- The agent bounds every reply write: exec replies by the time left before the exec deadline, and
-  replies with no exec deadline (get, put, hooks, errors) by a named fixed 5 s bound. If that
-  timeout cannot be set the connection is dropped, not served unbounded.
+- The agent bounds every reply write. Exec replies use one absolute limit, the exec start plus the
+  exec deadline plus the fixed 5 s write bound (`REPLY_WRITE_BOUND`, the node's `exec_grace`),
+  recomputed before each write call, so a stalled node ends the exec within about deadline + 5 s
+  (up to about an hour for a long exec, as the build-map row asks). Replies with no exec deadline
+  (get, put, hooks, errors) use the fixed 5 s bound. If that timeout cannot be set the connection
+  is dropped, not served unbounded.
 
 ## PID 1
 
@@ -209,11 +212,11 @@ It does not mount filesystems, does not set up the network, and does not restart
   the parent directory cannot be opened or synced after rename, `put` returns `IO` error even
   though the renamed file is already present at the final path.
 - Guest-side reads have no idle deadline: the node is the trusted side, and an idle bound belongs
-  to the mux/transport layer (A1). Exec reply writes are bounded by the time left before the exec
-  deadline, so a stalled node ends the exec within about deadline + 5 s; other replies use a fixed
-  5 s per-write bound, so a node that reads very slowly can still stretch a single get/put response.
-  vsock throughput is unmeasured and the 30 s client put/get budget is not sized against it, which
-  remains open item O1 for A1.
+  to the mux/transport layer (A1). Exec reply writes use one absolute limit, the exec start plus
+  the exec deadline plus the fixed 5 s write bound, recomputed before each write call, so a stalled
+  node ends the exec within about deadline + 5 s (up to about an hour for a long exec, as the
+  build-map row asks). vsock throughput is unmeasured and the 30 s client put/get budget is not
+  sized against it, which remains open item O1 for A1.
 
 
 ## Hooks
@@ -254,7 +257,7 @@ removes one guard at a time and shows the test that names it fail. Receipts: `re
 `receipts/red.log` (the original stub-first run) and `receipts/red-guards.log` (one mutation per
 guard) are from macOS; the workflow uploads the Linux logs as `guest-<sha>`.
 
-Fifteen mutations are marked `[linux]` and six `[cgroup]`; both print as **skipped** on macOS,
+Sixteen mutations are marked `[linux]` and six `[cgroup]`; both print as **skipped** on macOS,
 never as green. On Linux the red step refuses to run without `CASTELLAN_CGROUP_ROOT`, which the
 hosted gate sets to a cgroup v2 directory delegated to the runner (see the workflow). One
 `[linux]` mutation removes
@@ -262,8 +265,9 @@ hosted gate sets to a cgroup v2 directory delegated to the runner (see the workf
 `a_send_after_the_flag_is_cleared_still_holds_the_deadline` can prove. The others need `/proc`:
 three break the descendant sweep, one leaks a thread, and eight break the init (the subreaper
 call, reaping, signal forwarding, the final kill, the 5 s SIGKILL escalation, the PID 1 reboot,
-the unblock of the handled signals, and the pid-targeted SIGKILL). Two more remove the reply
-write timeout and the background reaper's wait. The `[cgroup]` mutations remove the
+the unblock of the handled signals, and the pid-targeted SIGKILL). Three more remove the reply
+write timeout, cut the exec reply limit to the deadline alone, and remove the background reaper's
+wait. The `[cgroup]` mutations remove the
 `cgroup.kill` write, the child's move into the exec cgroup, the repeat kill of a waiting cgroup,
 the removal of a nested cgroup, and the startup probes of an unwritable and of an unlistable
 base. A mutation counts as caught only when the named test panics, and the log keeps the panic;
