@@ -446,7 +446,6 @@ fn stop_port_loop(listener: castellan_guest::vsock::Listener) {
         let ok = enc.finish();
         if let Err(e) = proto::write_frame(&mut conn, frame.id, proto::OK, &ok) {
             eprintln!("castellan-agent: stop-port reply failed: {e}");
-            continue;
         }
         unsafe {
             libc::kill(libc::getpid(), libc::SIGTERM);

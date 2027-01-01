@@ -1,9 +1,11 @@
 # castellan-microvm (slice A1, offline half)
 
 Pure, host-free pieces of the Firecracker adapter: the launch config, the jailer invocation, the
-NIC-less fence attestation and the adapter's admission limiter. **No** live boot, **no** `/proc`
-read, **no** jailer exec, **no** `Adapter` impl — the `castellan-api` trait is corrected in A4a and
-the thin glue lands after it.
+NIC-less fence attestation and the adapter's admission limiter. This crate has **no** live boot
+path of its own, **no** `/proc` read, **no** jailer exec, **no** `Adapter` impl — the
+`castellan-api` trait is corrected in A4a and the thin glue lands after it. The hosted boot gate
+runs this crate's `LaunchSpec`/`config_json` bytes under Firecracker (L8h, ADR 0017); see
+"Hosted boot" below.
 
 Contract: [concept r0.6.6](../../docs/concept.md) §8 row A1, §9; [ADR 0007](../../docs/adr/0007-isolate-substrate.md);
 [ADR 0009](../../docs/adr/0009-isolate-network-namespace.md) for the network namespace.
@@ -299,6 +301,21 @@ alongside it — B's listener is correctly absent, because it lives in B's own n
 it must still be `Fenced`. That is the regression N11 names, and it fails the moment the UDS name is
 shared again or a foreign pair is treated as this isolate's.
 
+## Hosted boot (L8h, ADR 0017)
+
+Run [53168157276](https://github.com/NevrLabs/castellan/actions/runs/53168157276) fed the config
+this crate generates to `firecracker --config-file` inside the chroot `launch::LaunchSpec` names,
+on GitHub-hosted `ubuntu-24.04` with KVM. The derived image booted with `init=/init` (pinned kernel
+`6.1.188+`), `castellan-init` was PID 1, execs ran as uid 1000 in their own cgroup, a real vsock
+connection from CID 2 was accepted, and a `STOP` on the stop port (a second port on the same vsock
+device; the launch config is unchanged for it) ended a live exec with signal 9 and a synced reboot.
+The console and Firecracker log of the green boot and of the four `[boot]` mutations are in the
+run's `boot-<sha>` artifact.
+
+What it does not prove: the jailer (L2), durability across a host power loss (the drive's default
+cache mode offers no guest flush), the production node and adapter stop deadline/escalation, and
+attestation or stalled-peer behaviour on the stop port.
+
 ## What is *not* proven here
 
 - **Nothing has run on Linux.** A1's "one full Linux test run" is still open (BUILD-MAP L1); the
@@ -306,7 +323,9 @@ shared again or a foreign pair is treated as this isolate's.
   `MSG_DONTWAIT` deadline test and its mutation — has never executed.
 - **No real jailer.** The argv is built, checked against the v1.18 parser and refused-on, never
   executed (L2).
-- **No real Firecracker.** The config has never been fed to `firecracker --config-file` (L2).
+- **No real Firecracker in this crate's own gate.** The hosted boot gate feeds the generated config
+  to `firecracker --config-file` (L8h, ADR 0017; see "Hosted boot" below); the jailer and the
+  production node remain open.
 - **No host evidence.** Nothing has read a real `/proc/<pid>/fd`, `ip -d -j link`, unix-socket
   table, `sock_diag` pair or cgroup (L3, L4, L6).
 - **The `Adapter` trait is not implemented.** No lease, no fence verdict recorded on a resource.

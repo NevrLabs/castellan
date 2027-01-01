@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use castellan_guest::ExecOutcome;
 use castellan_guest::client::{self as guest_client, Client, Limits};
-use castellan_guest::proto::{ExecReq, STOP_PORT};
+use castellan_guest::proto::{self, ExecReq, STOP_PORT};
 use castellan_microvm::jailer::isolate_root;
 use castellan_microvm::launch::{Artefact, LaunchSpec, Observed, Sha256, Vsock};
 
@@ -317,17 +317,13 @@ fn boot_proves_l8h() {
     let out = ok_stdout(
         sh(
             &mut client,
-            "if command -v sshd >/dev/null 2>&1; then echo sshd=present; else echo sshd=absent; fi; if [ -e /root/.ssh/authorized_keys ]; then echo authorized_keys=present; else echo authorized_keys=absent; fi",
+            "if command -v sshd >/dev/null 2>&1; then echo sshd=present; else echo sshd=absent; fi",
         ),
-        "sshd and authorized_keys",
+        "sshd absent from PATH",
     );
     assert!(
         out.contains("sshd=absent"),
         "sshd is absent from PATH: {out:?}"
-    );
-    assert!(
-        out.contains("authorized_keys=absent"),
-        "no authorized_keys exists: {out:?}"
     );
 
     let marker = format!("castellan-l8h-marker-{}", std::process::id());
@@ -357,7 +353,17 @@ fn boot_proves_l8h() {
         !exec_thread.is_finished(),
         "the long silent exec is live before the stop"
     );
-    guest_client::stop(&vsock_path, STOP_PORT, &Limits::default()).expect("STOP accepted");
+    let limits = Limits::default();
+    let dropped = guest_client::connect_port(&vsock_path, STOP_PORT, &limits)
+        .expect("stop port accepts a connection");
+    drop(dropped);
+    let mut wrong = guest_client::connect_port(&vsock_path, STOP_PORT, &limits)
+        .expect("stop port accepts a second connection");
+    proto::write_frame(&mut wrong, 1, proto::QUIESCE, &[])
+        .expect("send a wrong frame to the stop port");
+    drop(wrong);
+    let stop_started = Instant::now();
+    guest_client::stop(&vsock_path, STOP_PORT, &limits).expect("STOP accepted");
     let outcome = exec_thread
         .join()
         .expect("exec thread")
@@ -371,6 +377,11 @@ fn boot_proves_l8h() {
     assert!(
         !outcome.timed_out,
         "STOP ends the live exec with EXEC_EXIT signal 9 and timed_out false"
+    );
+    let stop_elapsed = stop_started.elapsed();
+    assert!(
+        stop_elapsed < Duration::from_secs(10),
+        "STOP ends the live exec in under 10 s, took {stop_elapsed:?}"
     );
 
     let status = wait_exit(&mut vm.child, Duration::from_secs(30))
@@ -413,5 +424,18 @@ fn boot_proves_l8h() {
         marker.as_str(),
         "marker is on disk after the stop (debugfs stderr: {})",
         String::from_utf8_lossy(&debugfs.stderr)
+    );
+
+    let auth_keys = Command::new("debugfs")
+        .arg("-R")
+        .arg("stat /root/.ssh/authorized_keys")
+        .arg(&copy)
+        .output()
+        .expect("run debugfs");
+    let mut auth_text = String::from_utf8_lossy(&auth_keys.stdout).into_owned();
+    auth_text.push_str(&String::from_utf8_lossy(&auth_keys.stderr));
+    assert!(
+        auth_text.contains("File not found"),
+        "no authorized_keys exists (debugfs: {auth_text:?})"
     );
 }

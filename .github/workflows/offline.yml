@@ -103,10 +103,15 @@ jobs:
   boot:
     name: verify (boot)
     needs: changes
-    if: needs.changes.outputs.boot == 'true'
+    if: ${{ always() && !cancelled() && needs.changes.outputs.boot != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
+      - name: Require the changes job to have succeeded
+        if: needs.changes.result != 'success'
+        run: |
+          echo "FAIL: the changes job did not succeed (result=${{ needs.changes.result }}); the boot gate must not be skipped"
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
