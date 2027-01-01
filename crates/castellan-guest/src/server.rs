@@ -94,8 +94,12 @@ impl<S: Write + ReplyTimeout> Write for Reply<'_, S> {
             None => Instant::now() + REPLY_WRITE_BOUND,
         };
         loop {
-            // A stop cuts the write limit to the signal plus 3 s: enough for a slow but healthy
-            // node to drain the last frame (ADR 0016, decision 1).
+            // Order: read the stop atomic, set the socket timeout from it (the signal plus 3 s
+            // once stopped: enough for a slow but healthy node to drain the last frame), then
+            // write. A signal that arrives while the write is blocked interrupts it (`EINTR`;
+            // the handlers have no `SA_RESTART`) and the next pass reads the stop and the shorter
+            // limit. A signal landing in the few instructions between the read and the syscall is
+            // the watchdog's 4 s to bound.
             let limit = match stop::write_deadline() {
                 Some(at) => base.min(at),
                 None => base,
@@ -310,6 +314,11 @@ pub fn serve<S: Read + Write + ReplyTimeout, H: GuestHooks>(
             continue;
         }
         last = frame.id;
+        if stop::stopped() {
+            // A stop refuses every request, not only an exec: the existing `IO` code, then close.
+            let _ = send_error(s, frame.id, code::IO, "agent is stopping");
+            return Err(ProtoError::Io(io::Error::other("agent is stopping")));
+        }
         match frame.kind {
             proto::EXEC => match ExecReq::decode(&frame.payload) {
                 Ok(req) => run_exec(s, frame.id, req, policy)?,
@@ -374,12 +383,9 @@ fn run_exec<S: Write + ReplyTimeout>(
     policy: &Policy,
 ) -> Result<(), ProtoError> {
     // An exec is live from before the stop check until its last frame is written: the watchdog
-    // does not exit the process in between (ADR 0016, decision 1).
+    // does not exit the process in between (ADR 0016, decision 1). `serve` has already refused
+    // the request if a stop was seen.
     let _exec = stop::live();
-    if stop::stopped() {
-        let _ = send_error(s, id, code::IO, "exec refused: the agent is stopping");
-        return Err(ProtoError::Io(io::Error::other("agent is stopping")));
-    }
     if req.argv.is_empty() || req.deadline_ms == 0 {
         return send_error(s, id, code::BAD_ARG, "exec needs argv and a deadline");
     }

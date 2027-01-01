@@ -17,8 +17,8 @@
 //! `UNIMPLEMENTED` until `fs-quiesced` exists.
 //!
 //! `SIGTERM` and `SIGINT` stop the agent in order (ADR 0016, decision 1): every live exec ends the
-//! way its deadline ends it so its frame still goes out, new execs are refused, and the process
-//! exits 0 as soon as no exec is live, at the latest 4 s after the signal. See
+//! way its deadline ends it so its frame still goes out, new requests are refused, and the process
+//! exits 0 as soon as no work is live, at the latest 4 s after the signal. See
 //! [`castellan_guest::stop`].
 //!
 //! With `--cgroup-root` every exec runs in a cgroup v2 of its own under that directory and is
@@ -127,6 +127,9 @@ fn main() {
         eprintln!("castellan-agent: cannot install the stop signal handlers: {e}");
         std::process::exit(1);
     }
+    if let Err(e) = stop::start_watchdog() {
+        eprintln!("castellan-agent: no stop watchdog ({e}); a stop will not end the process");
+    }
 
     let hooks = match (machine_id_path, agent_identity_path) {
         (Some(m), Some(a)) => {
@@ -211,6 +214,16 @@ fn main() {
         // Test seam: one connection on an inherited Unix stream, no vsock. It serves that one
         // connection and never accepts another: after a stop the watchdog ends the process, and
         // when the connection ends without one the agent exits here.
+        //
+        // Close-on-exec first: the connection is the agent's own, and no command it runs may
+        // inherit it (a command would keep the node's connection open after the agent is gone).
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+            eprintln!(
+                "castellan-agent: cannot set close-on-exec on --fd {fd}: {}",
+                std::io::Error::last_os_error()
+            );
+            std::process::exit(1);
+        }
         let mut conn = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) };
         if let Err(e) = serve(&mut conn, &hooks, &policy) {
             eprintln!("castellan-agent: connection ended: {e}");
@@ -229,7 +242,10 @@ fn main() {
     };
     eprintln!("castellan-agent: listening on vsock port {port}");
     loop {
-        // An idle accept is a wait like any other: it polls the stop pipe too (ADR 0016).
+        // The accept loop polls the stop pipe before each accept, so a stop while it waits is
+        // seen. `accept` itself can still block (a connection taken between the poll and the
+        // accept, or a foreign CID it closes and loops on): the watchdog is what ends the
+        // process then (ADR 0016).
         match stop::wait_readable(listener.as_raw_fd()) {
             Ok(false) => {}
             Ok(true) => wait_for_watchdog(),

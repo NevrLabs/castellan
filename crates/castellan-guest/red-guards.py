@@ -716,8 +716,40 @@ MUTATIONS = [
         "src/stop.rs",
         "            std::process::exit(0);",
         "            std::thread::sleep(Duration::from_secs(3600));",
-        [("stop", "a_stop_with_no_live_exec_exits_promptly")],
-        60,
+        [
+            ("stop", "a_stop_with_no_live_exec_exits_promptly"),
+            ("stop", "a_stop_exits_at_four_seconds_when_the_main_thread_cannot_progress"),
+        ],
+        90,
+    ),
+    (
+        "[linux] L9 a stop ends the exec between chunks",
+        "src/exec.rs",
+        "        if stop::stopped() {\n            return Ok(false);\n        }\n        if out.eof && err.eof {",
+        "        if out.eof && err.eof {",
+        [
+            (
+                "stop",
+                "a_stop_ends_a_live_exec_in_its_cgroup_and_sends_its_frame",
+            ),
+            (
+                "stop",
+                "a_stop_ends_a_live_exec_with_the_sweep_when_there_is_no_cgroup",
+            ),
+        ],
+        90,
+    ),
+    (
+        "[linux] L9 a stop ends the exec after the chunk in hand",
+        "src/exec.rs",
+        "                        if stop::stopped() {\n"
+        "                            return Ok(());\n"
+        "                        }",
+        "                        if false && stop::stopped() {\n"
+        "                            return Ok(());\n"
+        "                        }",
+        [("stop", "a_stop_ends_a_live_exec_for_a_slow_reader_and_sends_its_frame")],
+        90,
     ),
 ]
 

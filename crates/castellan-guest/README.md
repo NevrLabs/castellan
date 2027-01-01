@@ -207,46 +207,57 @@ It does not mount filesystems, does not set up the network, and does not restart
 handler sets the state (`STOPPED`, and the reply write deadline) and writes one byte to the pipe,
 and nothing else. The pipe is only ever polled, never drained, so no waiter can hide the signal
 from another; the state is the atomic the handler set. The handlers are installed without
-`SA_RESTART`, so a blocked write returns `EINTR` on the signal and the stop is re-checked on every
-write error. Neither signal is blocked in the agent, so no exec inherits a blocked one (and the
-agent unblocks both itself, as the init does). A watchdog thread waits on the pipe and exits the
-process (`process::exit(0)`) as soon as no work is live (no exec, no put), or 4 s after the signal
-at the latest. The 4 s sits inside the init's 5 s grace (`TERM_GRACE`), which SIGKILLs whatever is
-left after it, so the agent's exit — and the frames it sent — come first. A second signal changes
-nothing: the state is already set, the deadlines are armed on the first signal only, and the pipe
-is never drained.
+`SA_RESTART`, so a blocked write returns `EINTR` on the signal. Neither signal is blocked in the
+agent, so no exec inherits a blocked one (and the agent unblocks both itself, as the init does).
+A watchdog thread waits on the pipe and exits the process (`process::exit(0)`) as soon as no work
+is live (no exec, no put), or 4 s after the signal at the latest. The 4 s sits inside the init's
+5 s grace (`TERM_GRACE`), which SIGKILLs whatever is left after it, so the agent's exit — and the
+frames it sent — come first. A second signal changes nothing: the state is already set, the
+deadlines are armed on the first signal only, and the pipe is never drained. If the watchdog
+thread cannot be started the agent says so on stderr and keeps serving without it: the handlers
+still end its execs, but nothing exits the process at the 4 s bound.
 
-Every idle wait polls the same pipe, so the main thread ends its work instead of being killed at
-the signal: the accept, a request read (`Reply::read`) and a reply write. On a stop the remaining
-reply write limit becomes at most the signal plus 3 s (`STOP_WRITE_GRACE`), enough for a slow but
-healthy node to drain the last frame; a write to a stalled node gives up then, and the watchdog is
-the 4 s backstop for whatever the main thread cannot finish.
+Every idle wait checks the stop, so the main thread ends its work instead of being killed at the
+signal: the accept loop polls the pipe before each `accept` (an `accept` that blocks after that,
+on a connection taken between the poll and the call or on a foreign CID it closes, is the
+watchdog's to end); a request read polls the pipe beside the socket; a reply write reads the stop
+atomic, sets the socket timeout from it, then writes — a signal that arrives while the write is
+blocked interrupts it, and the next pass reads the stop and the shorter limit. On a stop the
+remaining reply write limit becomes at most the signal plus 3 s (`STOP_WRITE_GRACE`), enough for a
+slow but healthy node to drain the last frame; a write to a stalled node gives up then, and the
+watchdog is the 4 s backstop for whatever the main thread cannot finish.
 
 - **A live exec** is ended the way its own deadline ends it: `cgroup.kill` where there is a cgroup,
   the process-group kill plus the `/proc` sweep where there is not, then the reap and the bounded
-  drain. Its frame still goes out: the node that is reading receives `EXEC_EXIT` with `signal: 9`
-  (the child was `SIGKILL`ed), `code: null`, `timed_out: false`. A stalled node gets nothing.
-- **New execs are refused**: an `EXEC` read after a stop gets an `ERROR` frame with the existing
-  code `IO` ("exec refused: the agent is stopping") and the connection closes; no new wire code.
-  When the agent is idle the exit wins the race and the node just sees the connection close.
+  drain. The stop is checked between chunks and after every forwarded chunk, so a node reading a
+  few KiB/s cannot hold the exec past the grace. Its frame still goes out: the node that is
+  reading receives `EXEC_EXIT` with `signal: 9` (the child was `SIGKILL`ed), `code: null`,
+  `timed_out: false`. A stalled node gets nothing.
+- **Every new request is refused**: a request read after a stop gets an `ERROR` frame with the
+  existing code `IO` ("agent is stopping") and the connection closes; no new wire code. When the
+  agent is idle the exit wins the race and the node just sees the connection close.
 - **A put in progress** counts as live work: the watchdog waits for it inside the 4 s, and the put
   removes its temporary file when its byte stream ends before the final frame, so a stop leaves
   **no file at the final path and no `.castellan-tmp-*` file** behind. A stop that arrives after
-  the rename but before the reply leaves the new file in place. `get` and the hooks stop
+  the rename but before the reply leaves the new file in place, unacknowledged: the node never
+  gets its `put_ok` and must treat the file as present-but-unconfirmed. `get` and the hooks stop
   mid-reply.
 - **The agent exits with status 0** after a stop.
 
 `castellan-agent --fd N` is the test seam: it serves one connection on an inherited Unix stream
 instead of listening on AF_VSOCK, so the hosted gate (no vsock device) runs the real binary over a
-socketpair. It serves that one connection, never accepts another, and exits when the connection
-ends (after a stop the watchdog ends it); no image uses it.
+socketpair. It sets close-on-exec on that descriptor before it serves (no command inherits the
+node's connection), serves that one connection, never accepts another, and exits when the
+connection ends (after a stop the watchdog ends it); no image uses it.
 
 **What stays unproven:** the real boot. The stop is proven offline with the real binary over a
 socketpair, with and without a cgroup root; that the init forwards the signal to the agent, that the
 agent's exit ends a booted microVM's init (sync and reboot) and that the guest's last writes are on
-the disk is L8, not this branch. Also unproven: the watchdog's 4 s bound against a child in
-uninterruptible sleep (the exec's own cleanup is bounded at about 5 s in the worst case, and the
-watchdog ends it at 4 s).
+the disk is L8, not this branch. Also unproven: the accept loop on a real AF_VSOCK listener (the
+gate has no vsock device; the fd seam has no accept loop at all), and the watchdog's 4 s bound
+against a child in uninterruptible sleep (the exec's own cleanup is bounded at about 5 s in the
+worst case, and the watchdog ends it at 4 s; the 4 s itself is proven with the main thread blocked
+in a write to a stalled node and the signal delivered to the watchdog thread).
 
 ## Filesystem residuals
 
@@ -305,7 +316,7 @@ removes one guard at a time and shows the test that names it fail. Receipts: `re
 `receipts/red.log` (the original stub-first run) and `receipts/red-guards.log` (one mutation per
 guard) are from macOS; the workflow uploads the Linux logs as `guest-<sha>`.
 
-Nineteen mutations are marked `[linux]` and six `[cgroup]`; both print as **skipped** on macOS,
+Twenty-one mutations are marked `[linux]` and six `[cgroup]`; both print as **skipped** on macOS,
 never as green. On Linux the red step refuses to run without `CASTELLAN_CGROUP_ROOT`, which the
 hosted gate sets to a cgroup v2 directory delegated to the runner (see the workflow). One
 `[linux]` mutation removes
@@ -316,11 +327,12 @@ break the init (the subreaper
 call, reaping, signal forwarding, the final kill, the 5 s SIGKILL escalation, the PID 1 reboot,
 the unblock of the handled signals, and the pid-targeted SIGKILL). Three more remove the reply
 write timeout, cut the exec reply limit to the deadline alone, and remove the background reaper's
-wait. Three break the agent's stop: the `SIGTERM`/`SIGINT` handler install, the 3 s stop write
+wait. Five break the agent's stop: the `SIGTERM`/`SIGINT` handler install, the 3 s stop write
 limit (the blocked-write test exits inside signal + 3.6 s, so the watchdog's 4 s does not cover
-for it), and the watchdog that exits the process (named to the idle test, where the main thread
-has nothing to finish). A stop during a put is proven by `m4` above. The `[cgroup]` mutations
-remove the
+for it), the stop check between chunks in `drive`, the stop check after each forwarded chunk in
+the pump (the slow-reader test: a node reading a few KiB/s), and the watchdog that exits the
+process (named to the idle test and to the 4 s test, where the main thread has nothing to finish).
+A stop during a put is proven by `m4` above. The `[cgroup]` mutations remove the
 `cgroup.kill` write (also on the stop path), the child's move into the exec cgroup, the repeat kill
 of a waiting cgroup,
 the removal of a nested cgroup, and the startup probes of an unwritable and of an unlistable

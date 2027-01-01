@@ -514,6 +514,12 @@ impl<P: Read + AsRawFd> Pipe<P> {
                     if keep > 0 {
                         self.sent += keep;
                         sink(self.which, &buf[..keep])?;
+                        // A stop ends the exec after the chunk in hand, even mid-firehose: the
+                        // sink can block on a slow node, so a pass over `READ_BUDGET` chunks must
+                        // not delay the stop past the grace (ADR 0016, decision 1).
+                        if stop::stopped() {
+                            return Ok(());
+                        }
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),

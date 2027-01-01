@@ -89,7 +89,7 @@ fn unblock_signals() -> io::Result<()> {
     Ok(())
 }
 
-/// Install the `SIGTERM`/`SIGINT` handlers and start the stop watchdog.
+/// Install the `SIGTERM`/`SIGINT` handlers and the self-pipe they write to.
 pub fn install() -> io::Result<()> {
     let _ = BASE.set(Instant::now());
     let mut fds = [0i32; 2];
@@ -123,8 +123,16 @@ pub fn install() -> io::Result<()> {
             }
         }
     }
-    unblock_signals()?;
-    let _watchdog = std::thread::spawn(watch);
+    unblock_signals()
+}
+
+/// Start the stop watchdog thread. An error leaves the handlers installed and the agent running
+/// without a watchdog: a stop then still ends its execs, but nothing exits the process at the 4 s
+/// bound, so the caller must say so on stderr.
+pub fn start_watchdog() -> io::Result<()> {
+    std::thread::Builder::new()
+        .name("stop-watchdog".to_owned())
+        .spawn(watch)?;
     Ok(())
 }
 
