@@ -658,7 +658,7 @@ fn agent_startup_refuses_uid_without_passwd_entry() {
         "a uid without a passwd home must fail startup: {err}"
     );
     assert!(
-        err.contains("passwd home"),
+        err.contains("passwd entry or empty home"),
         "missing passwd-home refusal message; stderr: {err}"
     );
 }

@@ -293,9 +293,12 @@ watchdog is the 4 s backstop for whatever the main thread cannot finish.
   agent is idle the exit wins the race and the node just sees the connection close.
 - **A put in progress** counts as live work: the watchdog waits for it inside the 4 s, and the put
   removes its temporary file when its byte stream ends before the final frame, so a stop leaves
-  **no file at the final path and no `.castellan-tmp-*` file** behind. A stop that arrives after
-  the rename but before the reply leaves the new file in place, unacknowledged: the node never
-  gets its `put_ok` and must treat the file as present-but-unconfirmed. A `get` is aborted between
+  **no file at the final path and no `.castellan-tmp-*` file** behind. With `--exec-uid` the
+  commit boundary is the agent closing the transfer child's byte stream: a stop observed before
+  that closes the stream, and the child removes its temp file; only a stop after the rename
+  leaves the new file in place, unacknowledged: the node never gets its `put_ok` and must treat
+  the file as present-but-unconfirmed. A transfer child stuck in the kernel past the 4 s may
+  leave its temp file. A `get` is aborted between
   chunks (the node sees the connection close, not the rest of the file); a running hook finishes.
 - **The agent exits with status 0** after a stop.
 
@@ -371,7 +374,7 @@ removes one guard at a time and shows the test that names it fail. Receipts: `re
 `receipts/red.log` (the original stub-first run) and `receipts/red-guards.log` (one mutation per
 guard) are from macOS; the workflow uploads the Linux logs as `guest-<sha>`.
 
-Twenty-nine mutations are marked `[linux]` and six `[cgroup]`; both print as **skipped** on macOS,
+Thirty mutations are marked `[linux]` and six `[cgroup]`; both print as **skipped** on macOS,
 never as green. On Linux the red step refuses to run without `CASTELLAN_CGROUP_ROOT`, which the
 hosted gate sets to a cgroup v2 directory delegated to the runner (see the workflow). One
 `[linux]` mutation removes
@@ -389,8 +392,9 @@ the pump (the slow-reader test: a node reading 64 KiB/s), the request-read poll 
 stop (the parked-agent test), the refusal of a queued request after a stop (the queued-request
 test), and the watchdog that ends the process (named to the idle test and to the 4 s test, where
 the main thread cannot end it: it has nothing to finish, or it is blocked in a write). A stop
-during a put is proven by `m4` above and, with `--exec-uid`, by the transfer child's temp-file
-cleanup mutation. Five more break the exec uid drop: remove the `setuid`, remove the `setgroups`
+during a put is proven by `m4` above, with `--exec-uid` by the transfer child's temp-file
+cleanup mutation, and a stop before the commit by the check before the end is sent to the child.
+Five more break the exec uid drop: remove the `setuid`, remove the `setgroups`
 clear, remove `PR_SET_NO_NEW_PRIVS`, remove the `--require-exec-uid` startup refusal, and remove
 the transfer child's drop. The `[cgroup]` mutations remove the
 `cgroup.kill` write (also on the stop path), the child's move into the exec cgroup, the repeat kill

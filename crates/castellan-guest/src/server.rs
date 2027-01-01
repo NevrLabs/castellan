@@ -724,6 +724,13 @@ fn run_put<S: Read + Write>(
             &format!("short put: {written} of {declared} bytes"),
         );
     }
+    // A stop observed before the commit aborts the put: dropping the sink closes the child's
+    // byte stream (it removes its temp file) or removes the temp file. Only a stop after the
+    // rename leaves the new file in place (ADR 0016).
+    if stop::stopped() {
+        sink.take();
+        return Err(ProtoError::Io(io::Error::other("agent is stopping")));
+    }
     match sink {
         Some(Sink::Temp(t)) => {
             if let Err(e) = t.commit(target) {

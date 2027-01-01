@@ -827,6 +827,14 @@ MUTATIONS = [
         ],
         90,
     ),
+    (
+        "[linux] L9 a stop before the put commit aborts the put",
+        "src/server.rs",
+        "    // A stop observed before the commit aborts the put: dropping the sink closes the child's\n    // byte stream (it removes its temp file) or removes the temp file. Only a stop after the\n    // rename leaves the new file in place (ADR 0016).\n    if stop::stopped() {",
+        "    // A stop observed before the commit aborts the put: dropping the sink closes the child's\n    // byte stream (it removes its temp file) or removes the temp file. Only a stop after the\n    // rename leaves the new file in place (ADR 0016).\n    if false && stop::stopped() {",
+        [("stop", "a_stop_before_put_end_aborts_the_put")],
+        90,
+    ),
 ]
 
 
