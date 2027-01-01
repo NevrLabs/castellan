@@ -364,7 +364,8 @@ mod tests {
     }
 
     fn has_pair(cmd: &[String], a: &str, b: &str) -> bool {
-        cmd.windows(2).any(|w| w[0].as_str() == a && w[1].as_str() == b)
+        cmd.windows(2)
+            .any(|w| w[0].as_str() == a && w[1].as_str() == b)
     }
 
     #[test]

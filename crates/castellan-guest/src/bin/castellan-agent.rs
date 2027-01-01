@@ -414,7 +414,7 @@ fn main() {
 /// up the only orderly stop; it writes `OK` and then raises `SIGTERM` on the agent. The signal,
 /// not a flag: ADR 0016's write cap and watchdog depend on the real handler.
 #[cfg(target_os = "linux")]
-fn stop_port_loop(listener: vsock::Listener) {
+fn stop_port_loop(listener: castellan_guest::vsock::Listener) {
     use castellan_guest::proto;
     loop {
         let mut conn = match listener.accept() {
@@ -435,7 +435,10 @@ fn stop_port_loop(listener: vsock::Listener) {
             }
         };
         if frame.kind != proto::STOP || !frame.payload.is_empty() {
-            eprintln!("castellan-agent: stop port refused a frame of kind 0x{:02x}", frame.kind);
+            eprintln!(
+                "castellan-agent: stop port refused a frame of kind 0x{:02x}",
+                frame.kind
+            );
             continue;
         }
         let mut enc = proto::Enc::new();

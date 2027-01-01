@@ -577,11 +577,15 @@ pub fn connect_port(uds: &Path, port: u32, limits: &Limits) -> Result<UnixStream
         deadline,
     };
     let request = format!("CONNECT {port}\n");
-    bounded.write_all(request.as_bytes()).map_err(|e| deadline_error(ProtoError::Io(e)))?;
+    bounded
+        .write_all(request.as_bytes())
+        .map_err(|e| deadline_error(ProtoError::Io(e)))?;
     let mut reply = Vec::with_capacity(32);
     while reply.len() < 64 {
         let mut byte = [0u8; 1];
-        let n = bounded.read(&mut byte).map_err(|e| deadline_error(ProtoError::Io(e)))?;
+        let n = bounded
+            .read(&mut byte)
+            .map_err(|e| deadline_error(ProtoError::Io(e)))?;
         if n == 0 {
             return Err(ProtoError::Truncated);
         }

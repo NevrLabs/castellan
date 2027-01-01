@@ -39,7 +39,11 @@ fn sha256_hex(path: &Path) -> String {
         .arg(path)
         .output()
         .expect("run sha256sum");
-    assert!(out.status.success(), "sha256sum failed for {}", path.display());
+    assert!(
+        out.status.success(),
+        "sha256sum failed for {}",
+        path.display()
+    );
     String::from_utf8_lossy(&out.stdout)
         .split_whitespace()
         .next()
@@ -249,7 +253,10 @@ fn boot_proves_l8h() {
     assert_eq!(out.trim(), "castellan-init", "PID 1 is castellan-init");
 
     let out = ok_stdout(
-        sh(&mut client, "stat -c '%u:%g' /usr/local/bin/castellan-agent"),
+        sh(
+            &mut client,
+            "stat -c '%u:%g' /usr/local/bin/castellan-agent",
+        ),
         "agent owner",
     );
     assert_eq!(out.trim(), "0:0", "agent binary is owned by 0:0");
@@ -324,9 +331,7 @@ fn boot_proves_l8h() {
     );
 
     let marker = format!("castellan-l8h-marker-{}", std::process::id());
-    let script = format!(
-        "printf '%s' '{marker}' > /workspace/marker; echo ready; exec sleep 300"
-    );
+    let script = format!("printf '%s' '{marker}' > /workspace/marker; echo ready; exec sleep 300");
     let req = ExecReq {
         argv: vec!["/bin/sh".into(), "-c".into(), script],
         cwd: Some("/workspace".into()),
@@ -392,7 +397,10 @@ fn boot_proves_l8h() {
         .status()
         .expect("run e2fsck -fy");
     let code = e2fsck.code().unwrap_or(-1);
-    assert!((0..=1).contains(&code), "e2fsck -fy replay failed: {e2fsck}");
+    assert!(
+        (0..=1).contains(&code),
+        "e2fsck -fy replay failed: {e2fsck}"
+    );
     let debugfs = Command::new("debugfs")
         .arg("-R")
         .arg("cat /workspace/marker")
