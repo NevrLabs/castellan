@@ -583,8 +583,6 @@ fn run_put<S: Read + Write>(
     begin: PutBegin,
     policy: &Policy,
 ) -> Result<(), ProtoError> {
-    // The put is live work while `serve` holds the request's mark; on a stop the loop below
-    // returns and drops the temporary file before the process exits (ADR 0016, decision 1).
     enum Sink {
         Temp(TempFile),
         #[cfg(target_os = "linux")]
@@ -641,7 +639,9 @@ fn run_put<S: Read + Write>(
     // nobody reads is a hang, and a hang is worse than an error.
     let (mut written, mut drained_bytes, mut drained_frames) = (0u64, 0u64, 0u64);
     loop {
-        // A stop ends the put: returning drops the temporary file, so it never reaches a snapshot.
+        // The put is live work while `serve` holds the request's mark; on a stop this returns
+        // and drops the sink (closing the transfer child's stream so it removes its temp file)
+        // before the process exits (ADR 0016, decision 1).
         if stop::stopped() {
             return Err(ProtoError::Io(io::Error::other("agent is stopping")));
         }
@@ -724,9 +724,9 @@ fn run_put<S: Read + Write>(
             &format!("short put: {written} of {declared} bytes"),
         );
     }
-    // A stop observed before the commit aborts the put: dropping the sink closes the child's
-    // byte stream (it removes its temp file) or removes the temp file. Only a stop after the
-    // rename leaves the new file in place (ADR 0016).
+    // A stop seen before the commit aborts the put: dropping the sink closes the child's byte
+    // stream (it removes its temp file) or removes the temp file. After the commit byte the file
+    // is complete and may land, with or without the OK reaching the node (ADR 0016).
     if stop::stopped() {
         sink.take();
         return Err(ProtoError::Io(io::Error::other("agent is stopping")));

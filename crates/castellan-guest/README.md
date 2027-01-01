@@ -294,11 +294,10 @@ watchdog is the 4 s backstop for whatever the main thread cannot finish.
 - **A put in progress** counts as live work: the watchdog waits for it inside the 4 s, and the put
   removes its temporary file when its byte stream ends before the final frame, so a stop leaves
   **no file at the final path and no `.castellan-tmp-*` file** behind. With `--exec-uid` the
-  commit boundary is the agent closing the transfer child's byte stream: a stop observed before
-  that closes the stream, and the child removes its temp file; only a stop after the rename
-  leaves the new file in place, unacknowledged: the node never gets its `put_ok` and must treat
-  the file as present-but-unconfirmed. A transfer child stuck in the kernel past the 4 s may
-  leave its temp file. A `get` is aborted between
+  commit boundary is the agent closing the transfer child's byte stream: a stop seen before the
+  commit aborts the put (the child removes its temp file); after the commit byte the file is
+  complete and may land, with or without the OK reaching the node. A transfer child stuck in the
+  kernel past the 4 s may leave its temp file. A `get` is aborted between
   chunks (the node sees the connection close, not the rest of the file); a running hook finishes.
 - **The agent exits with status 0** after a stop.
 

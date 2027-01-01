@@ -641,6 +641,8 @@ fn agent_startup_refuses_uid_without_passwd_entry() {
     let child = Command::new("sudo")
         .args([
             "-n",
+            "timeout",
+            "10",
             AGENT,
             "--exec-uid",
             "4294967295",
@@ -819,7 +821,7 @@ fn agent_startup_refuses_when_transfer_probe_fails() {
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::set_permissions(&blocked_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     let child = Command::new("sudo")
-        .arg("-n")
+        .args(["-n", "timeout", "10"])
         .arg(&bin)
         .args(["--exec-uid", "65534", "--exec-gid", "65534"])
         .stdout(Stdio::null())

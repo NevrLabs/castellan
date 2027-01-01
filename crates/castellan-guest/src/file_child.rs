@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 /// node sees an IO error for the put/get instead of a hang. A killed put child leaves its temp
 /// file. Transfers join no cgroup, so this is their only bound.
 const TRANSFER_WAIT: Duration = Duration::from_secs(30);
-/// An abort (a stop or a dropped sink) waits this long for the child to remove its temp file,
-/// then kills it; this stays inside the stop grace.
+/// An already-killed child is waited on this long; if it still does not go, it is reaped in the
+/// background.
 const ABORT_WAIT: Duration = Duration::from_secs(2);
 const POLL_STEP: Duration = Duration::from_millis(20);
 
@@ -270,7 +270,7 @@ impl Drop for PutChild {
         self.finished = true;
         self.stdin.take();
         if let Some(child) = self.child.take() {
-            let _ = wait_bounded(child, ABORT_WAIT);
+            let _ = wait_bounded(child, TRANSFER_WAIT);
         }
         self.stdout.take();
     }

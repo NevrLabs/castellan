@@ -807,6 +807,29 @@ fn a_stop_before_put_end_aborts_the_put() {
     run_stop_uid_helper("gap");
 }
 
+fn agent_is_stopped(pid: i32) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    stat.rsplit_once(')')
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+        == Some("T")
+}
+
+fn wait_stopped(pid: i32) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if agent_is_stopped(pid) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "agent pid {pid} did not enter the stopped state"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn stop_before_put_end(dir: &Path, uid: Option<(u32, u32)>) {
     let (mut agent, mut near, target, temp) = start_put_data(dir, uid, &[b'x'; 64]);
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -821,10 +844,20 @@ fn stop_before_put_end(dir: &Path, uid: Option<(u32, u32)>) {
         );
         thread::sleep(Duration::from_millis(10));
     }
+    // Let the agent finish the last frame and park in its request read; then hold it there while
+    // the stop and PUT_END arrive, so the recheck after the loop is always the one that runs.
+    thread::sleep(Duration::from_millis(200));
+    unsafe {
+        libc::kill(agent.pid, libc::SIGSTOP);
+    }
+    wait_stopped(agent.pid);
     unsafe {
         libc::kill(agent.pid, libc::SIGTERM);
     }
     proto::write_frame(&mut near, 1, proto::PUT_END, &[]).expect("send PUT_END after SIGTERM");
+    unsafe {
+        libc::kill(agent.pid, libc::SIGCONT);
+    }
     let status = wait_exit(&mut agent.child, GRACE)
         .expect("an agent in the middle of a put did not exit inside the grace");
     assert_eq!(status.code(), Some(0), "the agent exited with {status:?}");
