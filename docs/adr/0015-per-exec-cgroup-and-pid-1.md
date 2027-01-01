@@ -1,6 +1,6 @@
 # ADR 0015: one cgroup v2 per exec, and PID 1 is a minimal init
 
-**Status: Proposed (2026-12-31).** Closes the guest agent's open item O6 in `docs/plan/BUILD-MAP.md` on the offline half. The live half still has to show it inside a booted microVM (L1-L7). Does not amend the exec contract in concept §7.1.
+**Status: Accepted (2027-01-01).** Built and merged in PR #21 and PR #22 (`9a2fd27`, `babf15e`). Closes the guest agent's open item O6 in `docs/plan/BUILD-MAP.md` on the offline half. The live half still has to show it inside a booted microVM (L1-L8). Does not amend the exec contract in concept §7.1; [ADR 0016](0016-exec-uid-and-orderly-stop.md) does.
 
 ## Decision
 
