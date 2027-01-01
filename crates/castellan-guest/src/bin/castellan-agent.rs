@@ -208,13 +208,17 @@ fn main() {
         eprintln!("castellan-agent: no cgroup per exec; the /proc sweep is the fallback");
     }
     if let Some(fd) = conn_fd {
-        // Test seam: one connection on an inherited Unix stream, no vsock. The stop watchdog
-        // ends the process; nothing else is left to serve.
+        // Test seam: one connection on an inherited Unix stream, no vsock. It serves that one
+        // connection and never accepts another: after a stop the watchdog ends the process, and
+        // when the connection ends without one the agent exits here.
         let mut conn = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) };
         if let Err(e) = serve(&mut conn, &hooks, &policy) {
             eprintln!("castellan-agent: connection ended: {e}");
         }
-        wait_for_watchdog();
+        if stop::stopped() {
+            wait_for_watchdog();
+        }
+        std::process::exit(0);
     }
     let listener = match vsock::Listener::bind(port) {
         Ok(l) => l,

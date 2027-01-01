@@ -71,11 +71,6 @@ impl ReplyTimeout for crate::vsock::Stream {
 /// after its deadline, so it must stay at least as long as the node's `exec_grace`.
 const REPLY_WRITE_BOUND: Duration = Duration::from_secs(5);
 
-/// Longest one reply write call blocks before it re-checks the stop signal. A stop cuts the write
-/// limit to this, so a write blocked on a stalled node returns within about 1 s instead of the
-/// remaining limit (ADR 0016, decision 1).
-const STOP_WRITE_BOUND: Duration = Duration::from_secs(1);
-
 /// A reply stream whose every write call is bounded. With an absolute limit (an exec reply), the
 /// remaining time is recomputed before each write call; without one, each write gets the fixed
 /// bound.
@@ -94,11 +89,17 @@ fn write_timed_out(e: &io::Error) -> bool {
 
 impl<S: Write + ReplyTimeout> Write for Reply<'_, S> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let limit = match self.limit {
+        let base = match self.limit {
             Some(limit) => limit,
             None => Instant::now() + REPLY_WRITE_BOUND,
         };
         loop {
+            // A stop cuts the write limit to the signal plus 3 s: enough for a slow but healthy
+            // node to drain the last frame (ADR 0016, decision 1).
+            let limit = match stop::write_deadline() {
+                Some(at) => base.min(at),
+                None => base,
+            };
             let now = Instant::now();
             if now >= limit {
                 return Err(io::Error::new(
@@ -106,19 +107,20 @@ impl<S: Write + ReplyTimeout> Write for Reply<'_, S> {
                     "reply deadline elapsed",
                 ));
             }
-            // A stop cuts the wait to one slice (ADR 0016, decision 1).
-            let left = (limit - now).max(Duration::from_millis(1));
-            let bound = left.min(STOP_WRITE_BOUND);
+            let bound = (limit - now).max(Duration::from_millis(1));
             self.stream.set_reply_timeout(Some(bound))?;
             match self.stream.write(buf) {
                 Ok(n) => return Ok(n),
-                Err(e) if write_timed_out(&e) => {
-                    // The slice ended: a stop ends the write now, else retry until the limit.
-                    if stop::stopped() || Instant::now() >= limit {
-                        return Err(e);
+                Err(e) if write_timed_out(&e) || e.kind() == io::ErrorKind::Interrupted => {
+                    // A signal interrupted the wait (the handlers have no `SA_RESTART`) or the
+                    // bound expired: the next pass re-reads the stop and the limit.
+                    if Instant::now() >= limit {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "reply deadline elapsed",
+                        ));
                     }
                 }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(e),
             }
         }
@@ -373,7 +375,7 @@ fn run_exec<S: Write + ReplyTimeout>(
 ) -> Result<(), ProtoError> {
     // An exec is live from before the stop check until its last frame is written: the watchdog
     // does not exit the process in between (ADR 0016, decision 1).
-    let _live = stop::live_exec();
+    let _exec = stop::live();
     if stop::stopped() {
         let _ = send_error(s, id, code::IO, "exec refused: the agent is stopping");
         return Err(ProtoError::Io(io::Error::other("agent is stopping")));
@@ -532,6 +534,9 @@ fn run_put<S: Read + Write>(
     begin: PutBegin,
     policy: &Policy,
 ) -> Result<(), ProtoError> {
+    // A put in progress is live work: the watchdog waits for it, so a stop removes the temporary
+    // file before the process exits (ADR 0016, decision 1).
+    let _put = stop::live();
     let declared = begin.len;
     let target = Path::new(&begin.path);
     let mut failure: Option<(u32, String)> = None;
@@ -554,6 +559,10 @@ fn run_put<S: Read + Write>(
     // nobody reads is a hang, and a hang is worse than an error.
     let (mut written, mut drained_bytes, mut drained_frames) = (0u64, 0u64, 0u64);
     loop {
+        // A stop ends the put: returning drops the temporary file, so it never reaches a snapshot.
+        if stop::stopped() {
+            return Err(ProtoError::Io(io::Error::other("agent is stopping")));
+        }
         let frame = proto::read_frame(s, policy.max_frame)?;
         if frame.id != id {
             // Remove the temp file before the refusal leaves: a caller that reads the error

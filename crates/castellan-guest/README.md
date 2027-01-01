@@ -204,18 +204,23 @@ It does not mount filesystems, does not set up the network, and does not restart
 ## Stop (L9, ADR 0016 decision 1)
 
 `castellan-agent` installs `SIGTERM` and `SIGINT` handlers with the init's self-pipe pattern: the
-handler writes one byte and does nothing else. Neither signal is blocked in the agent, so no exec
-inherits a blocked one (and the agent unblocks both itself, as the init does). A watchdog thread
-waits on the pipe and exits the process (`process::exit(0)`) as soon as no exec is live, or 4 s
-after the signal at the latest. The 4 s sits inside the init's 5 s grace (`TERM_GRACE`), which
-SIGKILLs whatever is left after it, so the agent's exit — and the frames it sent — come first. A
-second signal changes nothing: the grace is armed on the first one and the pipe is never drained.
+handler sets the state (`STOPPED`, and the reply write deadline) and writes one byte to the pipe,
+and nothing else. The pipe is only ever polled, never drained, so no waiter can hide the signal
+from another; the state is the atomic the handler set. The handlers are installed without
+`SA_RESTART`, so a blocked write returns `EINTR` on the signal and the stop is re-checked on every
+write error. Neither signal is blocked in the agent, so no exec inherits a blocked one (and the
+agent unblocks both itself, as the init does). A watchdog thread waits on the pipe and exits the
+process (`process::exit(0)`) as soon as no work is live (no exec, no put), or 4 s after the signal
+at the latest. The 4 s sits inside the init's 5 s grace (`TERM_GRACE`), which SIGKILLs whatever is
+left after it, so the agent's exit — and the frames it sent — come first. A second signal changes
+nothing: the state is already set, the deadlines are armed on the first signal only, and the pipe
+is never drained.
 
 Every idle wait polls the same pipe, so the main thread ends its work instead of being killed at
-the signal: the accept, a request read (`Reply::read`) and a reply write (in 1 s slices, so a write
-blocked on a stalled node returns within about 1 s instead of the remaining limit, up to an hour
-for a long exec). The watchdog is the exit path whatever the main thread is doing, so the 4 s holds
-even when a write is stuck.
+the signal: the accept, a request read (`Reply::read`) and a reply write. On a stop the remaining
+reply write limit becomes at most the signal plus 3 s (`STOP_WRITE_GRACE`), enough for a slow but
+healthy node to drain the last frame; a write to a stalled node gives up then, and the watchdog is
+the 4 s backstop for whatever the main thread cannot finish.
 
 - **A live exec** is ended the way its own deadline ends it: `cgroup.kill` where there is a cgroup,
   the process-group kill plus the `/proc` sweep where there is not, then the reap and the bounded
@@ -224,14 +229,17 @@ even when a write is stuck.
 - **New execs are refused**: an `EXEC` read after a stop gets an `ERROR` frame with the existing
   code `IO` ("exec refused: the agent is stopping") and the connection closes; no new wire code.
   When the agent is idle the exit wins the race and the node just sees the connection close.
-- **A put in progress** is aborted the same way. `put` writes a temporary file and renames it only
-  at the end, so an aborted put leaves **no file at the final path**; the temporary file may remain
-  when the process exits before its drop runs. `get` and the hooks stop mid-reply.
+- **A put in progress** counts as live work: the watchdog waits for it inside the 4 s, and the put
+  removes its temporary file when its byte stream ends before the final frame, so a stop leaves
+  **no file at the final path and no `.castellan-tmp-*` file** behind. A stop that arrives after
+  the rename but before the reply leaves the new file in place. `get` and the hooks stop
+  mid-reply.
 - **The agent exits with status 0** after a stop.
 
 `castellan-agent --fd N` is the test seam: it serves one connection on an inherited Unix stream
 instead of listening on AF_VSOCK, so the hosted gate (no vsock device) runs the real binary over a
-socketpair. It serves that one connection and then waits for the watchdog; no image uses it.
+socketpair. It serves that one connection, never accepts another, and exits when the connection
+ends (after a stop the watchdog ends it); no image uses it.
 
 **What stays unproven:** the real boot. The stop is proven offline with the real binary over a
 socketpair, with and without a cgroup root; that the init forwards the signal to the agent, that the
@@ -308,8 +316,10 @@ break the init (the subreaper
 call, reaping, signal forwarding, the final kill, the 5 s SIGKILL escalation, the PID 1 reboot,
 the unblock of the handled signals, and the pid-targeted SIGKILL). Three more remove the reply
 write timeout, cut the exec reply limit to the deadline alone, and remove the background reaper's
-wait. Three break the agent's stop: the `SIGTERM`/`SIGINT` handler install, the 1 s slice that
-shortens a stalled reply write, and the watchdog that exits the process. The `[cgroup]` mutations
+wait. Three break the agent's stop: the `SIGTERM`/`SIGINT` handler install, the 3 s stop write
+limit (the blocked-write test exits inside signal + 3.6 s, so the watchdog's 4 s does not cover
+for it), and the watchdog that exits the process (named to the idle test, where the main thread
+has nothing to finish). A stop during a put is proven by `m4` above. The `[cgroup]` mutations
 remove the
 `cgroup.kill` write (also on the stop path), the child's move into the exec cgroup, the repeat kill
 of a waiting cgroup,

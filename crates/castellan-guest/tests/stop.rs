@@ -22,6 +22,11 @@ const AGENT: &str = env!("CARGO_BIN_EXE_castellan-agent");
 /// The init's grace: the agent must be gone inside it (`src/init.rs` `TERM_GRACE`).
 const GRACE: Duration = Duration::from_secs(5);
 
+/// A stop cuts a stalled reply write to the signal plus 3 s (`src/stop.rs` `STOP_WRITE_GRACE`),
+/// then the exec ends and the agent exits; 0.6 s of margin for the cleanup. The watchdog's 4 s is
+/// past this bound, so it cannot cover for a write limit that is not cut.
+const STOP_WRITE_LIMIT: Duration = Duration::from_millis(3600);
+
 static SERIAL: Mutex<()> = Mutex::new(());
 
 /// A process this test started, killed when the test ends, however it ends.
@@ -132,6 +137,39 @@ fn wait_pidfile(path: &Path, timeout: Duration) -> i32 {
         );
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// The put's temporary file in `dir` (`.castellan-tmp-*`), waited for: a put creates it at
+/// `PUT_BEGIN`.
+fn wait_temp(dir: &Path, timeout: Duration) -> PathBuf {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let mut found = temp_files(dir);
+        if let Some(path) = found.pop() {
+            return path;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no temporary file in {} after {timeout:?}",
+            dir.display()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Every temporary file a put left in `dir`.
+fn temp_files(dir: &Path) -> Vec<PathBuf> {
+    let mut left = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return left;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().contains(".castellan-tmp-") {
+            left.push(entry.path());
+        }
+    }
+    left
 }
 
 /// Reaped and gone: the numeric pid no longer exists at all.
@@ -333,10 +371,47 @@ fn a_stop_ends_a_blocked_write_and_exits_within_the_grace() {
     assert_eq!(status.code(), Some(0), "the agent exited with {status:?}");
     let elapsed = stopped.elapsed();
     assert!(
-        elapsed < GRACE,
-        "the blocked agent took {elapsed:?} to exit after the stop"
+        elapsed < STOP_WRITE_LIMIT,
+        "the blocked agent took {elapsed:?} to exit after the stop; a stalled write gives up at \
+         signal + 3 s and the watchdog is only the 4 s backstop"
     );
     assert_gone(leader_pid);
     leader_kill.disarm();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_stop_during_a_put_removes_the_temporary_file() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tmpdir("put");
+    let target = dir.join("payload.bin");
+    let (near, far) = UnixStream::pair().unwrap();
+    let mut agent = spawn_agent(far, None);
+    let begin = proto::PutBegin {
+        path: target.to_str().unwrap().into(),
+        mode: 0o644,
+        len: 64,
+    };
+    let mut node = &near;
+    proto::write_frame(&mut node, 1, proto::PUT_BEGIN, &begin.encode().unwrap()).unwrap();
+    let mut chunk = proto::Enc::new();
+    chunk.bytes(b"0123456789", 64).unwrap();
+    proto::write_frame(&mut node, 1, proto::PUT_DATA, &chunk.finish()).unwrap();
+    // The put is in progress: its temporary file is on disk and it waits for the rest of its
+    // byte stream (no PUT_END).
+    let temp = wait_temp(&dir, Duration::from_secs(10));
+    let stopped = Instant::now();
+    unsafe {
+        libc::kill(agent.pid, libc::SIGTERM);
+    }
+    let status = wait_exit(&mut agent.child, GRACE)
+        .expect("an agent in the middle of a put did not exit inside the grace");
+    assert_eq!(status.code(), Some(0), "the agent exited with {status:?} during a put");
+    let elapsed = stopped.elapsed();
+    assert!(elapsed < GRACE, "the agent took {elapsed:?} to exit after the stop during a put");
+    assert!(!target.exists(), "an aborted put left a file at the final path");
+    assert!(!temp.exists(), "an aborted put left its temporary file: {}", temp.display());
+    let left = temp_files(&dir);
+    assert!(left.is_empty(), "a stop during a put left temporary files: {left:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }

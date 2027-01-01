@@ -268,6 +268,7 @@ MUTATIONS = [
         [
             ("guards", "a_refused_put_never_touches_an_existing_file"),
             ("guards", "a_put_that_breaks_mid_stream_leaves_no_temp_file"),
+            ("stop", "a_stop_during_a_put_removes_the_temporary_file"),
         ],
         60,
     ),
@@ -703,10 +704,10 @@ MUTATIONS = [
         60,
     ),
     (
-        "[linux] L9 a stop shortens the reply write limit to 1 s",
+        "[linux] L9 a stop cuts the reply write limit to the signal plus 3 s",
         "src/server.rs",
-        "            let bound = left.min(STOP_WRITE_BOUND);",
-        "            let bound = left;",
+        "                Some(at) => base.min(at),",
+        "                Some(_) => base,",
         [("stop", "a_stop_ends_a_blocked_write_and_exits_within_the_grace")],
         60,
     ),
@@ -715,10 +716,7 @@ MUTATIONS = [
         "src/stop.rs",
         "            std::process::exit(0);",
         "            std::thread::sleep(Duration::from_secs(3600));",
-        [
-            ("stop", "a_stop_with_no_live_exec_exits_promptly"),
-            ("stop", "a_stop_ends_a_blocked_write_and_exits_within_the_grace"),
-        ],
+        [("stop", "a_stop_with_no_live_exec_exits_promptly")],
         60,
     ),
 ]
