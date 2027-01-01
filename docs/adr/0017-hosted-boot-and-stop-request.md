@@ -71,9 +71,12 @@ ruled on them.
    --exec-gid 1000`. The boot arguments gain `init=/init`, in `BOOT_ARGS` and in the golden
    `fixtures/config.json`. The owners are asserted from inside the guest, not assumed.
 3. **A stop is asked for on a second vsock port and delivered to the agent as a real `SIGTERM`.**
-   The launch config gains a second vsock, the stop port. The agent binds it beside the channel
-   (same host-CID check) and a thread accepts one connection, reads one bounded `STOP` frame,
-   writes `OK`, and calls `kill(getpid(), SIGTERM)`. The signal, not a flag: the 3 s write cap
+   Firecracker gives a microVM one vsock device, so the stop is a second **port** on that device:
+   the node connects to the same Unix socket on a different port number, and the launch config
+   does not change for it. The agent binds the stop port beside the channel (same host-CID check)
+   and exits at startup if it cannot bind it or start its thread; the thread keeps accepting until
+   it reads one valid bounded `STOP` frame (a broken connection uses nothing up), writes `OK`, and
+   calls `kill(getpid(), SIGTERM)`. The signal, not a flag: the 3 s write cap
    depends on it interrupting a blocked write with `EINTR`, and every ADR 0016 proof stays valid
    and literally inside the owner's "handle SIGTERM". `serve`, `drive`, `run_put` and `run_get`
    do not change. The node side is a free function that opens its own connection, not a method on
@@ -96,9 +99,11 @@ ruled on them.
    - an exec runs as uid 1000 with no supplementary groups, in its own cgroup, under
      `NO_NEW_PRIVS`, on the pinned kernel (`uname -r`), and can write `/tmp` and the workspace;
    - a put then a get round-trips, and the file is owned by `1000:1000`;
-   - a long silent exec is live; a marker is written **from an exec, without an `fsync`,
-     immediately before the stop** (a `put` syncs its file and directory, so it would prove
-     nothing); a `STOP` ends the exec with `EXEC_EXIT` signal 9, the agent exits 0, the console
+   - one exec writes the marker **without an `fsync`**, prints `ready`, then sleeps: the agent
+     serves one request at a time, so this is the long silent exec that is live when the stop
+     comes (a `put` syncs its file and directory, so it would prove nothing); a `STOP` ends the
+     exec with `EXEC_EXIT` signal 9 and `timed_out` false, its deadline set well above the test's
+     bound so the deadline's own signal 9 cannot pass for the stop, the agent exits 0, the console
      shows `PID 1 exiting with code 0` and no `Kernel panic`, and Firecracker exits;
    - the marker is readable from the host afterwards: a copy of `root.raw` is taken after the
      process exits, its journal replayed with `e2fsck -fy`, and the file read with `debugfs`, no
@@ -110,8 +115,10 @@ ruled on them.
    The live-exec test keeps its output small: the channel's vsock buffers are not the socketpair's,
    and the README's last-frame bound is not claimed here.
 6. **Four mutations, one boot each:** the agent as PID 1 (no init); the agent started without all
-   three uid flags; the `sync` removed from the init; the `STOP` handler answering without raising
-   the signal. Each must turn its named test red for the stated reason. There is no
+   three uid flags; the `sync` removed from the init (red by the marker's content, since an empty file can
+   survive); the `STOP` handler answering without raising the signal (red because the exec ends
+   at its deadline with `timed_out` true). Each must turn its named test red for the stated reason.
+   There is no
    `--require-cgroup` mutation: with a working root the flag changes nothing, and the offline gate
    already proves the refusal.
 
@@ -133,7 +140,7 @@ ruled on them.
 
 - Every PR covering the guest, image or microVM crate pays a boot job; its cost is unmeasured
   until it runs.
-- The protocol gains a second port, the node a `stop` function, and concept §9 one sentence.
+- The protocol gains a second port on the vsock device, the node a `stop` function, and concept §9 one sentence; the launch config is unchanged.
 - The image's assembly needs `fakeroot` (preinstalled on `ubuntu-24.04`); `squashfs-tools` is
   installed by the job.
 - The console line is best effort: the init's stderr is non-blocking and the reboot follows at
