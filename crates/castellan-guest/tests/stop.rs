@@ -743,27 +743,22 @@ fn a_queued_request_after_a_stop_is_refused() {
         libc::kill(agent.pid, libc::SIGTERM);
     }
     // The exec's final frame, then the refusal of the queued request, then the close.
-    let (mut exit, mut refusal) = (None, None);
-    loop {
+    let mut exit = None;
+    let (id, msg) = loop {
         let frame = proto::read_frame(&mut node, proto::MAX_FRAME).expect("a frame after a stop");
         match frame.kind {
             proto::EXEC_CHUNK => {}
             proto::EXEC_EXIT => exit = Some(ExecExit::decode(&frame.payload).unwrap()),
-            proto::ERROR => {
-                let msg = ErrorMsg::decode(&frame.payload).unwrap();
-                refusal = Some((frame.id, msg));
-                break;
-            }
+            proto::ERROR => break (frame.id, ErrorMsg::decode(&frame.payload).unwrap()),
             other => panic!("unexpected frame kind {other}"),
         }
-    }
+    };
     let exit = exit.expect("the exec's final frame never arrived");
     assert_eq!(
         exit.signal,
         Some(libc::SIGKILL),
         "the stop did not end the exec: {exit:?}"
     );
-    let (id, msg) = refusal.expect("the queued request was not refused");
     assert_eq!(id, 2, "the refusal is not for the queued request");
     assert_eq!(msg.code, proto::code::IO, "unexpected refusal: {msg:?}");
     assert!(
