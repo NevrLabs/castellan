@@ -86,7 +86,10 @@ struct Reply<'a, S> {
 
 /// A send that ran out of time: the per-call bound (SO_SNDTIMEO) expired, not a broken stream.
 fn write_timed_out(e: &io::Error) -> bool {
-    matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
+    matches!(
+        e.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    )
 }
 
 impl<S: Write + ReplyTimeout> Write for Reply<'_, S> {
