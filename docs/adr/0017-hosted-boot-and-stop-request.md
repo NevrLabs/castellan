@@ -55,9 +55,9 @@ ruled on them.
    time. The job runs for every PR through a job-level condition on the paths it covers, never a
    workflow-level `paths:` filter (a required check skipped that way stays pending for ever); it
    becomes a required check only when `main` gets branch protection. The serial console and
-   Firecracker's log are uploaded as the job's artifact on every outcome. The image crate has
-   never run on this gate; the plan it emits is run by a small binary from that crate, and its cost
-   is unmeasured until the first run.
+   Firecracker's log are uploaded as the job's artifact on every outcome. The image crate had
+   never run on this gate; the plan it emits is run by a small binary from that crate, whose
+   dependency build is about 3 min of the job (measured; see Consequences).
 2. **The image gets what the boot needs, and the init stays minimal.** The assembly runs in one
    `fakeroot` session (unpack, `chown`, `chmod`, `mke2fs -d`) so the owners in the image are the
    real ones. It installs `/usr/local/bin/castellan-init` and `/usr/local/bin/castellan-agent`
@@ -76,10 +76,10 @@ ruled on them.
    does not change for it. The agent binds the stop port beside the channel (same host-CID check)
    and exits at startup if it cannot bind it or start its thread; the thread keeps accepting until
    it reads one valid bounded `STOP` frame (a broken connection uses nothing up), writes `OK`, and
-   calls `kill(getpid(), SIGTERM)`. The process-directed signal usually lands on the stop-port
-   thread itself; the main thread observes it through its 20 ms stop poll in the exec loop, inside
-   the 4 s watchdog, which is why it is a signal and not a flag that only the handler sets. The
-   signal, not a flag: the 3 s write cap
+   calls `kill(getpid(), SIGTERM)`. Linux offers a process-directed signal to the main thread
+   first, so it interrupts a write blocked there; if another thread takes it, the main thread sees
+   the stop at its next check (within 20 ms in the exec loop), and the 4 s watchdog bounds the rest.
+   The signal, not a flag: the 3 s write cap
    depends on it interrupting a blocked write with `EINTR`, and every ADR 0016 proof stays valid
    and literally inside the owner's "handle SIGTERM". `serve`, `drive`, `run_put` and `run_get`
    do not change. The node side is a free function that opens its own connection, not a method on
@@ -142,9 +142,9 @@ ruled on them.
 ## Consequences
 
 - Every PR covering the guest, image or microVM crate pays a boot job. Measured on the hosted
-  runner on 2027-01-01 (run 53171333225): 6 min 18 s for the boot job, of which about 3 min is
+  runner on 2027-01-01 (run 53171333225): 6 min 01 s for the boot job, of which about 3 min is
   the image crate's dependency build for the assembly tool; the green boot test 19.7 s; the four
-  mutation boots 12 s to 69 s each.
+  mutation boots 14 s to 71 s each.
 - The protocol gains a second port on the vsock device, the node a `stop` function, and concept §9 one sentence; the launch config is unchanged.
 - The image's assembly needs `fakeroot` (preinstalled on `ubuntu-24.04`); `squashfs-tools` is
   installed by the job.
@@ -171,6 +171,4 @@ bounded under 10 s; one dropped and one wrong stop-port connection before the re
 probe (run 53162665955) first booted the unmodified base image to a console line under systemd.
 
 Still open after the merge: the adapter's stop deadline has no number yet (A1's adapter, not this
-slice); `main` has no branch protection, so the boot job is not yet a required check; the
-`changes` job writing `boot=false` and then failing in a later step can still skip the boot job
-(its own job is red, so the PR is red).
+slice), and `main` has no branch protection, so the boot job is not yet a required check.

@@ -324,7 +324,7 @@ attestation or stalled-peer behaviour on the stop port.
 - **No real jailer.** The argv is built, checked against the v1.18 parser and refused-on, never
   executed (L2).
 - **No real Firecracker in this crate's own gate.** The hosted boot gate feeds the generated config
-  to `firecracker --config-file` (L8h, ADR 0017; see "Hosted boot" below); the jailer and the
+  to `firecracker --config-file` (L8h, ADR 0017; see "Hosted boot" above); the jailer and the
   production node remain open.
 - **No host evidence.** Nothing has read a real `/proc/<pid>/fd`, `ip -d -j link`, unix-socket
   table, `sock_diag` pair or cgroup (L3, L4, L6).
